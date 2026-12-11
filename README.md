@@ -28,7 +28,7 @@ pnpm start:remote          # also starts the TLS remote gateway + pairing QR
 Desktop:
 
 ```sh
-pnpm run dist:dir          # unpacked app in release/win-unpacked
+pnpm run dist:dir          # unpacked app in release/win-unpacked (build output, git-ignored)
 pnpm run dist              # portable .exe (106 MB) + .zip (147 MB)
 pnpm run dist:nsis         # NSIS installer (needs an interactive desktop)
 ```
@@ -271,9 +271,14 @@ reading before changing the persistence layer.
 
 ## Repository state
 
-- Branch `main`, tagged `v0.5.0` (annotated).
-- Every commit uses a Conventional Commits subject.
-- Working tree is clean; the tracked tree matches the working tree.
+- Branch `main`; history restarts at one baseline commit `033d4d7`
+  (`chore: baseline snapshot of the published v0.5.0 tree`). The earlier multi-commit
+  history was not carried over into this published copy — `VERIFICATION.md` records
+  what the original history contained, and this file no longer claims those commits.
+- 205 tracked files; working tree clean.
+- Tag `v0.5.0` names the shipped artifacts, not the pre-copy history.
+- `node_modules/`, `dist/`, `release/` and `data/` are build or local state and stay
+  untracked by design.
 
 ## License
 

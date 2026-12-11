@@ -3,10 +3,10 @@
 What this is, how to run it, what has been verified, and what is honestly not done.
 
 - **Product:** Looma Desk — a local-first desktop control plane for a team of AI agents
-- **Repository:** 103 commits, 200 tracked files, working tree clean
-- **Code:** 120 source files / 18,268 non-blank lines · 40 test files / 8,212 non-blank lines
-- **Tests:** 518 run, 517 passing (1 skipped on Windows) · three TypeScript projects typecheck clean
-- **Artifacts:** `Looma Desk-0.5.0-portable.exe` (106 MB), `Looma Desk-0.5.0-x64.zip` (147 MB)
+- **Repository:** 1 baseline commit, 205 tracked files, working tree clean
+- **Code:** 121 source files / 18,370 non-blank lines · 40 test files / 8,305 non-blank lines
+- **Tests:** 522 run, 522 passing, 0 skipped (re-measured 2026-12-11 on Node v24.18.0) · three TypeScript projects typecheck clean
+- **Artifacts:** `Looma Desk-0.5.0-portable.exe` (106 MB), `Looma Desk-0.5.0-x64.zip` (147 MB), `Looma Desk-0.5.0-x64.exe` NSIS installer (116 MB) — hashes in `release/SHA256SUMS.txt`
 
 ---
 
@@ -14,7 +14,13 @@ What this is, how to run it, what has been verified, and what is honestly not do
 
 ### Just use it
 
-Double-click `release/win-unpacked/Looma Desk.exe`, or run the portable build.
+Run `release/Looma Desk-0.5.0-portable.exe` — no install, no admin rights. Or install
+`release/Looma Desk-0.5.0-x64.exe` (NSIS), or unpack `release/Looma Desk-0.5.0-x64.zip`.
+
+`release/win-unpacked/` is **not** part of this deliverable: it is intermediate build
+output that only exists after `pnpm run dist:dir` has run on the build machine, and it
+is git-ignored. Don't hand it out; hand out the three artifacts above.
+
 Your data lives in `%APPDATA%\Looma Desk\data\state.sqlite`.
 
 ### From source

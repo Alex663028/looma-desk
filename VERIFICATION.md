@@ -12,6 +12,43 @@ Runtime: Node v24.23.0 on Windows. TypeScript 5.9.3, React 19.3.1, Vite 7.3.8.
 > is reported as **SKIP**, not FAIL, unless `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1` is
 > set — that is what a release machine should set.
 
+## 2026-12-11 — re-measured on the published tree
+
+Environment: Windows, Node v24.18.0, pnpm 11.22.0, TypeScript 5.9.3, Vite 7.3.8.
+This tree arrived as a copy without git history and without packaging output, so the
+numbers below were measured from scratch and supersede earlier counts where they differ.
+
+| # | Check | Command | Result |
+|---|---|---|---|
+| 1 | Compliance gate | `node scripts/compliance-check.mjs` | **PASS** — 199 files, 14 deps attested |
+| 2 | Behaviour tests | `node --test --test-isolation=none tests/*.test.ts` | **PASS** — **522 tests, 522 passed, 0 failed, 0 skipped**, 5.5 s wall |
+| 3 | Core typecheck | `tsc --noEmit -p tsconfig.base.json` | **PASS** |
+| 4 | Renderer typecheck | `tsc --noEmit -p tsconfig.renderer.json` | **PASS** |
+| 5 | Desktop typecheck | `tsc --noEmit -p tsconfig.desktop.json` | **PASS** |
+| 6 | Icon | `pnpm run build:icon && node scripts/verify-icon.mjs` | **PASS** — 512×512, 74 sampled colours, ICO with 7 PNG entries |
+| 7 | Renderer + main build from source | `pnpm run build:ui` / `pnpm run build:main` | **PASS** — 356 KB JS, 29.7 KB CSS, `main.cjs` 1173 KB |
+| 8 | Bundle integrity | `node scripts/verify-desktop-bundle.mjs` | **PASS** — 7 pass, 3 SKIP (`release/win-unpacked` not built here), 3 distributables pass |
+| 9 | Host boots and serves | `pnpm start`, then `GET /api/health` | **PASS** — HTTP 200 `{"ok":true}`, SQLite created, token-bearing URL printed |
+| 10 | Full gate | `pnpm run verify` | **PASS** — exit 0 |
+| 11 | Shipped artifacts | `sha256sum release/*` vs `release/SHA256SUMS.txt` | **PASS** — all three hashes match |
+| 12 | Repository baseline | `git log` / `git status` | baseline commit `033d4d7`, 205 tracked files, working tree clean |
+
+Two corrections to earlier sections:
+
+- The 2026-12-07 section recorded 518 tests with 1 skipped. Re-run today: 522 tests,
+  0 skipped. The suite grew; nothing is silently skipped.
+- The packaged-app rows there (9, 11–14) were measured on the build machine, where
+  `release/win-unpacked/` existed. This tree ships `-portable.exe`, `-x64.exe` and
+  `-x64.zip` only, so those paths do not resolve here. `pnpm run dist:dir` recreates
+  `release/win-unpacked/` on a machine that has the Electron binary installed.
+
+A clean checkout could not pass this gate before today: `pnpm install` exited 1 with
+`ERR_PNPM_IGNORED_BUILDS` (pnpm 10+ moved build-script approval to
+`pnpm-workspace.yaml`), and `verify-desktop-bundle.mjs` scored an unbuilt
+`release/win-unpacked/` as FAIL instead of SKIP. Both are fixed: `allowBuilds` is set
+for `esbuild` and `electron-winstaller`, and the packaged-directory checks now follow
+the same SKIP-unless-required policy as the distributables.
+
 ## 2026-12-07 — after the local API hardening
 
 Measured on this working tree after the fixes described in
