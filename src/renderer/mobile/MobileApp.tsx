@@ -1,0 +1,437 @@
+import React from 'react';
+import type { Agent, Group, Message, Identifier, AuditRecord } from '../../contracts/domain.ts';
+import { t } from '../view-model/i18n.ts';
+import {
+  buildInbox, buildAgents, buildUsage, buildSettings, mobileTabs,
+  type MobileCard, type MobileTab,
+} from './mobile-model.ts';
+import { formatCost, formatTokens, formatRelativeTime } from '../view-model/format.ts';
+import { Badge, Button, Card, EmptyState, Field } from '../components/primitives.tsx';
+import {
+  createIdentity, signBytes, randomToken, requestDigest, signingPayload,
+  type BrowserIdentity,
+} from './phone-crypto.ts';
+import {
+  fetchServerIdentity, pairMobile, handshakeMobile,
+  type MobileSession, type ServerIdentity,
+} from './mobile-pairing.ts';
+import { MobileRequestError, isSessionFailure } from './mobile-session.ts';
+
+type Phase = 'checking' | 'unsupported' | 'pair' | 'connecting' | 'ready' | 'error';
+
+type Credentials = Pick<MobileSession, 'deviceId' | 'token'>;
+
+export function MobileApp(): React.ReactElement {
+  const [phase, setPhase] = React.useState<Phase>('checking');
+  const [error, setError] = React.useState<string | null>(null);
+  const [tab, setTab] = React.useState<MobileTab>('inbox');
+  const [code, setCode] = React.useState('');
+  const [label, setLabel] = React.useState('My phone');
+  const [identity, setIdentity] = React.useState<BrowserIdentity | null>(null);
+  const [serverIdentity, setServerIdentity] = React.useState<ServerIdentity | null>(null);
+  const [session, setSession] = React.useState<MobileSession | null>(null);
+  const [sessionInvalid, setSessionInvalid] = React.useState(false);
+  const [agents, setAgents] = React.useState<Agent[]>([]);
+  const [groups, setGroups] = React.useState<Group[]>([]);
+  const [messages, setMessages] = React.useState<Record<Identifier, Message[]>>({});
+  const [usage, setUsage] = React.useState<{ total: { tokensIn: number; tokensOut: number; cost: number }; byGroup?: Record<string, { tokensIn: number; tokensOut: number; cost: number }>; byAgent?: Record<string, { tokensIn: number; tokensOut: number; cost: number }> }>({ total: { tokensIn: 0, tokensOut: 0, cost: 0 }, byGroup: {} });
+  const [audit] = React.useState<AuditRecord[]>([]);
+  const [selected, setSelected] = React.useState<Identifier | null>(null);
+  const [draft, setDraft] = React.useState('');
+  const [now, setNow] = React.useState(() => Date.now());
+
+  React.useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(t);
+  }, []);
+
+  React.useEffect(() => {
+    void (async () => {
+      try {
+        const id = await createIdentity();
+        setIdentity(id);
+        try {
+          setServerIdentity(await fetchServerIdentity());
+        } catch (e) {
+          // The identity is shown for human comparison before pairing. Without it
+          // there is nothing to compare, so pairing stays disabled until a retry.
+          setError(e instanceof Error ? e.message : String(e));
+        }
+        setPhase('pair');
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+        setPhase('unsupported');
+      }
+    })();
+  }, []);
+
+  const sessionExpired = session !== null && session.expiresAt <= Date.now();
+  const needsReauth = sessionExpired || sessionInvalid;
+  // Do not invite a send while the session is known to be dead: the host would
+  // refuse it, and the person would lose a draft for no reason.
+  const canWrite = !needsReauth && (session?.capabilities.includes('group.send') ?? false);
+
+  async function loadServerIdentity(): Promise<void> {
+    setError(null);
+    try {
+      setServerIdentity(await fetchServerIdentity());
+    } catch (e) {
+      setServerIdentity(null);
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function pair(): Promise<void> {
+    if (!identity) return;
+    setError(null);
+    if (!serverIdentity) {
+      setError(t('mobile.serverIdentityMissing'));
+      return;
+    }
+    setPhase('connecting');
+    try {
+      const paired = await pairMobile({
+        identity,
+        code,
+        label,
+        expectedServerKey: serverIdentity.publicKey,
+      });
+      setSession(paired);
+      setServerIdentity({ publicKey: paired.serverPublicKey, fingerprint: paired.serverFingerprint });
+      setSessionInvalid(false);
+      setPhase('ready');
+      // Pass the freshly minted credentials explicitly. React state is only
+      // visible on the next render, not to this async continuation.
+      await refresh(paired.deviceId, paired.token);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setError(message);
+      // A changed identity cannot be paired against the old display value. Drop
+      // it so the screen offers a fresh read instead of looping on the same error.
+      if (/identity|fingerprint/i.test(message)) setServerIdentity(null);
+      setPhase('error');
+    }
+  }
+
+  async function invoke(
+    channel: string,
+    payload: unknown,
+    credentials: Credentials = session ?? { deviceId: '', token: '' },
+  ): Promise<unknown> {
+    if (!identity || !credentials.deviceId || !credentials.token) throw new Error('not connected');
+    const digest = await requestDigest(channel, payload);
+    const issuedAt = Date.now();
+    const nonce = randomToken(24);
+    const signature = await signBytes(
+      identity,
+      signingPayload(credentials.deviceId, nonce, issuedAt, channel, digest),
+    );
+    const res = await fetch('/invoke', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-session-token': credentials.token },
+      body: JSON.stringify({
+        channel, payload,
+        request: { deviceId: credentials.deviceId, nonce, issuedAt, digest, signature },
+      }),
+    });
+    const body = (await res.json().catch(() => ({}))) as { result?: unknown; error?: string };
+    if (!res.ok) {
+      throw new MobileRequestError(res.status, body.error ?? `request refused (${res.status})`);
+    }
+    return body.result;
+  }
+
+  async function refresh(
+    deviceId = session?.deviceId,
+    token = session?.token,
+  ): Promise<void> {
+    if (!deviceId || !token) return;
+    const credentials = { deviceId, token };
+    // A failed refresh must not blank the screen: keep whatever is on screen and
+    // report the failure, so a flaky network reads as stale data, not as an
+    // empty app.
+    const failed: unknown[] = [];
+    const [a, g, u] = await Promise.all([
+      invoke('looma:agent.list', undefined, credentials).catch((e) => { failed.push(e); return null; }),
+      invoke('looma:group.list', undefined, credentials).catch((e) => { failed.push(e); return null; }),
+      invoke('looma:usage.summary', undefined, credentials).catch((e) => { failed.push(e); return null; }),
+    ]);
+    const agentList = (a ?? agents) as Agent[];
+    const groupList = (g ?? groups) as Group[];
+    setAgents(agentList);
+    setGroups(groupList);
+    if (u) setUsage(u as typeof usage);
+    const hist: Record<Identifier, Message[]> = {};
+    for (const grp of groupList) {
+      try {
+        hist[grp.id] = (await invoke(
+          'looma:group.history',
+          { groupId: grp.id },
+          credentials,
+        )) as Message[];
+      } catch (e) {
+        failed.push(e);
+        hist[grp.id] = messages[grp.id] ?? [];
+      }
+    }
+    setMessages(hist);
+
+    const allFailed = failed.length > 0 && failed.length === 3 + groupList.length;
+    const unauthorized = failed.find((e) => e instanceof MobileRequestError && e.status === 401);
+    const authFailure = unauthorized ?? (allFailed ? failed.find(isSessionFailure) : undefined);
+    if (authFailure) {
+      setSessionInvalid(true);
+      setError(t('mobile.sessionInvalid'));
+      return;
+    }
+    if (allFailed) {
+      setError(failed[0] instanceof Error ? failed[0].message : String(failed[0]));
+    }
+    // `sessionInvalid` is cleared only by a successful pair/re-handshake. A
+    // successful read after a 403 does not refresh the capability snapshot, so
+    // clearing it here would re-enable a send that is still refused.
+  }
+
+  /**
+   * Re-runs the mutual handshake for the already-paired device to mint a fresh
+   * session token and the current capability snapshot. Called when the session
+   * expired: the pairing code is single-use and already consumed, so this path
+   * needs no code — the host resolves the device by its public key. On failure
+   * (e.g. the device was revoked) fall back to the pairing screen so a person
+   * can re-pair instead of being stuck on a dead session.
+   */
+  async function rehandshake(): Promise<void> {
+    if (!identity || !session) return;
+    setError(null);
+    setPhase('connecting');
+    try {
+      const fresh = await handshakeMobile({
+        identity,
+        deviceId: session.deviceId,
+        serverPublicKey: session.serverPublicKey,
+      });
+      setSession(fresh);
+      setServerIdentity({ publicKey: fresh.serverPublicKey, fingerprint: fresh.serverFingerprint });
+      setSessionInvalid(false);
+      setPhase('ready');
+      await refresh(fresh.deviceId, fresh.token);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setError(message);
+      // The old pin cannot be used to pair again if the computer identity really
+      // changed. A transient network failure keeps the pin so the next attempt can
+      // still use it.
+      if (/identity|fingerprint|different computer/i.test(message)) setServerIdentity(null);
+      setPhase('pair');
+    }
+  }
+
+  function screen(): { title: string; cards: MobileCard[]; emptyHint: string | null } {
+    const opts = { canWrite, formatRelative: formatRelativeTime, now };
+    switch (tab) {
+      case 'agents':
+        return buildAgents(agents, opts);
+      case 'usage':
+        // New hosts key usage by group; older hosts only have byAgent (which is
+        // actually group-keyed data under a legacy name). Prefer byGroup so the
+        // labels come from conversation titles, and keep byAgent as the fallback.
+        return buildUsage(usage.total, usage.byGroup ?? usage.byAgent ?? {}, groups, { canWrite, formatCost, formatTokens });
+      case 'settings':
+        return buildSettings({
+          serverLabel: typeof location !== 'undefined' ? location.host : 'this computer',
+          deviceLabel: label,
+          capabilities: session?.capabilities ?? [],
+          canWrite,
+          sessionExpiresInMs: session ? Math.max(0, session.expiresAt - Date.now()) : 0,
+        }, opts);
+      case 'inbox':
+      default:
+        return buildInbox(groups, messages, agents, opts);
+    }
+  }
+
+  const current = screen();
+  const selectedMessages = selected ? messages[selected] ?? [] : [];
+
+  async function send(): Promise<void> {
+    if (!selected || draft.trim().length === 0) return;
+    const body = draft.trim();
+    setDraft('');
+    try {
+      await invoke('looma:group.run-round', {
+        groupId: selected, eventId: `phone-${Date.now().toString(36)}`, body,
+      });
+      await refresh();
+    } catch (e) {
+      if (isSessionFailure(e)) {
+        setSessionInvalid(true);
+        setError(t('mobile.sessionInvalid'));
+      } else {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+      setDraft(body); // never lose what the person typed
+    }
+  }
+
+  // --- render ---------------------------------------------------------------
+  if (phase === 'checking') return <MobileShell><p className="m-hint">{t('app.loading')}</p></MobileShell>;
+
+  if (phase === 'unsupported') {
+    return (
+      <MobileShell>
+        <Card title="此浏览器无法配对">
+          <p className="m-hint">{error}</p>
+          <p className="m-hint">请使用支持 Ed25519 的新版 Chrome、Edge 或 Safari。</p>
+        </Card>
+      </MobileShell>
+    );
+  }
+
+  if (phase === 'pair' || phase === 'connecting' || phase === 'error') {
+    return (
+      <MobileShell>
+        <Card title="与电脑配对">
+          <p className="m-hint">在电脑上打开「远程」并显示配对码，然后在这里输入。</p>
+          {serverIdentity ? (
+            <p className="m-hint">
+              {t('mobile.serverFingerprint')}
+              <span className="mono">{serverIdentity.fingerprint}</span>
+            </p>
+          ) : (
+            <p className="m-error">{t('mobile.serverIdentityMissing')}</p>
+          )}
+          {identity && (
+            <p className="m-hint">
+              {t('mobile.deviceFingerprint')}
+              <span className="mono">{identity.fingerprint}</span>
+            </p>
+          )}
+          <p className="m-hint">{t('mobile.fingerprintHint')}</p>
+          {!serverIdentity && (
+            <Button variant="ghost" onClick={() => { void loadServerIdentity(); }}>
+              {t('mobile.retryIdentity')}
+            </Button>
+          )}
+          <Field label="配对码">
+            <input
+              className="m-input"
+              value={code}
+              onChange={(e) => setCode(e.target.value.toUpperCase())}
+              placeholder="ABCD1234"
+              autoCapitalize="characters"
+              autoCorrect="off"
+              inputMode="text"
+            />
+          </Field>
+          <Field label="设备名称">
+            <input className="m-input" value={label} onChange={(e) => setLabel(e.target.value)} />
+          </Field>
+          {error && <p className="m-error">{error}</p>}
+          <Button
+            variant="primary"
+            disabled={phase === 'connecting' || code.trim().length === 0 || !serverIdentity}
+            onClick={() => { void pair(); }}
+          >
+            {phase === 'connecting' ? '连接中…' : '配对并连接'}
+          </Button>
+        </Card>
+      </MobileShell>
+    );
+  }
+
+  return (
+    <MobileShell>
+      <header className="m-head">
+        <div>
+          <h1 className="m-title">{selected ? groups.find((g) => g.id === selected)?.title ?? current.title : current.title}</h1>
+          <p className="m-sub">
+            {canWrite ? t('mobile.canAct') : t('mobile.readOnly')} · {session
+              ? (sessionExpired ? t('mobile.sessionExpired') : sessionInvalid
+                ? t('mobile.sessionInvalid')
+                : `${Math.max(0, Math.round((session.expiresAt - Date.now()) / 60000))} ${t('mobile.minutes')}`)
+              : '0'}
+          </p>
+        </div>
+        {needsReauth && (
+          <Button variant="primary" onClick={() => { void rehandshake(); }}>{t('mobile.rehandshake')}</Button>
+        )}
+        {selected && <Button variant="ghost" onClick={() => { setSelected(null); setTab('inbox'); }}>{t('common.cancel')}</Button>}
+      </header>
+
+      {error && <p className="m-error">{error}</p>}
+
+      {selected ? (
+        <div className="m-thread">
+          {selectedMessages.length === 0 ? (
+            <EmptyState title={t('groups.noMessages')} hint={t('groups.noMessagesHint')} />
+          ) : (
+            selectedMessages.map((m) => (
+              <article key={m.id} className={`m-msg m-msg--${m.author.kind}`}>
+                <div className="m-msg__head">
+                  <span>{m.author.kind === 'human' ? t('groups.you') : m.author.kind === 'agent' ? agents.find((a) => a.id === (m.author as { agentId: string }).agentId)?.displayName ?? 'Agent' : t('groups.system')}</span>
+                  <time>{formatRelativeTime(m.createdAt, now)}</time>
+                </div>
+                <p>{m.body}</p>
+              </article>
+            ))
+          )}
+          {needsReauth ? (
+            <p className="m-hint">{t('mobile.sessionInvalidHint')}</p>
+          ) : canWrite ? (
+            <div className="m-composer">
+              <textarea
+                className="m-input"
+                rows={2}
+                value={draft}
+                placeholder={t('mobile.composerPlaceholder')}
+                onChange={(e) => setDraft(e.target.value)}
+              />
+              <Button variant="primary" disabled={draft.trim().length === 0} onClick={() => { void send(); }}>{t('common.send')}</Button>
+            </div>
+          ) : (
+            <p className="m-hint">{t('mobile.readOnlyHint')}</p>
+          )}
+        </div>
+      ) : current.cards.length === 0 ? (
+        <EmptyState title={t('mobile.nothingHere')} hint={current.emptyHint ?? ''} />
+      ) : (
+        <ul className="m-cards">
+          {current.cards.map((c) => (
+            <li key={c.id}>
+              <button
+                type="button"
+                className="m-card"
+                onClick={() => { if (tab === 'inbox') { setSelected(c.id); } }}
+              >
+                <span className="m-card__row">
+                  <span className="m-card__title">{c.title}</span>
+                  {c.badge && <Badge tone={c.tone}>{c.badge}</Badge>}
+                </span>
+                <span className="m-card__sub">{c.subtitle}</span>
+                {c.meta && <span className="m-card__meta">{c.meta}</span>}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <nav className="m-tabs">
+        {mobileTabs(canWrite).map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            className={`m-tab${tab === t.id && !selected ? ' m-tab--on' : ''}`}
+            onClick={() => { setTab(t.id); setSelected(null); void refresh(); }}
+          >
+            {t.label}
+          </button>
+        ))}
+      </nav>
+      {audit.length > 0 && <p className="m-hint">{audit.length} audited actions</p>}
+    </MobileShell>
+  );
+}
+
+function MobileShell({ children }: { children: React.ReactNode }): React.ReactElement {
+  return <div className="m-app">{children}</div>;
+}

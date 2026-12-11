@@ -1,0 +1,361 @@
+// Real model client. Speaks two wire protocols over `fetch`:
+//   openai-chat        -> POST {baseUrl}/chat/completions
+//   anthropic-messages -> POST {baseUrl}/messages
+// Both are plain JSON over HTTP, so local runtimes (Ollama, LM Studio, vLLM) and
+// hosted providers (OpenAI, DeepSeek, Moonshot, OpenRouter) work with one code path.
+import { costOf, type PriceEntry } from './pricing.ts';
+import type {
+  ChatRequest, ChatResponse, ChatUsage, CredentialStore, ModelError, ProviderConfig,
+} from './types.ts';
+import { ModelError as ModelErrorClass } from './types.ts';
+
+export interface ChatClientOptions {
+  fetchImpl?: typeof fetch;
+  credentials: CredentialStore;
+  clock?: () => number;
+}
+
+export interface CallOptions {
+  signal?: AbortSignal;
+  /** retries for retryable failures (timeouts, 429, 5xx) */
+  maxRetries?: number;
+  retryDelayMs?: number;
+  /** Model-specific declared price; overrides the global table for accounting. */
+  price?: PriceEntry | null;
+}
+
+export class ChatClient {
+  fetchImpl: typeof fetch;
+  credentials: CredentialStore;
+  clock: () => number;
+
+  constructor(options: ChatClientOptions) {
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.credentials = options.credentials;
+    this.clock = options.clock ?? (() => Date.now());
+  }
+
+  private authHeader(provider: ProviderConfig): Record<string, string> {
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (provider.credentialRef) {
+      const secret = this.credentials.get(provider.credentialRef);
+      if (!secret) {
+        throw new ModelErrorClass('no-credential', `no credential stored for ${provider.credentialRef}`);
+      }
+      if (provider.protocol === 'anthropic-messages') {
+        headers['x-api-key'] = secret;
+        headers['anthropic-version'] = '2023-06-01';
+      } else {
+        headers['authorization'] = `Bearer ${secret}`;
+      }
+    } else if (provider.protocol === 'anthropic-messages') {
+      headers['anthropic-version'] = '2023-06-01';
+    }
+    for (const [k, v] of Object.entries(provider.headers)) {
+      headers[k.toLowerCase()] = v;
+    }
+    return headers;
+  }
+
+  private endpoint(provider: ProviderConfig): string {
+    const base = provider.baseUrl.replace(/\/+$/, '');
+    return provider.protocol === 'anthropic-messages' ? `${base}/messages` : `${base}/chat/completions`;
+  }
+
+  private body(provider: ProviderConfig, request: ChatRequest): Record<string, unknown> {
+    if (provider.protocol === 'anthropic-messages') {
+      const system = request.messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
+      const rest = request.messages.filter((m) => m.role !== 'system');
+      return {
+        model: request.model,
+        max_tokens: request.maxTokens ?? 1024,
+        ...(system ? { system } : {}),
+        ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+        ...(request.stop ? { stop_sequences: request.stop } : {}),
+        messages: rest.map((m) => ({ role: m.role, content: m.content })),
+      };
+    }
+    return {
+      model: request.model,
+      messages: request.messages.map((m) => ({ role: m.role, content: m.content })),
+      ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
+      ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+      ...(request.stop ? { stop: request.stop } : {}),
+    };
+  }
+
+  async chat(provider: ProviderConfig, request: ChatRequest, options: CallOptions = {}): Promise<ChatResponse> {
+    const maxRetries = options.maxRetries ?? 2;
+    const delay = options.retryDelayMs ?? 250;
+    let lastError: unknown = null;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      try {
+        return await this.once(provider, request, options.signal, options.price);
+      } catch (e) {
+        lastError = e;
+        const err = e as ModelErrorClass;
+        if (!(e instanceof ModelErrorClass) || !e.retryable || attempt === maxRetries) throw e;
+        await sleep(delay * Math.pow(2, attempt), options.signal);
+      }
+    }
+    throw lastError instanceof Error
+      ? lastError
+      : new ModelErrorClass('network', 'request failed');
+  }
+
+  private async once(
+    provider: ProviderConfig,
+    request: ChatRequest,
+    signal?: AbortSignal,
+    price?: PriceEntry | null,
+  ): Promise<ChatResponse> {
+    // Cancellation wins even over credential validation: a pre-cancelled call
+    // must not inspect secrets or start a request.
+    if (signal?.aborted) throw new ModelErrorClass('cancelled', 'request cancelled', false);
+    const headers = this.authHeader(provider);
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, provider.timeoutMs);
+    // The deadline interrupts a request; it must not be the reason the process is
+    // still alive. Should the caller abandon this call (a failed assertion, a
+    // cancelled round nobody awaits any more), a ref'd timer kept Node running for
+    // the whole provider timeout — 60 s by default — after the work was over.
+    unrefTimer(timeout);
+    const onAbort = (): void => controller.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    // An already-cancelled invocation must not start a request just because the
+    // listener was added after the signal had fired.
+    if (signal?.aborted) controller.abort();
+
+    try {
+      // The signal can have fired while authHeader resolved a credential. Do not
+      // hand an already-aborted request to fetch in that case.
+      if (controller.signal.aborted) throw new ModelErrorClass('cancelled', 'request cancelled', false);
+      let res: Response;
+      try {
+        res = await this.fetchImpl(this.endpoint(provider), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(this.body(provider, request)),
+          signal: controller.signal,
+        });
+      } catch (e) {
+        throw this.requestError(e, provider, signal, timedOut)
+          ?? new ModelErrorClass('network', `cannot reach ${provider.label}: ${describe(e)}`, true);
+      }
+
+      if (!res.ok) throw await this.mapHttpError(res, provider, signal, () => timedOut);
+
+      let json: unknown;
+      try {
+        // The deadline covers the body as well as the headers. A provider can send
+        // a 200 response and then stall forever halfway through the JSON payload.
+        json = await res.json();
+      } catch (e) {
+        throw this.requestError(e, provider, signal, timedOut)
+          ?? new ModelErrorClass('bad-response', `provider returned non-JSON: ${describe(e)}`, false);
+      }
+
+      return provider.protocol === 'anthropic-messages'
+        ? this.parseAnthropic(json, provider, request, price)
+        : this.parseOpenAi(json, provider, request, price);
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
+
+  /** Classifies aborts consistently for headers, bodies and retry delays. */
+  private requestError(
+    error: unknown,
+    provider: ProviderConfig,
+    signal: AbortSignal | undefined,
+    timedOut: boolean,
+  ): ModelErrorClass | null {
+    if (signal?.aborted) return new ModelErrorClass('cancelled', 'request cancelled', false);
+    const name = (error as { name?: string } | null)?.name;
+    if (timedOut || name === 'AbortError' || name === 'TimeoutError') {
+      return new ModelErrorClass('timeout', `provider did not answer within ${provider.timeoutMs}ms`, true);
+    }
+    return null;
+  }
+
+  private async mapHttpError(
+    res: Response,
+    provider: ProviderConfig,
+    signal: AbortSignal | undefined,
+    timedOut: () => boolean,
+  ): Promise<ModelErrorClass> {
+    let detail = '';
+    try {
+      const text = await res.text();
+      detail = text.slice(0, 300);
+    } catch (e) {
+      // Reading an error body is part of the same deadline. Do not turn a stalled
+      // error response into an auth/network error with a misleading status.
+      throw this.requestError(e, provider, signal, timedOut())
+        ?? new ModelErrorClass('bad-response', `provider returned an unreadable error response: ${describe(e)}`, false);
+    }
+    const suffix = detail ? `: ${detail}` : '';
+    if (res.status === 401 || res.status === 403) {
+      return new ModelErrorClass('auth', `${provider.label} rejected the credential (HTTP ${res.status})${suffix}`, false);
+    }
+    if (res.status === 429) {
+      return new ModelErrorClass('rate-limit', `${provider.label} rate-limited the request (HTTP 429)${suffix}`, true);
+    }
+    if (res.status >= 500) {
+      return new ModelErrorClass('network', `${provider.label} failed (HTTP ${res.status})${suffix}`, true);
+    }
+    return new ModelErrorClass('bad-response', `${provider.label} rejected the request (HTTP ${res.status})${suffix}`, false);
+  }
+
+  private usageOf(
+    provider: ProviderConfig,
+    model: string,
+    tokensIn: number,
+    tokensOut: number,
+    price?: PriceEntry | null,
+  ): ChatUsage {
+    const priced = costOf(
+      model,
+      tokensIn,
+      tokensOut,
+      provider.protocol === 'anthropic-messages' ? 'anthropic' : 'openai',
+      price,
+    );
+    return {
+      tokensIn,
+      tokensOut,
+      cost: priced.cost,
+      costEstimated: priced.estimated,
+    };
+  }
+
+  private parseOpenAi(
+    json: unknown,
+    provider: ProviderConfig,
+    request: ChatRequest,
+    price?: PriceEntry | null,
+  ): ChatResponse {
+    const j = json as {
+      choices?: { message?: { content?: string | null }; finish_reason?: string }[];
+      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+      model?: string;
+      error?: { message?: string };
+    };
+    if (j?.error?.message) {
+      throw new ModelErrorClass('bad-response', `${provider.label}: ${j.error.message}`, false);
+    }
+    const choice = j?.choices?.[0];
+    if (!choice) throw new ModelErrorClass('bad-response', `${provider.label} returned no choices`, false);
+    const text = choice.message?.content ?? '';
+    if (!text) throw new ModelErrorClass('bad-response', `${provider.label} returned an empty message`, false);
+    const tokensIn = j.usage?.prompt_tokens ?? 0;
+    const tokensOut = j.usage?.completion_tokens ?? 0;
+    return {
+      text,
+      usage: this.usageOf(provider, j.model ?? request.model, tokensIn, tokensOut, price),
+      finishReason: choice.finish_reason ?? null,
+      model: j.model ?? request.model,
+    };
+  }
+
+  private parseAnthropic(
+    json: unknown,
+    provider: ProviderConfig,
+    request: ChatRequest,
+    price?: PriceEntry | null,
+  ): ChatResponse {
+    const j = json as {
+      content?: { type: string; text?: string }[];
+      usage?: { input_tokens?: number; output_tokens?: number };
+      stop_reason?: string;
+      model?: string;
+      error?: { message?: string };
+    };
+    if (j?.error?.message) {
+      throw new ModelErrorClass('bad-response', `${provider.label}: ${j.error.message}`, false);
+    }
+    const blocks = j?.content ?? [];
+    const text = blocks.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('');
+    if (!text) throw new ModelErrorClass('bad-response', `${provider.label} returned no text content`, false);
+    return {
+      text,
+      usage: this.usageOf(provider, j.model ?? request.model, j.usage?.input_tokens ?? 0, j.usage?.output_tokens ?? 0, price),
+      finishReason: j.stop_reason ?? null,
+      model: j.model ?? request.model,
+    };
+  }
+}
+
+/** Probes a provider without spending many tokens: asks for a 1-token answer. */
+export async function probeProvider(
+  client: ChatClient,
+  provider: ProviderConfig,
+  model: string,
+  price?: PriceEntry | null,
+): Promise<{ ok: boolean; detail: string; latencyMs: number; priceKnown: boolean }> {
+  const started = Date.now();
+  try {
+    const r = await client.chat(provider, {
+      model,
+      messages: [{ role: 'user', content: 'ping' }],
+      maxTokens: 8,
+    }, { maxRetries: 0, price });
+    return {
+      ok: true,
+      detail: `${r.model} answered in ${Date.now() - started}ms`,
+      latencyMs: Date.now() - started,
+      priceKnown: price !== undefined ? price !== null : r.usage.costEstimated,
+    };
+  } catch (e) {
+    const err = e as ModelErrorClass;
+    return { ok: false, detail: `${err.code}: ${err.message}`, latencyMs: Date.now() - started, priceKnown: false };
+  }
+}
+
+/**
+ * Detaches a deadline timer from the event loop's liveness.
+ *
+ * Node keeps the process alive while a ref'd timer is pending. Every timer in this
+ * file is a deadline for work that is already in flight, so none of them should
+ * decide when the process exits: if the work is abandoned, the timer must not keep
+ * the whole app (or the whole test run) waiting out its full duration.
+ */
+function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
+  if (typeof timer.unref === 'function') timer.unref();
+}
+
+function describe(e: unknown): string {
+  if (e instanceof Error) {
+    const cause = (e as { cause?: { code?: string } }).cause;
+    return cause?.code ?? e.message;
+  }
+  return String(e);
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new ModelErrorClass('cancelled', 'request cancelled', false));
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      reject(new ModelErrorClass('cancelled', 'request cancelled', false));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    // A retry delay is also a deadline, not work: an abandoned call must not hold
+    // the process open for the entire backoff.
+    unrefTimer(timer);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}

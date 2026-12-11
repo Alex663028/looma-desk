@@ -1,0 +1,105 @@
+name: CI
+
+# Runs the full verification gate on every push and pull request.
+#
+# The gate is the same `pnpm run verify` a developer runs locally, so "it passes on
+# my machine" and "it passes in CI" cannot drift. `verify` already chains the
+# compliance scan, the behaviour tests, all three typechecks, the icon check and the
+# desktop-bundle check; running it as one command keeps this file honest about what
+# is actually covered.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same branch makes the older run pointless, and this gate is
+# slow enough (a full test suite plus packaging checks) that cancelling matters.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    # windows-latest, not ubuntu: the suite contains Windows-only cases (the .cmd
+    # shim runner refuses shell metacharacters) and `verify-desktop-bundle` inspects a
+    # Windows packaging layout. Running this on Linux would silently skip exactly the
+    # coverage that guards the process-spawning code.
+    runs-on: windows-latest
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        # --frozen-lockfile: a lockfile that disagrees with package.json must fail the
+        # build rather than be silently resolved into something nobody tested.
+        run: pnpm install --frozen-lockfile
+
+      - name: Compliance gate
+        run: pnpm run compliance
+
+      - name: Typecheck (core, renderer, desktop)
+        run: pnpm run typecheck && pnpm run typecheck:ui && pnpm run typecheck:desktop
+
+      - name: Behaviour tests
+        run: pnpm run test
+
+      - name: Icon
+        run: pnpm run verify:icon
+
+      - name: Build (ui, main, icon)
+        run: pnpm run build:icon && pnpm run build:ui && pnpm run build:main
+
+      - name: Desktop bundle integrity
+        run: pnpm run verify:bundle
+
+  # Packaging is its own job: it needs a real electron-builder run (slow) and it is
+  # the step most likely to break for environment reasons rather than code reasons.
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    needs: verify
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build unpacked app
+        # `dist:dir` rather than `dist`: it exercises real electron-builder packaging
+        # without the installer targets, which keeps this job under the timeout while
+        # still proving the asar is assembled correctly.
+        run: pnpm run dist:dir
+
+      - name: Verify the packaged layout
+        run: pnpm run verify:bundle
+
+      - name: Upload packaged app
+        uses: actions/upload-artifact@v4
+        with:
+          name: looma-desk-unpacked-${{ github.sha }}
+          path: release/win-unpacked/
+          retention-days: 7

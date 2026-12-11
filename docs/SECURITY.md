@@ -1,0 +1,256 @@
+# Security
+
+What protects this application, and the trade-offs behind each choice. Read before
+changing anything under `src/host/` or `src/core/remote/`.
+
+## Threat model
+
+Two boundaries matter, and they are different:
+
+1. **The network.** A phone or another machine talking to this host.
+2. **The local machine.** Another process running as the same user. Loopback is not
+   an authorisation boundary — any local program can connect to `127.0.0.1`.
+
+## Local API
+
+The JSON API on loopback requires a **per-launch bearer token** (`x-looma-local-token`).
+
+- Generated with `randomBytes(32)`, base64url, so 256 bits.
+- Regenerated every launch, so a token captured from a previous run is useless.
+- Compared with `timingSafeEqual`, so a wrong token cannot be recovered by timing.
+- **Fails closed:** if no token is configured, requests are refused with 503 rather
+  than allowed.
+- `/api/health` is exempt from the token, because a supervisor that needs a secret to
+  check liveness cannot do its job. It is still subject to the origin check below.
+
+### Where the token lives
+
+The token is **never written into the app shell document**. A document is served to
+any caller that asks for it, so a token inside one is readable by every process on the
+machine and protects nothing; that was true of this codebase until 2026-12-07.
+
+It is delivered in the **URL fragment** instead (`#looma-token=…`). Browsers never
+transmit a fragment to a server, so `GET /` cannot recover it. The desktop window
+loads the tokenised fragment; `serve.ts` prints the tokenised URL once, to the person
+who started it. `readLocalToken()` reads the fragment and falls back to an injected
+global only so tests can supply one.
+
+A fragment still ends up in anything that records a URL, and the desktop shell writes
+`startup.log` to the user-data folder. Every logged line therefore goes through
+`redactUrlToken()` inside `StartupLog.note()` — not at the individual call sites — so a
+URL logged by a future failure path cannot write the credential out. That covers
+`did-finish-load`, `did-fail-load`, and Electron's `loadURL` rejection message, which
+embeds the failing URL verbatim.
+
+### Origin validation
+
+Binding to `127.0.0.1` stops a remote peer opening the socket; it does not stop a page
+on the internet from resolving its own name to `127.0.0.1` and driving the API from
+the victim's browser (DNS rebinding). Both checks are therefore required:
+
+| Header | Requirement |
+|---|---|
+| `Host` | `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` for the port actually served |
+| `Origin` | absent (non-browser client), or equal to `http://` + one of those hosts |
+
+A mismatch is answered `403` before the token is even examined.
+
+### Surface
+
+The API dispatches an **explicit allow-list** (`LOCAL_API_CHANNELS` in
+`src/host/web-server.ts`), not every channel in the contract. The list is written out
+rather than derived on purpose: it is the security decision, so widening the surface
+has to be a deliberate edit. A channel that is not listed answers `404`, with a
+message that does not distinguish "unknown" from "not exposed here".
+
+This is what keeps the remote-control channels (start the TLS gateway, mint a pairing
+code) from being reachable by anything that can merely send a local request: they sit
+behind a token that is now genuinely secret, plus the origin check.
+
+This raises the bar from "anything on this machine" to "anything that can read this
+process's memory or observe the window's URL". It is not a defence against a process
+running as the same user with debugging rights — nothing in user space is.
+
+## Response hygiene
+
+Every response carries:
+
+| Header | Value | Why |
+|---|---|---|
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self' 'nonce-…'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'` | no remote script, no embedding, no plugin or `<base>` surface |
+| `X-Content-Type-Options` | `nosniff` | no content-type confusion |
+| `Referrer-Policy` | `no-referrer` | the URL fragment never leaks through a referrer |
+| `Cache-Control` | `no-store` | a tokenised document is never cached |
+
+`style-src` allows `'unsafe-inline'` because React writes inline element styles. That
+is a far smaller surface than script execution.
+
+`script-src` carries a **per-document nonce** (`randomBytes(16)`, fresh for every
+response). The host injects exactly one inline script into the shell — the startup
+notice — and `'self'` alone does not permit an inline block. Without the nonce the
+browser refuses to run it and the warning silently never appears; this was a real
+regression, because the HTML assertion in the test suite passed (the tag was present)
+while the policy forbade it. The nonce re-permits only the script this server writes.
+
+Values injected into the shell are escaped with `scriptSafe()`: `<`, `>`, `&` and the
+two Unicode line separators become `\u…`. `JSON.stringify` alone does not escape `</`,
+so a value containing `</script>` would otherwise close the injected block.
+
+Error responses never echo an exception message to the caller; the detail goes to the
+server log. A message can name a file path or a SQL fragment, and the response may be
+read by any local client.
+
+### The token and the log
+
+A fragment is never sent to a server, but it does reach anything that records a URL.
+The shell logs `webContents.getURL()` on every load into `startup.log`, so the token is
+passed through `redactUrlToken()` before it is written. Without that, moving the token
+out of the document would only have moved the leak into a file that survives restarts.
+
+### Requests cannot end the process
+
+`send()` returns early when the response has already started, and both servers attach a
+`.catch()` to their request handler. Before this, a failure on a path that had already
+written headers raised `ERR_HTTP_HEADERS_SENT` inside the error handler; that unhandled
+rejection terminates the process on Node 24. The remote gateway listens on `0.0.0.0` and
+is reachable before pairing, so this is a denial-of-service surface closed, not just a
+robustness fix.
+
+## Pairing
+
+A phone pairs with a short, human-typable code, which makes brute force the obvious
+attack. Mitigations, all in `src/host/local-auth.ts`:
+
+| Control | Value |
+|---|---|
+| Attempts per window | 5 |
+| Window | 60 s |
+| Lockout after the limit | 5 min |
+| Code length | 8 characters from a 32-symbol alphabet |
+| Code lifetime | 120 s, single use |
+
+- Limiting is **per client address**, so one attacker cannot lock out everyone else.
+- A successful pairing clears that client's counter.
+- Counters are pruned so the maps do not grow with every address ever seen.
+- Verified live: five `403`s, then `429` with `retryAfterMs`.
+
+## Remote requests
+
+- TLS with a locally generated certificate. The phone separately verifies and
+  stores the computer's Ed25519 public key and fingerprint at pairing; every later
+  handshake must present the same key, so a substituted application identity is
+  rejected. The browser still depends on its own TLS warning for transport trust;
+  the fingerprint comparison is what binds that transport to the intended computer.
+- Mutual challenge-response on Ed25519 keys before any data moves.
+- Every request is signed over the channel plus a payload digest, with a nonce and
+  timestamp, and replayed nonces are refused.
+- Revocation takes effect on the next request, not at the next reconnect.
+- Every allowed *and* denied action is written to the audit log.
+
+## Context budget
+
+A long conversation is trimmed to a token budget (`src/core/conversation/context-budget.ts`)
+before it reaches a provider, so a prompt cannot silently grow into a large bill or a
+rejection. Two properties are deliberate:
+
+- The **newest message is always kept** — losing it would lose the question.
+- A **floor of recent turns** survives even when it alone exceeds the budget, because
+  an empty prompt is worse than an oversized one.
+- What was dropped is **reported**, so truncation is never invisible.
+
+## Renderer sandbox
+
+The renderer runs Chromium's sandbox **on by default**, and only steps off it when
+there is a reason to:
+
+- **Why not always off:** a machine where the sandbox cannot initialise costs one
+  failed launch, not every launch. The old default (always `--no-sandbox`,
+  `LOOMA_SANDBOX=1` to opt back in) silently weakened every install, including
+  machines where the sandbox works.
+- **How to opt out:** `LOOMA_RENDERER_SANDBOX=0`. `LOOMA_RENDERER_SANDBOX=1`
+  (and the legacy `LOOMA_SANDBOX=1`) force it on; the current variable wins when
+  both are set, so an old exported value cannot silently undo an explicit `0`.
+- **Evidence, not guesswork:** only the observed pre-paint Windows
+  `STATUS_BREAKPOINT` (`0x80000003`) signature retires the sandbox once, and only
+  under the default policy. A generic crash, a post-paint failure, or an explicit
+  choice stays on the diagnostic path. The decision lives in
+  `src/shell/sandbox-policy.ts`, outside Electron so it is covered by tests.
+- **What still isolates the renderer without it:** `contextIsolation: true`,
+  `nodeIntegration: false`, no preload script, and a renderer whose only
+  capability is HTTP to loopback. It cannot reach the filesystem, Node, or the
+  database directly.
+- **Marker:** the first eligible failure writes `renderer-sandbox-unavailable` in
+  the data folder; later launches stay unsandboxed until it is removed or
+  `LOOMA_RENDERER_SANDBOX=1` overrides it, and the notice is shown in the UI.
+- **The marker expires after seven days.** One transient failure (a driver update, an
+  antivirus scan at the wrong moment) must not downgrade a machine forever, so an
+  expired marker is ignored and the sandbox is tried again; if it still cannot start,
+  a new marker is written within one launch.
+- **Every marker carries a `Recorded:` date, and the write is atomic.** A marker with
+  no readable date — left by an older build, or truncated mid-write — is honoured once
+  and then rewritten with a date, so the TTL applies from the next launch. Without that
+  rewrite the "honoured once" rule would be an unlimited downgrade behind a timer that
+  never fires; the relaunch path that writes markers cannot run while the sandbox is
+  already off.
+
+This is the weakest link in the current design and it is recorded here rather than
+buried in a commit message.
+
+## Secrets
+
+- API keys live in memory in the host process only. Never written to the database,
+  never sent to the renderer, never logged, never included in an export.
+- Device private keys never leave the host.
+- The startup log records paths and states, never secret material. The API token is
+  stripped from every logged line inside `StartupLog.note()`, because the token rides in
+  the window URL's fragment and the shell logs URLs on load and on failure.
+
+## Backup and export
+
+`looma:backup.export` writes a plain-JSON archive of all local state. Because that
+archive is the artifact people copy to a USB stick or a cloud drive, its safety is a
+property of the builder, not of a caller remembering to delete a field:
+
+- `src/host/backup.ts` produces a `BackupProvider` with a fixed field list. Provider
+  `headers` are not copied at all — the registry documents their values as "secret
+  refs or literals", and a literal is a live token.
+- `user:password@` in a provider URL is stripped; the rest of the URL is kept so the
+  provider is not silently lost.
+- The credential file (`credentials.json`) and the key that seals it
+  (`credentials.key`) are never read by this path. The host does not open them.
+- What was left out is listed in the archive's own `redactions` array and shown in
+  the settings card, so a person can see the omission rather than trust it.
+- The channel is deliberately **absent from `CHANNEL_CAPABILITY` in both
+  `secure-gateway.ts` and `local-gateway.ts`**. A paired phone cannot request the
+  whole dataset; the gateway refuses the channel and audits the attempt.
+  `tests/backup.test.ts` asserts the omission so a future "convenience" addition
+  fails the suite.
+- Writing is temp-file-then-rename, so an interrupted export cannot leave a truncated
+  file that looks complete; a second export in the same second gets a `-2` suffix
+  rather than replacing the first.
+
+## Startup integrity
+
+A desktop app that exits silently is a security problem as much as a usability one:
+the user cannot tell a crash from a block. `src/shell/startup-log.ts` makes every
+startup step observable, and an unwritable data directory is reported and worked
+around instead of crashing Chromium's singleton lock.
+
+## Known gaps
+
+| Gap | Why it stands |
+|---|---|
+| Credentials at rest are optimistic | The desktop shell seals keys with Electron `safeStorage` (DPAPI / Keychain) and headless `serve.ts` with an AES-256-GCM key file beside the database — but that key file sits next to its ciphertext. It stops another reader of `credentials.json` and casual copies, not code already running as the same user. A real keystore for the headless case is still open |
+| A keystore that appears mid-session is not used retroactively | When `safeStorage` reports unavailable (a Linux session with no keyring), the codec refuses to seal instead of writing an unopenable blob: the key stays in memory, the credential card says "this session only", and previously sealed entries are left untouched. That is the honest failure mode, but a user who later gets a keyring has to re-enter the key — nothing re-seals it automatically |
+| Credential lifetime follows the provider | Removing the last provider that references a key now deletes that key from the persistent store (`AppHost.releaseCredentialIfUnused`, tested). A key is still only collected when its provider goes away; there is no separate expiry or rotation schedule |
+| No TLS certificate pinning on the *local* API | It is loopback with a bearer token; pinning adds nothing there |
+| Browser phone identity is session-only | The WebCrypto key and session live in memory, so refreshing the tab requires re-pairing. Persisting a signing key in IndexedDB is possible but adds an XSS-lifetime decision; memory-only stays the safer default until that is designed explicitly |
+| Rate limit is per address, not per account | There are no accounts; a device is the identity |
+| No audit log rotation | Bounded by use; rotation belongs with the retention policy |
+
+## Verifying
+
+```sh
+node scripts/smoke-security-live.mjs   # token, rate limit and budget over the wire
+pnpm test                              # behaviour tests, including the above
+```

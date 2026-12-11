@@ -1,0 +1,165 @@
+// Verifies the desktop build and the packaged application.
+//
+// Set LOOMA_VERIFY_RUN_PACKAGED=1 to also launch the packaged executable's own
+// self-check, which proves the installed app boots its backend. That run passes
+// --no-sandbox because a confined session cannot start Chromium's sandbox; a normal
+// desktop does not need the flag.
+import { readFileSync, existsSync, statSync, mkdirSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = resolve(here, '..');
+const require_ = createRequire(import.meta.url);
+
+let failures = 0;
+const check = (label, ok, detail = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail ? ` — ${detail}` : ''}`);
+  if (!ok) failures += 1;
+};
+
+// --- 1. compiled main bundle -------------------------------------------------
+const mainBundle = join(root, 'dist', 'electron', 'main.cjs');
+check('main bundle exists', existsSync(mainBundle),
+  existsSync(mainBundle) ? `${Math.round(statSync(mainBundle).size / 1024)} KB` : 'run `pnpm run build:main`');
+
+if (existsSync(mainBundle)) {
+  const source = readFileSync(mainBundle, 'utf8');
+  check('main bundle is CommonJS', /require\("electron"\)/.test(source) && !/^\s*import\s/m.test(source));
+  check('electron stays external', /require\("electron"\)/.test(source));
+  // Everything else must be inlined: no relative requires escaping the bundle.
+  const relativeRequires = [...source.matchAll(/require\("(\.[^"]+)"\)/g)].map((m) => m[1]);
+  check('main bundle is self-contained', relativeRequires.length === 0,
+    relativeRequires.length ? relativeRequires.slice(0, 5).join(', ') : 'no relative requires');
+}
+
+// --- 2. renderer bundle ------------------------------------------------------
+const rendererIndex = join(root, 'dist', 'renderer', 'index.html');
+check('renderer index exists', existsSync(rendererIndex));
+if (existsSync(rendererIndex)) {
+  const html = readFileSync(rendererIndex, 'utf8');
+  const asset = html.match(/src="([^"]+\.js)"/);
+  check('renderer references a bundle', !!asset);
+  if (asset) {
+    const bundlePath = join(root, 'dist', 'renderer', asset[1].replace(/^\.\//, ''));
+    const size = existsSync(bundlePath) ? statSync(bundlePath).size : 0;
+    check('renderer bundle is substantial', size > 50_000, size ? `${Math.round(size / 1024)} KB` : 'missing');
+  }
+}
+
+// --- 3. electron-builder output ---------------------------------------------
+const exe = join(root, 'release', 'win-unpacked', 'Looma Desk.exe');
+const asar = join(root, 'release', 'win-unpacked', 'resources', 'app.asar');
+const packagedRenderer = join(root, 'release', 'win-unpacked', 'resources', 'renderer', 'index.html');
+check('packaged executable exists', existsSync(exe),
+  existsSync(exe) ? `${Math.round(statSync(exe).size / 1024 / 1024)} MB` : 'run `pnpm run dist:dir`');
+check('app.asar exists', existsSync(asar),
+  existsSync(asar) ? `${Math.round(statSync(asar).size / 1024)} KB` : '');
+check('renderer shipped beside the asar', existsSync(packagedRenderer));
+
+// --- 4. asar payload --------------------------------------------------------
+if (existsSync(asar)) {
+  let entries = [];
+  try {
+    entries = require_('@electron/asar').listPackage(asar).map((f) => f.split('\\').filter(Boolean).join('/'));
+  } catch {
+    // The asar library is only used for this inspection.
+  }
+  if (entries.length > 0) {
+    check('asar contains the main bundle', entries.includes('dist/electron/main.cjs'));
+    check('asar contains the renderer', entries.includes('dist/renderer/index.html'));
+    check('asar carries the notices',
+      ['LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md'].every((f) => entries.includes(f)));
+    check('asar ships no node_modules', !entries.some((f) => f.startsWith('node_modules')));
+    check('asar stays small (everything bundled)', statSync(asar).size < 5 * 1024 * 1024,
+      `${Math.round(statSync(asar).size / 1024)} KB`);
+  }
+}
+
+// --- 5. distributable artifacts ---------------------------------------------
+//
+// A distributable that was never built is not a defect: `dist` and `dist:dir` are
+// separate commands, and an unbuilt optional artifact used to fail the whole gate,
+// which made `pnpm run verify` red on a clean checkout. The distinction that matters
+// is between "not built" (SKIP) and "built but wrong" (FAIL). Set
+// LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1 on a release machine to demand they exist.
+const releaseDir = join(root, 'release');
+const requireDistributables = process.env['LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES'] === '1';
+const listRelease = async () => {
+  if (!existsSync(releaseDir)) return [];
+  const { readdirSync } = await import('node:fs');
+  return readdirSync(releaseDir);
+};
+const releaseFiles = await listRelease();
+const zipArtifact = releaseFiles.find((f) => f.endsWith('.zip') && f.startsWith('Looma Desk'));
+const portableArtifact = releaseFiles.find((f) => f.endsWith('-portable.exe'));
+const nsisArtifact = releaseFiles.find((f) => /^Looma Desk-[\d.]+-x64\.exe$/.test(f));
+
+if (zipArtifact) {
+  const size = statSync(join(releaseDir, zipArtifact)).size;
+  check('zip distributable', size > 20 * 1024 * 1024, `${zipArtifact} — ${Math.round(size / 1024 / 1024)} MB`);
+} else if (requireDistributables) {
+  check('zip distributable', false, 'required, but missing — run `pnpm run dist`');
+} else {
+  console.log('SKIP  zip distributable — not built (run `pnpm run dist`)');
+}
+// The portable target compresses the whole app into one executable, which is slow on
+// a confined filesystem. Treat it as optional unless a release machine asks for it.
+if (portableArtifact) {
+  const size = statSync(join(releaseDir, portableArtifact)).size;
+  check('portable distributable', size > 20 * 1024 * 1024,
+    `${portableArtifact} — ${Math.round(size / 1024 / 1024)} MB`);
+} else if (process.env['LOOMA_VERIFY_REQUIRE_PORTABLE'] === '1' || requireDistributables) {
+  check('portable distributable', false, 'required, but missing — run `pnpm run dist`');
+} else {
+  console.log('SKIP  portable distributable — not built (single-file compression; run `pnpm run dist`)');
+}
+
+// NSIS is built by running the generated installer once, which needs an interactive
+// desktop. That was verified as available on 2026-12-09, so the artifact is now
+// produced for real — but it still only exists when `dist:nsis` was run from an
+// ASCII-only output path (see docs/SIGNING.md). Absence stays a note unless asked for.
+if (nsisArtifact) {
+  const size = statSync(join(releaseDir, nsisArtifact)).size;
+  // A truncated NSIS stub is a few hundred KB: that is the failure signature when the
+  // output path has non-ASCII characters, and it must not pass as a real installer.
+  check('nsis installer', size > 50 * 1024 * 1024,
+    `${nsisArtifact} — ${Math.round(size / 1024 / 1024)} MB`);
+} else if (process.env['LOOMA_VERIFY_REQUIRE_NSIS'] === '1' || requireDistributables) {
+  check('nsis installer', false,
+    'required, but missing — run `pnpm run dist:nsis` from an ASCII output path (see docs/SIGNING.md)');
+} else {
+  console.log('SKIP  nsis installer — not built (run `pnpm run dist:nsis`; see docs/SIGNING.md)');
+}
+
+// --- 6. optional: boot the packaged application -----------------------------
+if (process.env['LOOMA_VERIFY_RUN_PACKAGED'] === '1' && existsSync(exe)) {
+  const { spawnSync } = await import('node:child_process');
+  const smokeDir = join(root, '.smoke');
+  mkdirSync(smokeDir, { recursive: true });
+  const reportPath = join(smokeDir, 'verify-packaged.txt');
+
+  const env = { ...process.env, LOOMA_SMOKE: '1', LOOMA_SMOKE_REPORT: reportPath, LOOMA_DATA_DIR: join(smokeDir, 'verify-data') };
+  delete env['ELECTRON_RUN_AS_NODE'];
+  delete env['NODE_EXTRA_CA_CERTS'];
+
+  const result = spawnSync(exe, ['--no-sandbox', '--disable-gpu'], {
+    cwd: root,
+    env,
+    timeout: 120_000,
+    encoding: 'utf8',
+  });
+  const report = existsSync(reportPath) ? readFileSync(reportPath, 'utf8') : '';
+  const backendLine = report.split('\n').find((l) => l.startsWith('backend')) ?? '';
+  check('packaged app boots its backend', report.includes('SMOKE PASS'),
+    report ? backendLine : `no report (status ${result.status}, signal ${result.signal ?? 'none'})`);
+  if (report) {
+    for (const line of report.split('\n').filter((l) => l.startsWith('packaged') || l.startsWith('remote gateway'))) {
+      console.log(`      ${line}`);
+    }
+  }
+}
+
+console.log(`\n${failures === 0 ? 'RESULT: PASS' : `RESULT: FAIL (${failures})`}`);
+process.exit(failures === 0 ? 0 : 1);

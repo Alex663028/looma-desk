@@ -1,0 +1,304 @@
+/* Design tokens: the only place visual values live.
+ *
+ * Three tiers, which is what makes a UI stay coherent as it grows:
+ *   1. palette   — raw ramps, no meaning. Ten steps per hue plus alpha neutrals.
+ *   2. semantic  — meaning. bg/text/border/status. Components read only these.
+ *   3. component — a few deliberate exceptions, named after what they style.
+ *
+ * One token layer serves both themes: the same names get different values under
+ * `[data-theme="dark"]`, so nothing downstream branches on the theme.
+ */
+
+:root {
+  /* ---- 1. palette ------------------------------------------------------- */
+  /* Neutrals as alpha, so text and borders layer correctly on any surface. */
+  --pal-black-4: #0000000a;
+  --pal-black-8: #00000014;
+  --pal-black-12: #0000001f;
+  --pal-black-20: #00000033;
+  --pal-black-30: #0000004d;
+  --pal-black-50: #00000080;
+  --pal-black-70: #000000b3;
+  --pal-black-100: #000000;
+  --pal-white-8: #ffffff14;
+  --pal-white-12: #ffffff1f;
+  --pal-white-20: #ffffff33;
+  --pal-white-30: #ffffff4d;
+  --pal-white-50: #ffffff80;
+  --pal-white-70: #ffffffb3;
+  --pal-white-100: #ffffff;
+
+  /* Neutral ramps for surfaces that need a real value, not an alpha wash. */
+  --pal-gray-1: #fafafa;
+  --pal-gray-2: #f4f4f5;
+  --pal-gray-3: #ececee;
+  --pal-gray-4: #e2e2e6;
+  --pal-gray-5: #d4d4d9;
+  --pal-slate-7: #3f3f46;
+  --pal-slate-8: #27272a;
+  --pal-slate-9: #18181b;
+  --pal-slate-10: #0d0d0f;
+  --pal-slate-11: #08080a;
+
+  /* Brand: a single teal ramp, ten steps. */
+  --pal-brand-1: #e6faf5;
+  --pal-brand-2: #c3f3e7;
+  --pal-brand-3: #92e9d6;
+  --pal-brand-4: #5cdcc2;
+  --pal-brand-5: #2ecfad;
+  --pal-brand-6: #14bd99;
+  --pal-brand-7: #0aa385;
+  --pal-brand-8: #068a71;
+  --pal-brand-9: #056d5b;
+  --pal-brand-10: #045146;
+
+  /* Status ramps. Step 6 is the light-theme mark, step 4 the dark-theme mark. */
+  --pal-green-1: #e8f8ee;
+  --pal-green-4: #5fd68a;
+  --pal-green-6: #22a95c;
+  --pal-green-8: #15803f;
+  --pal-amber-1: #fdf3e3;
+  --pal-amber-4: #f0b95c;
+  --pal-amber-6: #c98a12;
+  --pal-amber-8: #9a6608;
+  --pal-red-1: #fdeceb;
+  --pal-red-4: #f0796d;
+  --pal-red-6: #d93b2b;
+  --pal-red-8: #b02518;
+  --pal-blue-1: #e8f1fd;
+  --pal-blue-4: #6aa6f0;
+  --pal-blue-6: #2b76d4;
+  --pal-blue-8: #1c569f;
+
+  /* ---- 2. semantic ------------------------------------------------------ */
+  /* Surfaces */
+  --bg-canvas: var(--pal-gray-1);
+  --bg-surface: var(--pal-white-100);
+  --bg-raised: var(--pal-white-100);
+  --bg-inset: var(--pal-gray-2);
+  --bg-hover: var(--pal-black-4);
+  --bg-active: var(--pal-black-8);
+  --bg-overlay: var(--pal-black-30);
+  --bg-selected: var(--pal-brand-1);
+
+  /* Text, by decreasing emphasis. Alpha keeps the steps even on any surface. */
+  --text-primary: var(--pal-black-100);
+  --text-secondary: var(--pal-black-70);
+  --text-tertiary: var(--pal-black-50);
+  --text-disabled: var(--pal-black-30);
+  --text-placeholder: #8a8f98;
+  --text-inverse: var(--pal-white-100);
+  --text-brand: var(--pal-brand-8);
+  --text-link: var(--pal-blue-6);
+
+  /* Borders */
+  --border-weak: var(--pal-black-4);
+  --border-default: var(--pal-black-8);
+  --border-strong: var(--pal-black-20);
+  --border-focus: var(--pal-brand-6);
+
+  /* Status */
+  --status-success: var(--pal-green-6);
+  --status-success-soft: var(--pal-green-1);
+  --status-warning: var(--pal-amber-6);
+  --status-warning-soft: var(--pal-amber-1);
+  --status-danger: var(--pal-red-6);
+  --status-danger-soft: var(--pal-red-1);
+  --status-info: var(--pal-blue-6);
+  --status-info-soft: var(--pal-blue-1);
+  --status-accent: var(--pal-brand-6);
+  --status-accent-soft: var(--pal-brand-1);
+
+  /* Focus ring */
+  --ring-width: 2px;
+  --ring-color: var(--pal-brand-5);
+
+  /* ---- 3. scales -------------------------------------------------------- */
+  --radius-xs: 3px;
+  --radius-sm: 5px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-full: 9999px;
+
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 12px;
+  --space-6: 16px;
+  --space-7: 20px;
+  --space-8: 24px;
+  --space-9: 32px;
+  --space-10: 40px;
+  --space-11: 48px;
+
+  --font-ui: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC",
+    "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, monospace;
+
+  --text-2xs: 10px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 18px;
+  --text-2xl: 22px;
+  --text-3xl: 28px;
+
+  --leading-tight: 1.25;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.65;
+
+  --weight-normal: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  --shadow-sm: 0 1px 2px var(--pal-black-8);
+  --shadow-md: 0 2px 8px var(--pal-black-12);
+  --shadow-lg: 0 8px 28px var(--pal-black-20);
+  --shadow-xl: 0 18px 48px var(--pal-black-30);
+
+  --duration-fast: 0.12s;
+  --duration-base: 0.18s;
+  --duration-slow: 0.3s;
+  --ease-out: cubic-bezier(0, 0, 0.2, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* Layout */
+  --rail-width: 220px;
+  --rail-width-collapsed: 56px;
+  --inspector-width: 340px;
+  --titlebar-height: 46px;
+
+  /* ---- component tokens ------------------------------------------------ */
+  --btn-height-sm: 26px;
+  --btn-height-md: 32px;
+  --btn-height-lg: 38px;
+  --row-height: 34px;
+  --control-border: var(--border-default);
+  --hairline: 1px;
+  --scrollbar-size: 10px;
+  --badge-height: 20px;
+  --focus-ring-spread: 3px;
+  --composer-min: 72px;
+  --search-max: 200px;
+  --content-max: 1080px;
+  --palette-width: 600px;
+  --toast-max: 380px;
+  --toast-accent: 3px;
+  --stat-min: 110px;
+  --bar-track: 4px;
+  --qr-size: 208px;
+  --narrow-breakpoint: 1080px;
+  --list-min: 240px;
+  --list-max: 320px;
+  --brand-mark-size: 22px;
+  --status-dot-size: 5px;
+  --msg-accent-width: 2px;
+  --chart-swatch-size: 8px;
+  --control-bg: var(--bg-surface);
+  --card-bg: var(--bg-surface);
+  --card-border: var(--border-default);
+  --scrollbar-thumb: var(--pal-black-20);
+}
+
+/* Dark theme: the same names, different values. Nothing downstream branches. */
+[data-theme="dark"] {
+  --bg-canvas: var(--pal-slate-11);
+  --bg-surface: var(--pal-slate-9);
+  --bg-raised: var(--pal-slate-8);
+  --bg-inset: var(--pal-slate-10);
+  --bg-hover: var(--pal-white-8);
+  --bg-active: var(--pal-white-12);
+  --bg-overlay: var(--pal-black-50);
+  --bg-selected: #0b2f2a;
+
+  --text-primary: #f2f3f5;
+  --text-secondary: #b9bcc4;
+  --text-tertiary: #85888f;
+  --text-disabled: #5a5d64;
+  --text-placeholder: #6b6f77;
+  --text-inverse: var(--pal-slate-11);
+  --text-brand: var(--pal-brand-4);
+  --text-link: var(--pal-blue-4);
+
+  --border-weak: var(--pal-white-8);
+  --border-default: #ffffff1f;
+  --border-strong: #ffffff33;
+  --border-focus: var(--pal-brand-5);
+
+  --status-success: var(--pal-green-4);
+  --status-success-soft: #12301f;
+  --status-warning: var(--pal-amber-4);
+  --status-warning-soft: #33260f;
+  --status-danger: var(--pal-red-4);
+  --status-danger-soft: #351411;
+  --status-info: var(--pal-blue-4);
+  --status-info-soft: #122338;
+  --status-accent: var(--pal-brand-4);
+  --status-accent-soft: #0b2f2a;
+
+  --ring-color: var(--pal-brand-5);
+
+  --shadow-sm: 0 1px 2px var(--pal-black-50);
+  --shadow-md: 0 2px 10px var(--pal-black-50);
+  --shadow-lg: 0 10px 32px var(--pal-black-70);
+  --shadow-xl: 0 20px 52px var(--pal-black-70);
+
+  --card-bg: var(--bg-raised);
+  --card-border: var(--pal-white-8);
+  --control-bg: var(--bg-inset);
+  --control-border: var(--pal-white-12);
+  --scrollbar-thumb: var(--pal-white-20);
+}
+
+/* Respect the OS preference until the person chooses explicitly. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg-canvas: var(--pal-slate-11);
+    --bg-surface: var(--pal-slate-9);
+    --bg-raised: var(--pal-slate-8);
+    --bg-inset: var(--pal-slate-10);
+    --bg-hover: var(--pal-white-8);
+    --bg-active: var(--pal-white-12);
+    --bg-overlay: var(--pal-black-50);
+    --bg-selected: #0b2f2a;
+    --text-primary: #f2f3f5;
+    --text-secondary: #b9bcc4;
+    --text-tertiary: #85888f;
+    --text-disabled: #5a5d64;
+    --text-placeholder: #6b6f77;
+    --text-inverse: var(--pal-slate-11);
+    --text-brand: var(--pal-brand-4);
+    --text-link: var(--pal-blue-4);
+    --border-weak: var(--pal-white-8);
+    --border-default: #ffffff1f;
+    --border-strong: #ffffff33;
+    --status-success: var(--pal-green-4);
+    --status-success-soft: #12301f;
+    --status-warning: var(--pal-amber-4);
+    --status-warning-soft: #33260f;
+    --status-danger: var(--pal-red-4);
+    --status-danger-soft: #351411;
+    --status-info: var(--pal-blue-4);
+    --status-info-soft: #122338;
+    --status-accent: var(--pal-brand-4);
+    --status-accent-soft: #0b2f2a;
+    --card-bg: var(--bg-raised);
+    --card-border: var(--pal-white-8);
+    --control-bg: var(--bg-inset);
+    --control-border: var(--pal-white-12);
+    --scrollbar-thumb: var(--pal-white-20);
+  }
+}
+
+/* Reduce motion for people who ask for it. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0ms;
+    --duration-base: 0ms;
+    --duration-slow: 0ms;
+  }
+}

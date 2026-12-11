@@ -1,0 +1,209 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { GroupEngine, GroupEngineError } from '../src/core/conversation/group-engine.ts';
+import { MockAgentAdapter, type AgentAdapter, type AgentInvocation, type AgentReply } from '../src/core/adapters/agent-adapter.ts';
+import { CollectingEventSink } from '../src/core/events.ts';
+import { selectNextSpeaker } from '../src/core/conversation/turn-policy.ts';
+
+const agents = ['a1', 'a2', 'a3'];
+
+function makeEngine(opts: { maxTokens?: number | null; maxTurns?: number | null; timeoutMs?: number | null } = {}) {
+  const adapter = new MockAgentAdapter();
+  const sink = new CollectingEventSink();
+  const engine = new GroupEngine({ adapter, sink });
+  const group = engine.createGroup({
+    title: 'Product room',
+    agentIds: agents,
+    turnPolicy: { kind: 'round-robin', maxTurnsPerRound: 3, maxRelayDepth: 3, hostAgentId: null },
+    budget: {
+      maxTokens: opts.maxTokens ?? null,
+      maxCost: null,
+      maxTurns: opts.maxTurns ?? null,
+      timeoutMs: opts.timeoutMs ?? null,
+    },
+  });
+  return { engine, group, adapter, sink };
+}
+
+const human = { eventId: 'evt-1', author: { kind: 'human' } as const, body: 'Ship it', mentions: [] };
+
+test('F2: requires 2-6 distinct agents (duplicates are de-duplicated)', () => {
+  const e = new GroupEngine({ adapter: new MockAgentAdapter() });
+  assert.throws(() => e.createGroup({ title: 'x', agentIds: ['only-one'] }), GroupEngineError);
+  const dedup = e.createGroup({ title: 'x', agentIds: ['a', 'a', 'b'] });
+  assert.equal(dedup.members.length, 2);
+  assert.throws(() => e.createGroup({ title: 'x', agentIds: ['1', '2', '3', '4', '5', '6', '7'] }), GroupEngineError);
+});
+
+test('F2: round-robin produces distinct replies from each agent', async () => {
+  const { engine, group } = makeEngine();
+  const result = await engine.runRound(group.id, human);
+  assert.equal(result.turns, 3);
+  assert.equal(result.stopReason, 'completed');
+  const bodies = result.messages.filter((m) => m.author.kind === 'agent').map((m) => m.body);
+  assert.equal(new Set(bodies).size, 3);
+  assert.ok(bodies.some((b) => b.includes('a1')));
+  assert.ok(bodies.some((b) => b.includes('a2')));
+  assert.ok(bodies.some((b) => b.includes('a3')));
+});
+
+test('F2: duplicate eventId is idempotent (no second message, no second inference)', async () => {
+  const { engine, group, adapter } = makeEngine();
+  const a = await engine.runRound(group.id, human);
+  const callsAfterFirst = adapter.calls;
+  const b = await engine.runRound(group.id, human);
+  assert.equal(adapter.calls, callsAfterFirst, 'no extra inference on replay');
+  assert.equal(b.turns, 0);
+  assert.equal(b.messages.length, 1);
+  assert.equal(engine.history(group.id).length, a.messages.length);
+});
+
+test('F2: tiny token cap stops the round before another inference', async () => {
+  const { engine, group, adapter, sink } = makeEngine({ maxTokens: 20 });
+  const result = await engine.runRound(group.id, human);
+  assert.equal(result.stopReason, 'budget');
+  assert.equal(adapter.calls, 0);
+  assert.ok(sink.ofType('group.budget-exceeded').length > 0);
+});
+
+test('F2: turn cap is enforced', async () => {
+  const { engine, group } = makeEngine({ maxTurns: 2 });
+  const result = await engine.runRound(group.id, human);
+  assert.equal(result.turns, 2);
+  assert.equal(result.stopReason, 'turn-limit');
+});
+
+test('F2: timeout stops the round', async () => {
+  let t = 0;
+  const clock = () => (t += 1000);
+  const adapter = new MockAgentAdapter();
+  const e = new GroupEngine({ adapter, clock });
+  const g = e.createGroup({
+    title: 'timeout',
+    agentIds: agents,
+    budget: { maxTokens: null, maxCost: null, maxTurns: null, timeoutMs: 500 },
+  });
+  const result = await e.runRound(g.id, human);
+  assert.equal(result.stopReason, 'timeout');
+});
+
+test('F2: stop() cancels work', () => {
+  const { engine, group } = makeEngine();
+  engine.stop(group.id);
+  assert.equal(engine.cancelled.has(group.id), true);
+});
+
+test('F2: export/restore preserves history and idempotency keys', async () => {
+  const { engine, group } = makeEngine();
+  await engine.runRound(group.id, human);
+  const snapshot = engine.export(group.id);
+  const e2 = new GroupEngine({ adapter: new MockAgentAdapter() });
+  e2.restore(snapshot);
+  assert.equal(e2.history(group.id).length, snapshot.messages.length);
+  const replay = e2.submit(group.id, { eventId: 'evt-1', author: { kind: 'human' }, body: 'different' });
+  assert.equal(replay.body, 'Ship it', 'restored event returns the original message');
+});
+
+test('F2: mention policy only addresses mentioned agents', () => {
+  const policy = { kind: 'mention' as const, hostAgentId: null, maxTurnsPerRound: 6, maxRelayDepth: 3 };
+  const members = agents.map((agentId) => ({ agentId, joinedAt: 0, role: 'member' as const }));
+  assert.equal(selectNextSpeaker({ policy, members, turnIndex: 0, mentions: ['a2'], lastSpeakerId: null, relayDepth: 0 }), 'a2');
+  assert.equal(selectNextSpeaker({ policy, members, turnIndex: 1, mentions: ['a2'], lastSpeakerId: 'a2', relayDepth: 1 }), null);
+});
+
+test('F2: context window mentions-only filters other agents messages', async () => {
+  const adapter = new MockAgentAdapter();
+  const e = new GroupEngine({ adapter });
+  const g = e.createGroup({ title: 'ctx', agentIds: agents, contextWindow: 'mentions-only' });
+  e.submit(g.id, { eventId: 'e1', author: { kind: 'human' }, body: 'for a2', mentions: ['a2'] });
+  e.submit(g.id, { eventId: 'e2', author: { kind: 'agent', agentId: 'a3' }, body: 'private to a3', mentions: [] });
+  const ctxA2 = e.buildContext(g.id, 'a2');
+  const ctxA1 = e.buildContext(g.id, 'a1');
+  assert.ok(ctxA2.includes('for a2'));
+  assert.ok(!ctxA2.includes('private to a3'));
+  assert.ok(!ctxA1.includes('private to a3'));
+});
+
+test('budget: unknown pricing fails closed only when a cost cap exists', async () => {
+  const adapter = new MockAgentAdapter();
+  const unknownPrice = new GroupEngine({ adapter, priceFor: () => null });
+  const capped = unknownPrice.createGroup({
+    title: 'cost unknown', agentIds: agents,
+    budget: { maxTokens: null, maxCost: 1, maxTurns: null, timeoutMs: null },
+  });
+  const stopped = await unknownPrice.runRound(capped.id, human);
+  assert.equal(stopped.stopReason, 'budget');
+  assert.equal(adapter.calls, 0, 'no request is sent when its cost cannot be bounded');
+
+  // Without a cost cap the same provider remains usable. This is deliberate: the
+  // token estimate is still enforced, and actual usage is recorded after the reply.
+  const uncapped = unknownPrice.createGroup({ title: 'uncapped', agentIds: agents });
+  const completed = await unknownPrice.runRound(uncapped.id, { ...human, eventId: 'uncapped' });
+  assert.equal(completed.stopReason, 'completed');
+  assert.equal(adapter.calls, 3);
+});
+
+test('budget: a paid reply above the estimate is retained and counted before stopping', async () => {
+  const adapter: AgentAdapter = {
+    id: 'underestimating',
+    capabilities: () => ['chat'],
+    cancel: () => {},
+    invoke: async (): Promise<AgentReply> => ({
+      body: 'paid answer', blocked: false,
+      usage: { tokensIn: 10, tokensOut: 10_000, cost: 2 },
+    }),
+  };
+  const e = new GroupEngine({
+    adapter,
+    estimatedOutputTokens: 1,
+    priceFor: () => ({ input: 0, output: 1 }),
+  });
+  const g = e.createGroup({
+    title: 'overrun', agentIds: agents,
+    budget: { maxTokens: null, maxCost: 1, maxTurns: null, timeoutMs: null },
+  });
+  const result = await e.runRound(g.id, human);
+  assert.equal(result.stopReason, 'budget');
+  assert.equal(result.turns, 1);
+  assert.ok(result.messages.some((m) => m.body === 'paid answer'));
+  assert.equal(e.history(g.id).at(-1)?.body, 'paid answer', 'the reply stays in history');
+  assert.equal(e.ledger.usageOf(g.id).cost, 2);
+  assert.equal(e.ledger.isHardStopped(g.id), true);
+
+  const next = await e.runRound(g.id, { ...human, eventId: 'next-round' });
+  assert.equal(next.stopReason, 'budget');
+  assert.equal(next.turns, 0, 'the hard stop prevents another paid request');
+});
+
+test('budget: raising caps releases a stop only when existing usage fits', async () => {
+  const { engine, group } = makeEngine();
+  engine.ledger.record(group.id, { tokensIn: 100, tokensOut: 50, cost: 0.02 });
+  engine.updateBudget(group.id, { maxTokens: 100 });
+  assert.equal(engine.isBlockedByBudget(group.id), true, '150 tokens already spent cannot fit 100');
+
+  engine.updateBudget(group.id, { maxTokens: 150 });
+  assert.equal(engine.isBlockedByBudget(group.id), false, 'a cap equal to actual spend fits');
+
+  engine.updateBudget(group.id, { maxCost: 0.01 });
+  assert.equal(engine.isBlockedByBudget(group.id), true, 'the cost cap is checked independently');
+  engine.updateBudget(group.id, { maxCost: 0.02 });
+  assert.equal(engine.isBlockedByBudget(group.id), false);
+});
+
+test('budget: invalid caps are rejected without changing the stored budget', () => {
+  const { engine, group } = makeEngine();
+  for (const patch of [
+    { maxTokens: 1.5 },
+    { maxTokens: Number.MAX_SAFE_INTEGER + 1 },
+    { maxTurns: 0 },
+    { timeoutMs: -1 },
+    { timeoutMs: Number.NaN },
+    { maxCost: Number.POSITIVE_INFINITY },
+    { maxCost: 0 },
+  ]) {
+    assert.throws(() => engine.updateBudget(group.id, patch), GroupEngineError);
+  }
+  assert.deepEqual(engine.require(group.id).budget, {
+    maxTokens: null, maxCost: null, maxTurns: null, timeoutMs: null,
+  });
+});

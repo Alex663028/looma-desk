@@ -1,0 +1,222 @@
+# Code signing
+
+The build produces an unsigned installer by default. That is deliberate: signing
+needs a certificate only the publisher can obtain, and a private key must never be
+committed.
+
+**Why it matters.** Without a signature, Windows SmartScreen shows *"Windows protected
+your PC"* and requires *More info → Run anyway*. Users are right to be suspicious of
+that dialog. A signature makes an installer verify its publisher and makes it
+tamper-evident.
+
+## Read this first: PFX-file signing no longer works for new certificates
+
+Until mid-2023, the usual recipe was to buy an OV certificate, receive a `.pfx`, and
+point `CSC_LINK` at it. Since the CA/Browser Forum's *Baseline Requirements for the
+Issuance and Management of Publicly-Trusted Code Signing Certificates* took effect,
+the private key for a publicly-trusted OV or EV code-signing certificate must be
+generated and held in FIPS 140-2 Level 2+ hardware — a USB token or a cloud HSM. CAs
+no longer hand out exportable key files for new issuances.
+
+So the `CSC_LINK`-to-a-PFX recipe in this document's history is only valid for:
+
+- a certificate issued **before** that change that you still hold, or
+- a **self-signed** certificate for internal testing (never trusted by anyone else).
+
+Everything else has to go through one of the three routes below. All of them sign
+with a key that never exists as a file on the build machine.
+
+## The three routes
+
+| Route | Cost | Key held by | Good fit when |
+|---|---|---|---|
+| **SignPath.io** (OSS programme) | free for qualifying open-source projects | SignPath's HSM | the repo is public and the build runs in CI |
+| **Cloud-signing CA** (Certum, SSL.com, …) | paid, often discounted for OSS | the CA's HSM, via a signing client | you want a conventional OV certificate you control |
+| **Azure Trusted Signing** | subscription | Microsoft's HSM, via API | you are already on Azure and meet its identity-validation requirements |
+
+Amounts and eligibility change, and these are not stated here as current fact —
+check each provider's pricing and eligibility page before committing. What does not
+change is the shape: the key lives in an HSM, and the build authenticates to it.
+
+### Route 1 — SignPath.io, free for open source
+
+SignPath signs the **already-built artifact** in a post-processing step, so electron-builder
+needs no signing configuration at all. The hook is already present in
+`.github/workflows/release.yml`, commented out, with the exact action and inputs.
+
+To turn it on:
+
+1. Apply to the SignPath open-source programme with this repository.
+2. Create a project, a signing policy (for example `release-signing`) and an artifact
+   configuration for a Windows installer.
+3. Add `SIGNPATH_API_TOKEN` as a repository secret, and `SIGNPATH_ORGANIZATION_ID` as a
+   repository variable.
+4. Uncomment the `Sign with SignPath` step. The `if:` guard means it stays inert until
+   the variable exists, so a fork without credentials is unaffected.
+
+### Route 2 — a cloud-signing CA
+
+The CA gives you a signing client and a certificate. The private key never leaves
+their HSM, and the client presents a local interface that signing tools can use.
+
+For electron-builder the integration depends on the provider: some expose a PKCS#11
+module that `electron-builder` can be pointed at, others ship a `signtool`-compatible
+wrapper. Follow the provider's electron-builder instructions rather than the old PFX
+recipe — `CSC_LINK` alone will not work unless the provider explicitly emulates it.
+
+### Route 3 — Azure Trusted Signing
+
+Microsoft's service, configured directly in the builder config:
+
+```yaml
+win:
+  azureSignOptions:
+    publisherName: "Your Publisher Name"
+    endpoint: "https://eus.codesigning.azure.net/"
+    codeSigningAccountName: "<account>"
+    certificateProfileName: "<profile>"
+```
+
+Identity validation is part of onboarding, and its requirements for individuals are
+stricter than for organisations — confirm you qualify before paying for anything.
+
+## Verifying a Windows signature
+
+```powershell
+Get-AuthenticodeSignature "release\Looma Desk-0.5.0-x64.exe" |
+  Format-List Status, StatusMessage, SignerCertificate
+```
+
+`Status` must be `Valid`. `NotSigned` means the signing step did not run or its
+credentials were not visible to the build.
+
+## What signing does and does not buy you
+
+| Benefit | Immediate? |
+|---|---|
+| The installer verifies its publisher and cannot be silently modified | yes |
+| Enterprise policy and some SmartScreen configurations allow the install | yes |
+| The "Windows protected your PC" prompt disappears | **no** — reputation accrues per certificate over downloads |
+
+The last row is the one that surprises people. A brand-new certificate does not make
+SmartScreen disappear on day one; it starts building reputation from zero. So signing
+is worth doing for verifiability and for enterprise installs, but do not expect the
+warning to vanish immediately.
+
+Meanwhile, **publish the hash regardless**. Every release from
+`.github/workflows/release.yml` includes `SHA256SUMS.txt`, which lets a downloader
+check bytes independently of any signature:
+
+```powershell
+Get-FileHash "Looma Desk-0.5.0-x64.exe" -Algorithm SHA256
+```
+
+## Build the installer from an ASCII-only path
+
+`electron-builder`'s NSIS and portable targets both work by **generating an
+executable and then running it** to extract the uninstaller or to self-extract. Both
+steps fail when the output directory contains non-ASCII characters, and they fail in
+a way that is easy to misread:
+
+| Target | Symptom |
+|---|---|
+| `nsis` | `ERR_ELECTRON_BUILDER_CANNOT_EXECUTE`, exit code `null`, against a truncated `Looma Desk-<version>-x64.exe` (a few hundred KB instead of ~116 MB) |
+| `portable` | the built `.exe` launches and shows a modal **"NSIS Error — Error writing temporary file. Make sure your temp folder is valid."** |
+
+The message names the temp folder, which sends you looking in entirely the wrong
+place: the temp folder is fine, and the same binary copied to `C:\` runs and exits
+cleanly. What fails is the path the generated stub is asked to work from.
+
+Measured on this project (2026-12-09), same source, same machine:
+
+| Output directory | `portable` |
+|---|---|
+| `D:\DSH工作区\looma-desk\release` | NSIS Error dialog |
+| `C:\looma-portable-test` | runs, exit code 0 |
+
+| Output directory | `nsis` |
+|---|---|
+| `D:\DSH工作区\looma-desk\release` | FAILED, truncated 0.2 MB artefact |
+| `C:\looma-release` | PASS, 116.4 MB installer, silent install verified |
+
+So if the checkout lives under a path with non-ASCII characters, build the installer
+elsewhere:
+
+```powershell
+# Keep the source where it is; redirect only the installer output.
+$cfg = Get-Content electron-builder.yml -Raw
+$cfg = $cfg -replace '(?m)^directories:\r?\n  output: release', "directories:`n  output: C:/looma-release"
+Set-Content -Path eb-ascii.yml -Value $cfg -Encoding utf8
+
+node node_modules/electron-builder/cli.js --win nsis --config eb-ascii.yml
+```
+
+The `zip` target is unaffected — it only archives files and never executes the
+result, which is why a zip build succeeds from the same non-ASCII path. GitHub's
+Windows runners use ASCII paths, so CI is not affected.
+
+## macOS
+
+```bash
+export CSC_LINK=/secure/looma-developer-id.p12
+export CSC_KEY_PASSWORD='<password>'
+export APPLE_ID='<apple-id>'
+export APPLE_APP_SPECIFIC_PASSWORD='<app-specific-password>'
+export APPLE_TEAM_ID='<team-id>'
+pnpm run dist
+```
+
+Apple's Developer ID certificates are a separate programme from the CA/B Forum rules
+above: Apple issues a `.p12` through your developer account, and you sign locally.
+`electron-builder` signs, then notarises and staples the ticket. Without
+notarisation, Gatekeeper blocks the app on first launch even when it is signed.
+
+Verify:
+
+```bash
+codesign --verify --deep --strict --verbose=2 "release/mac/Looma Desk.app"
+spctl --assess --type execute --verbose=4 "release/mac/Looma Desk.app"
+xcrun stapler validate "release/mac/Looma Desk.app"
+```
+
+## Linux
+
+AppImage and deb do not require a signature to run. If you want one, sign the
+AppImage and publish the detached signature next to it:
+
+```bash
+gpg --detach-sign --armor "release/Looma Desk-0.5.0-x86_64.AppImage"
+```
+
+## Recommended practices
+
+1. **Never commit key material.** Use environment variables or your CI secret store.
+2. **Sign in CI, not on a laptop.** Then the key exists only in the runner's secret
+   scope, or not at all when the HSM holds it. A laptop build is for testing.
+3. **Timestamp every signature.** Otherwise the signature dies with the certificate.
+4. **Publish the hash.** Already done in the release workflow; it lets users check a
+   download independently of the signature.
+5. **Keep the certificate out of the app.** It signs the installer; it is never a
+   runtime asset.
+6. **Rotate on compromise.** If a key leaks, revoke it with the provider before
+   publishing anything else.
+
+## What this project does today
+
+| Platform | State |
+|---|---|
+| Windows | NSIS, zip and portable all build; **unsigned**. Signing hooks documented above, none active |
+| macOS | DMG target configured; signing and notarisation require your Apple credentials |
+| Linux | AppImage target configured; no signature |
+
+Verified 2026-12-09 on Windows 10 (build 19044), Electron 45.4.1:
+
+- `zip` — 147 MB, extracted and launched: `packaged true`, backend started, renderer
+  served, `/api/health` answered 200.
+- `nsis` — 116.4 MB, `installer /S /D=C:\looma-installed` exited 0, and the installed
+  `Looma Desk.exe` launched with a real window (`MainWindowTitle = Looma Desk`) and a
+  healthy backend.
+- `portable` — 105.8 MB; launches **only from an ASCII path**, see above.
+
+The build reads no signing configuration from files in the repository, so a fresh
+clone builds an unsigned artefact rather than failing or shipping a shared key.

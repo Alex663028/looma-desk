@@ -1,0 +1,157 @@
+name: Release
+
+# Builds the distributables and publishes them when a version tag is pushed.
+#
+#   git tag v0.5.0 && git push origin v0.5.0
+#
+# A tag is the trigger rather than "every push to main" because an artifact is a
+# promise: it gets a version number, a permanent URL and a checksum, and it must
+# correspond to one commit that was already verified.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build the artifacts but do not publish a release'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The version written below comes from the tag; a shallow clone would still
+          # work, but history makes the generated notes accurate.
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The same gate as CI. Publishing an artifact that has not passed it would make
+      # the release notes' "verified" claim untrue.
+      - name: Verify
+        run: pnpm run verify
+
+      - name: Build distributables
+        # Explicit target so the job does not depend on the default in the config file
+        # staying unchanged. The output path is deliberately left at `release/` —
+        # GitHub's Windows runners use an ASCII path, so the non-ASCII path problem
+        # documented in docs/SIGNING.md does not arise here.
+        run: >
+          pnpm run build:icon &&
+          pnpm run build:ui &&
+          pnpm run build:main &&
+          node node_modules/electron-builder/cli.js --win nsis zip portable --config electron-builder.yml
+
+      # --- code signing -----------------------------------------------------------
+      #
+      # Placeholder, deliberately inert. There is no signed build today, and a step
+      # that silently does nothing is worse than an obvious gap, so it is commented
+      # out with the intended shape rather than half-written.
+      #
+      # Three viable routes for an open-source project; see docs/SIGNING.md.
+      #
+      # 1. SignPath.io (free for OSS, signs the built artifacts after the fact):
+      #
+      # - name: Sign with SignPath
+      #   if: vars.SIGNPATH_ORGANIZATION_ID != ''
+      #   uses: signpath/github-action-submit-signing-request@v1
+      #   with:
+      #     api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+      #     organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      #     project-slug: looma-desk
+      #     signing-policy-slug: release-signing
+      #     artifact-configuration-slug: windows-installer
+      #     github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+      #     wait-for-completion: true
+      #     output-artifact-directory: release/
+      #
+      # 2. Certum / SSL.com cloud signing: set CSC_LINK + CSC_KEY_PASSWORD and the
+      #    npm script `dist:nsis` signs during the build with no extra step.
+      #
+      # 3. Azure Trusted Signing: add `azureSignOptions` to electron-builder.yml.
+      #
+      # Until one is configured, the release is unsigned and its notes say so.
+
+      - name: Generate checksums
+        # Published even when signed: a signature proves who built it, a hash proves
+        # the bytes you downloaded are the bytes that were built.
+        shell: pwsh
+        run: |
+          # `-Include` only filters when the path also has a wildcard or -Recurse;
+          # `Get-ChildItem release -Include *.exe` silently matches nothing. Filter
+          # with Where-Object on the extension instead, and fail loudly if the list is
+          # empty so a broken glob cannot publish a release with no checksums.
+          $files = Get-ChildItem release -File |
+            Where-Object { $_.Extension -in '.exe', '.zip' -and $_.Length -gt 1MB }
+          if (-not $files) { throw "no distributable artifacts found in release/" }
+
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
+            "{0}  {1}" -f $h, $f.Name
+          }
+          $lines | Set-Content release/SHA256SUMS.txt -Encoding utf8
+          Write-Host "checksums written for $($files.Count) files:"
+          Get-Content release/SHA256SUMS.txt
+
+      - name: Read version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          "value=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Publish release
+        if: github.event_name == 'push' || inputs.dry_run == false
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Looma Desk ${{ steps.version.outputs.value }}
+          draft: false
+          prerelease: ${{ contains(github.ref, '-rc') || contains(github.ref, '-beta') }}
+          # The signing status is stated in the body rather than left for the downloader
+          # to discover through a SmartScreen prompt.
+          body: |
+            Looma Desk ${{ steps.version.outputs.value }}
+
+            **These builds are unsigned.** Windows SmartScreen will show
+            *"Windows protected your PC"* until the project has a code-signing
+            certificate; choose **More info → Run anyway** after verifying the
+            checksum below. See `docs/SIGNING.md`.
+
+            ### Verify the download
+
+            `SHA256SUMS.txt` lists a SHA-256 for every artifact. Compare it with:
+
+            ```powershell
+            Get-FileHash "Looma Desk-${{ steps.version.outputs.value }}-x64.exe" -Algorithm SHA256
+            ```
+
+            ### Artifacts
+
+            | File | Purpose |
+            |---|---|
+            | `Looma Desk-${{ steps.version.outputs.value }}-x64.exe` | NSIS installer (installs per-user, no admin needed) |
+            | `Looma Desk-${{ steps.version.outputs.value }}-x64.zip` | Portable folder; extract and run |
+            | `Looma Desk-${{ steps.version.outputs.value }}-portable.exe` | Single-file portable |
+          files: |
+            release/Looma Desk-*.exe
+            release/Looma Desk-*.zip
+            release/SHA256SUMS.txt
+          fail_on_unmatched_files: true

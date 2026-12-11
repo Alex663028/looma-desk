@@ -1,0 +1,285 @@
+// Narrow typed boundary. The renderer receives only typed requests/responses.
+// No credentials, filesystem handles or raw remote endpoints cross this line.
+
+import type {
+  Identifier,
+  Agent,
+  Group,
+  Message,
+  Skill,
+  MemoryRecord,
+  UsageEntry,
+  AuditRecord,
+} from './domain.ts';
+
+export const IPC_CHANNELS = {
+  appInfo: 'looma:app.info',
+  agentList: 'looma:agent.list',
+  agentCreate: 'looma:agent.create',
+  agentTransition: 'looma:agent.transition',
+  groupList: 'looma:group.list',
+  groupCreate: 'looma:group.create',
+  groupHistory: 'looma:group.history',
+  groupSubmit: 'looma:group.submit',
+  groupRunRound: 'looma:group.run-round',
+  groupStop: 'looma:group.stop',
+  groupUpdateBudget: 'looma:group.update-budget',
+  skillList: 'looma:skill.list',
+  skillInstall: 'looma:skill.install',
+  memoryList: 'looma:memory.list',
+  memoryWrite: 'looma:memory.write',
+  memoryForget: 'looma:memory.forget',
+  usageSummary: 'looma:usage.summary',
+  remoteStatus: 'looma:remote.status',
+  remotePair: 'looma:remote.pair',
+  remoteRevoke: 'looma:remote.revoke',
+  remoteAudit: 'looma:remote.audit',
+  remoteStart: 'looma:remote.start',
+  remotePairingQr: 'looma:remote.pairing-qr',
+  remoteStop: 'looma:remote.stop',
+  providerList: 'looma:provider.list',
+  providerAdd: 'looma:provider.add',
+  providerRemove: 'looma:provider.remove',
+  providerTest: 'looma:provider.test',
+  modelList: 'looma:model.list',
+  modelAdd: 'looma:model.add',
+  modelRemove: 'looma:model.remove',
+  credentialStatus: 'looma:credential.status',
+  credentialSet: 'looma:credential.set',
+  credentialClear: 'looma:credential.clear',
+  agentBindModel: 'looma:agent.bind-model',
+  agentBindings: 'looma:agent.bindings',
+  modelPresets: 'looma:model.presets',
+  // The catalog of installable agent CLIs.
+  agentCatalogList: 'looma:catalog.list',
+  agentCatalogInstall: 'looma:catalog.install',
+  agentCatalogUpdate: 'looma:catalog.update',
+  agentCatalogRemove: 'looma:catalog.remove',
+  agentCatalogPlan: 'looma:catalog.plan',
+  agentCatalogPreflight: 'looma:catalog.preflight',
+  runtimeStatus: 'looma:runtime.status',
+  runtimeInstall: 'looma:runtime.install',
+  runtimeRemove: 'looma:runtime.remove',
+  // Where Node/npm live when PATH does not reach them.
+  toolchainStatus: 'looma:toolchain.status',
+  toolchainSetDirs: 'looma:toolchain.set-dirs',
+  // Writes a plain-JSON archive of all local state. Read-only for the domain, and
+  // deliberately not exposed to a paired phone: it is the whole dataset.
+  backupExport: 'looma:backup.export',
+} as const;
+
+export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
+
+/**
+ * Fragment key carrying the per-launch local API token.
+ *
+ * Shared by the host (which builds the window URL), the renderer (which reads it) and
+ * the logging helper (which redacts it). It lives in the contract because two
+ * independent copies of a string that must agree is exactly the kind of drift a
+ * contract exists to prevent.
+ */
+export const TOKEN_FRAGMENT_KEY = 'looma-token';
+
+export interface AppInfo {
+  name: string;
+  version: string;
+  localOnly: boolean;
+  remoteEnabled: boolean;
+}
+
+/** Where the toolchain was found, so a "missing npm" message is actionable. */
+export interface ToolchainStatus {
+  /** directories the person asked us to search, in order */
+  dirs: string[];
+  /** the package manager that answered, e.g. npm, pnpm or yarn */
+  managerId: string | null;
+  /** display label of that manager */
+  managerLabel: string | null;
+  /** absolute path of the node executable, or null when not found */
+  node: string | null;
+  /** version reported by `node --version`, or null when not found */
+  nodeVersion: string | null;
+  /** absolute path of the package manager, or null when not found */
+  npm: string | null;
+  /** version reported by the manager's own probe, or null when not found */
+  npmVersion: string | null;
+  /** why the search failed, when it did */
+  reason: string | null;
+}
+
+export interface UsageSummary {
+  total: UsageEntry;
+  /** Legacy ledger-keyed view; current keys are group ids. */
+  byAgent: Record<Identifier, UsageEntry>;
+  byGroup: Record<Identifier, UsageEntry>;
+  hardStops: Identifier[];
+}
+
+export interface IpcRequestMap {
+  'looma:app.info': undefined;
+  'looma:agent.list': undefined;
+  'looma:agent.create': { displayName: string; persona: string };
+  'looma:agent.transition': { agentId: Identifier; to: string };
+  'looma:group.list': undefined;
+  'looma:group.create': { title: string; agentIds: Identifier[] };
+  'looma:group.history': { groupId: Identifier };
+  'looma:group.submit': { groupId: Identifier; eventId: Identifier; body: string };
+  'looma:group.run-round': { groupId: Identifier; eventId: Identifier; body: string };
+  'looma:group.stop': { groupId: Identifier };
+  'looma:group.update-budget': {
+    groupId: Identifier;
+    maxTokens?: number | null;
+    maxCost?: number | null;
+    maxTurns?: number | null;
+    timeoutMs?: number | null;
+  };
+  'looma:skill.list': undefined;
+  'looma:skill.install': { document: string; source: string };
+  'looma:memory.list': undefined;
+  'looma:memory.write': { text: string; scope: string };
+  'looma:memory.forget': { recordId: Identifier };
+  'looma:usage.summary': undefined;
+  'looma:remote.status': undefined;
+  'looma:remote.pair': { code: string; label: string };
+  'looma:remote.revoke': { deviceId: Identifier };
+  'looma:remote.audit': undefined;
+  'looma:remote.start': undefined;
+  'looma:remote.pairing-qr': undefined;
+  'looma:remote.stop': undefined;
+  'looma:provider.list': undefined;
+  'looma:provider.add': {
+    label: string;
+    protocol: string;
+    baseUrl: string;
+    credentialRef?: string | null;
+    local?: boolean;
+  };
+  'looma:provider.remove': { providerId: Identifier };
+  'looma:provider.test': { providerId: Identifier; model: string };
+  'looma:model.list': { providerId?: Identifier } | undefined;
+  'looma:model.add': { providerId: Identifier; model: string; label?: string };
+  'looma:model.remove': { providerId: Identifier; model: string };
+  'looma:credential.status': undefined;
+  'looma:credential.set': { ref: string; secret: string };
+  'looma:credential.clear': { ref: string };
+  'looma:agent.bind-model': { agentId: Identifier; providerId: Identifier | null; model: string | null };
+  'looma:agent.bindings': undefined;
+  'looma:model.presets': undefined;
+  'looma:catalog.list': undefined;
+  'looma:catalog.install': { id: string };
+  'looma:catalog.update': { id: string };
+  'looma:catalog.remove': { id: string };
+  'looma:catalog.plan': { id: string };
+  'looma:catalog.preflight': undefined;
+  'looma:runtime.status': undefined;
+  'looma:runtime.install': { version?: string };
+  'looma:runtime.remove': { version: string };
+  'looma:toolchain.status': undefined;
+  'looma:toolchain.set-dirs': { dirs: string[] };
+  'looma:backup.export': undefined;
+}
+
+export interface IpcResponseMap {
+  'looma:app.info': AppInfo;
+  'looma:agent.list': Agent[];
+  'looma:agent.create': Agent;
+  'looma:agent.transition': Agent;
+  'looma:group.list': Group[];
+  'looma:group.create': Group;
+  'looma:group.history': Message[];
+  'looma:group.submit': Message;
+  'looma:group.run-round': { messages: Message[]; reason: string; detail: string | null };
+  'looma:group.stop': { stopped: boolean };
+  'looma:group.update-budget': { groupId: Identifier; maxTokens: number | null; maxCost: number | null; maxTurns: number | null; timeoutMs: number | null; blocked: boolean };
+  'looma:skill.list': Skill[];
+  'looma:skill.install': Skill;
+  'looma:memory.list': MemoryRecord[];
+  'looma:memory.write': MemoryRecord;
+  'looma:memory.forget': { removed: boolean };
+  'looma:usage.summary': UsageSummary;
+  'looma:remote.status': { enabled: boolean; devices: number };
+  'looma:remote.pair': { deviceId: Identifier };
+  'looma:remote.revoke': { revoked: boolean };
+  'looma:remote.audit': AuditRecord[];
+  'looma:remote.start': { ok: boolean; reason?: string; url?: string; fingerprint?: string; certFingerprint?: string };
+  'looma:remote.pairing-qr': { svg: string | null; code: string | null; url?: string; fingerprint?: string };
+  'looma:remote.stop': { ok: boolean };
+  'looma:provider.list': {
+    providers: { id: string; label: string; protocol: string; baseUrl: string; local: boolean; credentialRef: string | null; hasCredential: boolean }[];
+  };
+  'looma:provider.add': { providerId: Identifier };
+  /** `releasedCredentialRef` is set when removing the provider also dropped its key. */
+  'looma:provider.remove': { removed: boolean; releasedCredentialRef?: string | null };
+  'looma:provider.test': { ok: boolean; detail: string; latencyMs: number; priceKnown: boolean };
+  'looma:model.list': {
+    models: { providerId: string; model: string; label: string; priceLabel: string; contextWindow: number | null }[];
+  };
+  'looma:model.add': { providerId: Identifier; model: string };
+  'looma:model.remove': { removed: boolean };
+  'looma:credential.status': { refs: string[]; persistent: boolean };
+  'looma:credential.set': { ok: boolean; persistent: boolean };
+  'looma:credential.clear': { ok: boolean; persistent: boolean };
+  'looma:agent.bind-model': { agentId: Identifier; providerId: Identifier | null; model: string | null };
+  'looma:agent.bindings': { bindings: Record<Identifier, { providerId: Identifier; model: string }> };
+  'looma:catalog.list': {
+    entries: {
+      id: string; name: string; publisher: string; description: string;
+      kind: string; binary: string; license: string; homepage: string | null;
+      verified: boolean; state: string; installedVersion: string | null;
+      latestVersion: string | null; detail: string; warning: string | null;
+    }[];
+  };
+  'looma:catalog.install': { ok: boolean; command: string; detail: string; version: string | null };
+  'looma:catalog.update': { ok: boolean; command: string; detail: string; version: string | null };
+  'looma:catalog.remove': { ok: boolean; command: string; detail: string; version: string | null };
+  'looma:runtime.status': {
+    kind: string; version: string | null; path: string | null; detail: string;
+    latestLts: string | null;
+  };
+  'looma:runtime.install': { ok: boolean; detail: string; version: string | null; path: string | null };
+  'looma:runtime.remove': { ok: boolean; detail: string };
+  'looma:toolchain.status': ToolchainStatus;
+  // The answer is the new state plus whether the write succeeded, so the renderer
+  // can show the effect without waiting for a follow-up read. It reuses
+  // ToolchainStatus rather than re-listing the fields: an ad-hoc list is how the
+  // renderer ended up reading a `npmPath` the host never sends.
+  'looma:toolchain.set-dirs': ToolchainStatus & { ok: boolean };
+  'looma:catalog.preflight': {
+    checks: { id: string; outcome: string; title: string; detail: string }[];
+    canProceed: boolean;
+    summary: string;
+  };
+  'looma:catalog.plan': {
+    install: string; uninstall: string; check: string; needsConfirmation: boolean;
+  };
+  'looma:model.presets': {
+    presets: { id: string; label: string; protocol: string; baseUrl: string; local: boolean; hint: string }[];
+  };
+  /**
+   * The archive itself, as text, plus where it landed.
+   *
+   * The renderer receives the document rather than a filesystem handle: it is a plain
+   * string the person can inspect, and the host keeps control of the path. `path` is
+   * null in a browser-only run, where the renderer downloads the same text instead.
+   */
+  'looma:backup.export': {
+    ok: boolean;
+    /** why nothing was written, when `ok` is false */
+    reason: string | null;
+    /** the archive as pretty-printed JSON, or null when nothing was written */
+    document: string | null;
+    filename: string;
+    /** absolute path the host wrote, or null when it did not write one */
+    path: string | null;
+    /** row counts for the confirmation message */
+    counts: Record<string, number>;
+    /** what was deliberately left out */
+    redactions: string[];
+  };
+}
+
+export interface IpcEnvelope<K extends keyof IpcRequestMap> {
+  channel: K;
+  requestId: Identifier;
+  payload: IpcRequestMap[K];
+}

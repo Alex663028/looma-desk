@@ -1,0 +1,83 @@
+appId: app.looma.desk
+productName: Looma Desk
+copyright: Copyright 2026 Looma Desk contributors
+
+directories:
+  output: release
+  buildResources: build
+
+# Reuse the Electron runtime already installed under node_modules instead of
+# downloading a second copy; packaging must work on an offline machine too.
+electronDist: node_modules/electron/dist
+
+# The main process is a single self-contained CommonJS bundle, so the packaged app
+# needs no node_modules at all. Only the bundle, the renderer and the notices ship.
+files:
+  - dist/electron/**
+  - dist/renderer/**
+  - package.json
+  - LICENSE
+  - NOTICE
+  - THIRD_PARTY_NOTICES.md
+
+# Never try to collect production dependencies: everything is bundled already.
+npmRebuild: false
+buildDependenciesFromSource: false
+
+extraResources:
+  - from: dist/renderer
+    to: renderer
+  # The tray icon must be a real file on disk: an invisible tray would hide the app
+  # with no way to bring it back, so it is shipped rather than generated at runtime.
+  - from: build/icon.png
+    to: icon.png
+
+# A double-click cannot pass arguments, and Chromium's process sandbox does not
+# initialise on every machine, so a launcher that adds --no-sandbox ships beside the
+# executable.
+extraFiles:
+  - from: packaging/launch-compat.cmd
+    to: "Start Looma Desk (compatibility).cmd"
+
+asar: true
+compression: normal
+
+win:
+  # NSIS is the nicest installer for end users, but building it requires running the
+  # generated installer once to extract its uninstaller, which needs an interactive
+  # desktop to answer UAC. `zip` and `portable` produce directly distributable
+  # artefacts without that step, so they are the default and NSIS is opt-in:
+  #   pnpm run dist:nsis
+  target:
+    - target: zip
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+  artifactName: ${productName}-${version}-${arch}.${ext}
+  icon: build/icon.ico
+
+portable:
+  artifactName: ${productName}-${version}-portable.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Looma Desk
+  deleteAppDataOnUninstall: false
+
+linux:
+  target:
+    - target: AppImage
+      arch: [x64]
+  category: Development
+  icon: build/icon.png
+
+mac:
+  target:
+    - target: dmg
+      arch: [x64, arm64]
+  category: public.app-category.developer-tools
+  icon: build/icon.png

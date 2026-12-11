@@ -1,0 +1,676 @@
+// Minimal external store. No state library: the renderer only needs
+// subscribe/snapshot semantics, and React 19's useSyncExternalStore covers it.
+import type { Agent, Group, GroupBudget, Message, Skill, MemoryRecord, AuditRecord, TrustedDevice, Identifier, UsageEntry } from '../../contracts/domain.ts';
+import type { IpcChannel, ToolchainStatus, UsageSummary } from '../../contracts/ipc.ts';
+import { IPC_CHANNELS } from '../../contracts/ipc.ts';
+import type { CatalogEntry, CatalogActionOutcome } from '../view-model/catalog-view.ts';
+import { makeEventId } from '../view-model/composer.ts';
+import { describeExport, type ExportView } from '../view-model/export-view.ts';
+import { t } from '../view-model/i18n.ts';
+import type { BudgetUpdateResult } from '../view-model/budget.ts';
+
+export interface RoundOutcome {
+  /** Stable stop-reason identifier, kept separate so translation still works. */
+  reason: string;
+  /** Adapter-specific explanation; never folded into the reason identifier. */
+  detail: string | null;
+}
+
+export interface ProviderView {
+  id: string;
+  label: string;
+  protocol: string;
+  baseUrl: string;
+  local: boolean;
+  credentialRef: string | null;
+  hasCredential: boolean;
+}
+
+export interface ModelView {
+  providerId: string;
+  model: string;
+  label: string;
+  priceLabel: string;
+  contextWindow: number | null;
+}
+
+export interface PresetView {
+  id: string;
+  label: string;
+  protocol: string;
+  baseUrl: string;
+  local: boolean;
+  hint: string;
+}
+
+export interface AppState {
+  ready: boolean;
+  error: string | null;
+  agents: Agent[];
+  groups: Group[];
+  messagesByGroup: Record<Identifier, Message[]>;
+  selectedGroupId: Identifier | null;
+  skills: Skill[];
+  memories: MemoryRecord[];
+  remoteEnabled: boolean;
+  devices: TrustedDevice[];
+  audit: AuditRecord[];
+  usage: UsageEntry;
+  usageByAgent: Record<string, UsageEntry>;
+  usageByGroup: Record<string, UsageEntry>;
+  /** groups whose ledger hard stop survived a restart or an earlier round */
+  hardStops: string[];
+  /** the latest completed round for each conversation; switching groups cannot leak one */
+  lastRoundByGroup: Record<string, RoundOutcome>;
+  providers: ProviderView[];
+  models: ModelView[];
+  presets: PresetView[];
+  bindings: Record<Identifier, { providerId: Identifier; model: string }>;
+  /** installable agent CLIs and their local state; loaded on demand */
+  catalog: CatalogEntry[];
+  catalogError: string | null;
+  /** id of the package whose install/update/remove is running, for a per-row spinner */
+  catalogBusyId: string | null;
+  /** the outcome of the last catalog action, shown in the panel */
+  catalogResult: CatalogActionOutcome | null;
+  /** the private Node.js runtime, when the platform supports one */
+  runtime: { kind: string; version: string | null; path: string | null; detail: string; latestLts: string | null } | null;
+  runtimeBusy: boolean;
+  /** where node/npm were found when PATH does not reach them */
+  toolchain: ToolchainStatus | null;
+  /** the toolchain card's directory input, so an edit never silently drops saved dirs */
+  dirsInput: string;
+  toolchainBusy: boolean;
+  /**
+   * What the host actually does with secrets, or null while unknown.
+   *
+   * The renderer must not guess: "held in memory only" is a claim about where a key
+   * lives, and a wrong one sends people looking for a bug that is not there. Null
+   * covers both "not asked yet" and "the host could not be asked".
+   */
+  credentials: { refs: string[]; persistent: boolean } | null;
+  modelTest: { ok: boolean; detail: string } | null;
+  pairing: { svg: string | null; code: string | null; url?: string; fingerprint?: string } | null;
+  remoteError: string | null;
+  busy: boolean;
+  notice: string | null;
+}
+
+export const INITIAL_STATE: AppState = {
+  ready: false,
+  error: null,
+  agents: [],
+  groups: [],
+  messagesByGroup: {},
+  selectedGroupId: null,
+  skills: [],
+  memories: [],
+  remoteEnabled: false,
+  devices: [],
+  audit: [],
+  usage: { tokensIn: 0, tokensOut: 0, cost: 0 },
+  usageByAgent: {},
+  usageByGroup: {},
+  hardStops: [],
+  lastRoundByGroup: {},
+  providers: [],
+  models: [],
+  presets: [],
+  bindings: {},
+  catalog: [],
+  catalogError: null,
+  catalogBusyId: null,
+  catalogResult: null,
+  runtime: null,
+  runtimeBusy: false,
+  toolchain: null,
+  dirsInput: '',
+  toolchainBusy: false,
+  credentials: null,
+  modelTest: null,
+  pairing: null,
+  remoteError: null,
+  busy: false,
+  notice: null,
+};
+
+export type Invoker = <K extends IpcChannel>(channel: K, payload: unknown) => Promise<unknown>;
+
+// The renderer only ever talks to the host through a single Invoker. The desktop
+// window and a browser tab both use the host's loopback HTTP endpoint; the host
+// injects the per-launch token into the page.
+export class AppStore {
+  state: AppState = INITIAL_STATE;
+  listeners = new Set<() => void>();
+  invoke: Invoker;
+
+  constructor(invoke: Invoker) {
+    this.invoke = invoke;
+  }
+
+  subscribe = (fn: () => void): (() => void) => {
+    this.listeners.add(fn);
+    return () => { this.listeners.delete(fn); };
+  };
+
+  getSnapshot = (): AppState => this.state;
+
+  set(patch: Partial<AppState>): void {
+    this.state = { ...this.state, ...patch };
+    for (const fn of this.listeners) fn();
+  }
+
+  /** Reads the catalog. Never runs an installer. */
+  async loadCatalog(): Promise<void> {
+    try {
+      this.set({ busy: true, catalogError: null });
+      const result = await this.invoke(IPC_CHANNELS.agentCatalogList, undefined) as { entries: CatalogEntry[] };
+      this.set({ catalog: result.entries, busy: false });
+    } catch (e) {
+      this.set({ catalogError: e instanceof Error ? e.message : String(e), busy: false });
+    }
+  }
+
+  /** The exact command an install/uninstall would run, for showing first. */
+  async catalogPlan(id: string): Promise<{ install: string; uninstall: string; check: string; needsConfirmation: boolean }> {
+    return this.invoke(IPC_CHANNELS.agentCatalogPlan, { id }) as Promise<{
+      install: string; uninstall: string; check: string; needsConfirmation: boolean;
+    }>;
+  }
+
+  async catalogInstall(id: string): Promise<void> {
+    await this.runCatalogAction(IPC_CHANNELS.agentCatalogInstall, id, '已安装');
+  }
+
+  async catalogUpdate(id: string): Promise<void> {
+    await this.runCatalogAction(IPC_CHANNELS.agentCatalogUpdate, id, '已更新');
+  }
+
+  async catalogRemove(id: string): Promise<void> {
+    await this.runCatalogAction(IPC_CHANNELS.agentCatalogRemove, id, '已卸载');
+  }
+
+  private async runCatalogAction(
+    channel:
+      | typeof IPC_CHANNELS.agentCatalogInstall
+      | typeof IPC_CHANNELS.agentCatalogUpdate
+      | typeof IPC_CHANNELS.agentCatalogRemove,
+    id: string,
+    successLabel: string,
+  ): Promise<void> {
+    // The previous result is cleared first so a stale message cannot be mistaken for
+    // the outcome of this attempt.
+    this.set({ busy: true, catalogBusyId: id, catalogError: null, catalogResult: null });
+    try {
+      const result = await this.invoke(channel, { id }) as {
+        ok: boolean; detail: string; command: string;
+      };
+      const outcome = {
+        id,
+        ok: result.ok,
+        detail: result.detail,
+        command: result.command,
+      };
+      // Re-read first: loadCatalog() clears catalogError on success, so setting the
+      // failure message before it would erase the very thing being reported.
+      await this.loadCatalog();
+      this.set({
+        busy: false,
+        catalogBusyId: null,
+        catalogResult: outcome,
+        notice: `${successLabel}：${result.detail}`,
+        catalogError: result.ok ? this.state.catalogError : result.detail,
+      });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      this.set({
+        busy: false,
+        catalogBusyId: null,
+        catalogError: message,
+        catalogResult: { id, ok: false, detail: message, command: '' },
+      });
+    }
+  }
+
+  /** Reads the private runtime's state. */
+  async loadRuntime(): Promise<void> {
+    try {
+      const runtime = await this.invoke(IPC_CHANNELS.runtimeStatus, undefined) as AppState['runtime'];
+      this.set({ runtime });
+    } catch (e) {
+      this.set({ catalogError: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  /** Downloads the private runtime and refreshes everything that depends on it. */
+  async installRuntime(): Promise<void> {
+    this.set({ runtimeBusy: true, catalogResult: null, catalogError: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.runtimeInstall, {}) as {
+        ok: boolean; detail: string; version: string | null;
+      };
+      this.set({
+        runtimeBusy: false,
+        catalogResult: { id: 'runtime', ok: result.ok, detail: result.detail, command: 'nodejs.org' },
+      });
+      await this.loadRuntime();
+      await this.loadCatalog();
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      this.set({
+        runtimeBusy: false,
+        catalogError: message,
+        catalogResult: { id: 'runtime', ok: false, detail: message, command: '' },
+      });
+    }
+  }
+
+  /** Writes the toolchain card's directory input. */
+  setDirsInput(value: string): void {
+    this.set({ dirsInput: value });
+  }
+
+  /** Reads where node/npm were found, so a "missing npm" message is actionable. */
+  async loadToolchain(): Promise<void> {
+    try {
+      const toolchain = (await this.invoke(IPC_CHANNELS.toolchainStatus, undefined)) as AppState['toolchain'] | null;
+      this.set({ toolchain, dirsInput: toolchain ? toolchain.dirs.join(';') : '' });
+    } catch (e) {
+      this.set({ catalogError: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  /**
+   * Remembers directories to search for node/npm, then re-reads the state.
+   * An empty list clears them, so the app goes back to searching PATH only.
+   */
+  async setToolchainDirs(dirs: string[]): Promise<void> {
+    this.set({ toolchainBusy: true });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.toolchainSetDirs, { dirs }) as ToolchainStatus & { ok: boolean };
+      // Report the state the host answered with, so the person sees the effect
+      // without waiting for the follow-up reads. A failed read must not erase it.
+      const { ok: writeOk, ...toolchain } = result;
+      this.set({ toolchainBusy: false, toolchain, dirsInput: toolchain.dirs.join(';') });
+      await this.loadToolchain();
+      await this.loadCatalog();
+      this.set({
+        catalogResult: {
+          id: 'toolchain',
+          ok: writeOk,
+          detail: result.node && result.npm ? '已找到 Node 与 npm' : '仍未找到，请检查目录',
+          command: '',
+        },
+      });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      this.set({
+        toolchainBusy: false,
+        catalogError: message,
+        catalogResult: { id: 'toolchain', ok: false, detail: message, command: '' },
+      });
+    }
+  }
+
+  /**
+   * Reads where secrets live, so the interface can say it truthfully.
+   *
+   * Deliberately separate from `refresh()`: the remote gateway does not expose this
+   * channel to a paired phone, so a rejection here must not take the whole refresh
+   * (and the screen) down with it. An unreadable answer stays `null` — unknown, not
+   * "memory only".
+   */
+  async loadCredentials(): Promise<void> {
+    try {
+      const status = await this.invoke(IPC_CHANNELS.credentialStatus, undefined) as {
+        refs: string[]; persistent: boolean;
+      };
+      this.set({ credentials: { refs: status.refs, persistent: status.persistent === true } });
+    } catch {
+      this.set({ credentials: null });
+    }
+  }
+
+  async refresh(): Promise<void> {
+    try {
+      const [agents, groups, skills, memories, usage, remote, providers, models, presets] = await Promise.all([
+        this.invoke(IPC_CHANNELS.agentList, undefined),
+        this.invoke(IPC_CHANNELS.groupList, undefined),
+        this.invoke(IPC_CHANNELS.skillList, undefined),
+        this.invoke(IPC_CHANNELS.memoryList, undefined),
+        this.invoke(IPC_CHANNELS.usageSummary, undefined),
+        this.invoke(IPC_CHANNELS.remoteStatus, undefined),
+        this.invoke(IPC_CHANNELS.providerList, undefined),
+        this.invoke(IPC_CHANNELS.modelList, undefined),
+        this.invoke(IPC_CHANNELS.modelPresets, undefined),
+      ]);
+      const groupList = groups as Group[];
+      const selected = this.state.selectedGroupId ?? groupList[0]?.id ?? null;
+      // Read every timeline at once. Awaiting one group at a time made the refresh
+      // cost one round trip per group in series, which is why a workspace with a few
+      // conversations took visible time to redraw.
+      const histories = await Promise.all(
+        groupList.map(async (g) => [g.id, (await this.invoke(IPC_CHANNELS.groupHistory, { groupId: g.id })) as Message[]] as const),
+      );
+      const messagesByGroup: Record<Identifier, Message[]> = {};
+      for (const [gid, list] of histories) messagesByGroup[gid] = list;
+      // Older hosts only reported the misleadingly named `byAgent`. The renderer
+      // keeps that field for compatibility, but conversation rows use only `byGroup`.
+      const usageSummary = usage as UsageSummary & {
+        byGroup?: AppState['usageByGroup'];
+        hardStops?: string[];
+      };
+      const providerPayload = providers as { providers: ProviderView[] };
+      const modelPayload = models as { models: ModelView[] };
+      this.set({
+        ready: true,
+        error: null,
+        agents: agents as Agent[],
+        groups: groupList,
+        messagesByGroup,
+        skills: skills as Skill[],
+        memories: memories as MemoryRecord[],
+        usage: usageSummary.total,
+        usageByAgent: usageSummary.byAgent,
+        usageByGroup: usageSummary.byGroup ?? {},
+        hardStops: Array.isArray(usageSummary.hardStops) ? usageSummary.hardStops : [],
+        remoteEnabled: (remote as { enabled: boolean }).enabled,
+        selectedGroupId: selected,
+        providers: providerPayload.providers,
+        models: modelPayload.models,
+        presets: (presets as { presets: PresetView[] }).presets,
+        bindings: (await this.invoke(IPC_CHANNELS.agentBindings, undefined) as { bindings: AppState['bindings'] }).bindings,
+      });
+    } catch (e) {
+      this.set({ error: e instanceof Error ? e.message : String(e), ready: true });
+    }
+  }
+
+  async addProvider(input: { label: string; protocol: string; baseUrl: string; credentialRef: string | null; local: boolean }): Promise<void> {
+    this.set({ busy: true, modelTest: null });
+    try {
+      await this.invoke(IPC_CHANNELS.providerAdd, input);
+      await this.refresh();
+      this.set({ notice: `Provider "${input.label}" added` });
+    } catch (e) {
+      this.set({ error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      this.set({ busy: false });
+    }
+  }
+
+  async removeProvider(providerId: Identifier): Promise<void> {
+    await this.invoke(IPC_CHANNELS.providerRemove, { providerId });
+    await this.refresh();
+  }
+
+  async addModel(providerId: Identifier, model: string): Promise<void> {
+    this.set({ busy: true });
+    try {
+      await this.invoke(IPC_CHANNELS.modelAdd, { providerId, model });
+      await this.refresh();
+    } catch (e) {
+      this.set({ error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      this.set({ busy: false });
+    }
+  }
+
+  async removeModel(providerId: Identifier, model: string): Promise<void> {
+    await this.invoke(IPC_CHANNELS.modelRemove, { providerId, model });
+    await this.refresh();
+  }
+
+  async setKey(ref: string, secret: string): Promise<void> {
+    try {
+      const r = await this.invoke(IPC_CHANNELS.credentialSet, { ref, secret }) as { persistent: boolean };
+      await this.loadCredentials();
+      await this.refresh();
+      // Say what actually happened: with a persistent store the key is still there
+      // after a restart, and telling the person otherwise sends them looking for a bug.
+      this.set({
+        notice: r.persistent
+          ? t('models.keySavedPersistent')
+          : t('models.keySavedSession'),
+      });
+    } catch (e) {
+      this.set({ error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  async clearKey(ref: string): Promise<void> {
+    try {
+      await this.invoke(IPC_CHANNELS.credentialClear, { ref });
+      await this.loadCredentials();
+      await this.refresh();
+      this.set({ notice: t('models.keyCleared') });
+    } catch (e) {
+      this.set({ error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  async testProvider(providerId: Identifier, model: string): Promise<void> {
+    this.set({ busy: true, modelTest: null });
+    try {
+      const r = await this.invoke(IPC_CHANNELS.providerTest, { providerId, model }) as { ok: boolean; detail: string; latencyMs: number };
+      this.set({ modelTest: { ok: r.ok, detail: `${r.detail} (${r.latencyMs}ms)` } });
+    } catch (e) {
+      this.set({ modelTest: { ok: false, detail: e instanceof Error ? e.message : String(e) } });
+    } finally {
+      this.set({ busy: false });
+    }
+  }
+
+  async bindModel(agentId: Identifier, providerId: Identifier | null, model: string | null): Promise<void> {
+    try {
+      await this.invoke(IPC_CHANNELS.agentBindModel, { agentId, providerId, model });
+      await this.refresh();
+      this.set({ notice: providerId ? `Bound to ${model}` : 'Switched to offline mock' });
+    } catch (e) {
+      this.set({ error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  async selectGroup(groupId: Identifier): Promise<void> {
+    this.set({ selectedGroupId: groupId });
+  }
+
+  /** The last round for the selected conversation, isolated from every other one. */
+  lastRoundFor(groupId: Identifier | null): RoundOutcome | null {
+    return groupId === null ? null : this.state.lastRoundByGroup[groupId] ?? null;
+  }
+
+  async createAgent(displayName: string, persona: string): Promise<void> {
+    this.set({ busy: true });
+    try {
+      await this.invoke(IPC_CHANNELS.agentCreate, { displayName, persona });
+      await this.refresh();
+      this.set({ notice: `Agent "${displayName}" created` });
+    } catch (e) {
+      this.set({ error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      this.set({ busy: false });
+    }
+  }
+
+  async createGroup(title: string, agentIds: Identifier[]): Promise<void> {
+    this.set({ busy: true });
+    try {
+      const g = (await this.invoke(IPC_CHANNELS.groupCreate, { title, agentIds })) as Group;
+      await this.refresh();
+      this.set({ selectedGroupId: g.id, notice: `Conversation "${title}" created` });
+    } catch (e) {
+      this.set({ error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      this.set({ busy: false });
+    }
+  }
+
+  async runRound(groupId: Identifier, eventId: string, body: string): Promise<RoundOutcome> {
+    this.set({ busy: true, error: null });
+    try {
+      const r = (await this.invoke(IPC_CHANNELS.groupRunRound, { groupId, eventId, body })) as {
+        reason: string; detail?: string | null;
+      };
+      // The detail says *why* an adapter blocked — a bad key, a dead URL, no key at
+      // all. Keep it separate: `formatStopReason` must still receive a stable reason
+      // identifier it can translate, not a concatenated reason-and-detail string.
+      const outcome: RoundOutcome = { reason: r.reason, detail: r.detail ?? null };
+      await this.refresh();
+      this.set({
+        lastRoundByGroup: { ...this.state.lastRoundByGroup, [groupId]: outcome },
+      });
+      return outcome;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.set({ error: msg });
+      throw e;
+    } finally {
+      this.set({ busy: false });
+    }
+  }
+
+  /**
+   * Changes a conversation's budget, then reloads.
+   *
+   * Without this the composer said "Budget exhausted. Raise it to continue." and
+   * there was no way to raise it: the message was true and unactionable, and the
+   * hard stop could only be cleared by editing the database.
+   */
+  async updateBudget(
+    groupId: Identifier,
+    patch: Partial<GroupBudget>,
+  ): Promise<BudgetUpdateResult> {
+    this.set({ busy: true, error: null });
+    try {
+      const r = (await this.invoke(IPC_CHANNELS.groupUpdateBudget, { groupId, ...patch })) as BudgetUpdateResult;
+      await this.refresh();
+      // A successful raise also resolves the outcome that blocked the composer.
+      // Keeping that stale `reason: budget` would leave both send and retry disabled
+      // even though the host has released the hard stop.
+      const lastRoundByGroup = { ...this.state.lastRoundByGroup };
+      if (!r.blocked) delete lastRoundByGroup[groupId];
+      this.set({
+        lastRoundByGroup,
+        notice: r.blocked ? t('groups.budgetStillStopped') : t('groups.budgetUpdated'),
+      });
+      return r;
+    } catch (e) {
+      this.set({ error: e instanceof Error ? e.message : String(e) });
+      throw e;
+    } finally {
+      this.set({ busy: false });
+    }
+  }
+
+  /**
+   * Asks the host to cancel the round that is running for this conversation.
+   *
+   * The flag is observed between turns: a turn already handed to a model finishes
+   * and its reply is kept, so this never loses committed messages. `busy` stays set
+   * until `runRound` returns, because the round is still unwinding.
+   */
+  async stopRound(groupId: Identifier): Promise<void> {
+    try {
+      await this.invoke(IPC_CHANNELS.groupStop, { groupId });
+      this.set({ notice: t('groups.stopped'), error: null });
+    } catch (e) {
+      this.set({ error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  /**
+   * Re-asks the question that produced a reply.
+   *
+   * A new event id is required: the host replays an id it has already seen without
+   * running new inference, so reusing the original would silently do nothing and the
+   * button would look broken again.
+   */
+  async retryRound(groupId: Identifier, body: string): Promise<RoundOutcome> {
+    const eventId = makeEventId('retry');
+    return this.runRound(groupId, eventId, body);
+  }
+
+  /**
+   * Writes a backup and reports where it went.
+   *
+   * The host decides the location when it has a data folder; a browser-only run gets
+   * the document back and downloads it. Either way the outcome is stated in words —
+   * an export that silently does nothing is what this replaces.
+   */
+  async exportData(): Promise<ExportView> {
+    try {
+      const r = await this.invoke(IPC_CHANNELS.backupExport, undefined) as {
+        ok: boolean; reason: string | null; document: string | null;
+        filename: string; path: string | null;
+        counts: Record<string, number>; redactions: string[];
+      };
+      const view: ExportView = {
+        ok: r.ok,
+        reason: r.reason,
+        filename: r.filename,
+        path: r.path,
+        document: r.document,
+        counts: r.counts,
+        redactions: r.redactions,
+      };
+      this.set({ notice: describeExport(view) });
+      return view;
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      this.set({ error: message });
+      return { ok: false, reason: message, filename: '', path: null, document: null, counts: {}, redactions: [] };
+    }
+  }
+
+  async writeMemory(text: string, scope: string): Promise<void> {
+    await this.invoke(IPC_CHANNELS.memoryWrite, { text, scope });
+    await this.refresh();
+  }
+
+  async forgetMemory(recordId: Identifier): Promise<void> {
+    await this.invoke(IPC_CHANNELS.memoryForget, { recordId });
+    await this.refresh();
+  }
+
+  async startRemote(): Promise<void> {
+    this.set({ remoteError: null });
+    try {
+      const r = await this.invoke(IPC_CHANNELS.remoteStart, undefined) as { ok: boolean; reason?: string };
+      if (!r.ok) {
+        this.set({ remoteError: r.reason ?? 'remote access could not start' });
+        return;
+      }
+      await this.refresh();
+      await this.showPairing();
+    } catch (e) {
+      this.set({ remoteError: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  async showPairing(): Promise<void> {
+    try {
+      const qr = await this.invoke(IPC_CHANNELS.remotePairingQr, undefined) as
+        { svg: string | null; code: string | null; url?: string; fingerprint?: string };
+      this.set({ pairing: qr });
+    } catch (e) {
+      this.set({ remoteError: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  async loadAudit(): Promise<void> {
+    const audit = (await this.invoke(IPC_CHANNELS.remoteAudit, undefined)) as AuditRecord[];
+    this.set({ audit });
+  }
+
+  async revokeDevice(deviceId: Identifier): Promise<void> {
+    await this.invoke(IPC_CHANNELS.remoteRevoke, { deviceId });
+    await this.refresh();
+    await this.loadAudit();
+  }
+
+  async installSkill(document: string, source: string): Promise<void> {
+    await this.invoke(IPC_CHANNELS.skillInstall, { document, source });
+    await this.refresh();
+  }
+}

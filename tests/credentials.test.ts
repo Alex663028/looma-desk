@@ -1,0 +1,312 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  MemoryCredentialStore, deriveCodec, credentialsFileStore, plaintextCodec,
+  type CredentialsFile, type SecretsCodec,
+} from '../src/core/models/credentials.ts';
+import { AppHost } from '../src/host/app-host.ts';
+import { IPC_CHANNELS } from '../src/contracts/ipc.ts';
+
+function tempDir(): { dir: string; cleanup: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), 'looma-cred-'));
+  return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('credentials: the plain store reports itself as non-persistent', () => {
+  const store = new MemoryCredentialStore();
+  assert.equal(store.persistent, false);
+});
+
+test('credentials: sealed values round-trip and never contain the secret', () => {
+  const codec = deriveCodec(randomBytes(32));
+  const sealed = codec.seal('sk-live-abcdef123456');
+  assert.ok(sealed !== null, 'a key file always seals');
+  assert.ok(!sealed.includes('sk-live'), 'ciphertext must not contain the plaintext');
+  assert.equal(codec.open(sealed), 'sk-live-abcdef123456');
+});
+
+test('credentials: a tampered or foreign blob reads as absent, not garbage', () => {
+  const codec = deriveCodec(randomBytes(32));
+  const sealed = codec.seal('sk-live-abcdef123456');
+  assert.ok(sealed !== null);
+  const [version, iv, tag, body] = sealed.split('.');
+  // Tampering must change the *bytes*, not just the text. The last base64url character
+  // of a 13-byte body carries four bits and sixteen letters decode to the same bytes, so
+  // flipping it was a no-op about a quarter of the time — and a no-op tamper cannot be
+  // rejected, so this test failed 1 run in 4 and every green suite was partly luck.
+  // Round-tripping through the decoded bytes makes the flip unconditional.
+  const bodyBytes = Buffer.from(body!, 'base64url');
+  bodyBytes[0] ^= 0x01;
+  const flipped = bodyBytes.toString('base64url');
+  assert.notEqual(flipped, body, 'the tamper must actually change the encoded value');
+  assert.equal(
+    Buffer.from(flipped, 'base64url').equals(Buffer.from(body!, 'base64url')),
+    false,
+    'the tamper must actually change the decoded bytes',
+  );
+  assert.equal(codec.open([version, iv, tag, flipped].join('.')), null);
+  assert.equal(codec.open('not-a-sealed-value'), null);
+  assert.equal(deriveCodec(randomBytes(32)).open(sealed), null, 'a different key cannot open it');
+});
+
+test('credentials: tampering is always detected, not detected most of the time', () => {
+  // The regression this exists for: the tamper used to flip the final base64url
+  // character, which for a short body is sometimes a different spelling of the same
+  // bytes. The assertion then graded an unchanged ciphertext, so the test failed on
+  // roughly one run in four and passed the rest. A flaky security test is worse than no
+  // test: it teaches the reader that a red run might be noise. Repeating the whole
+  // seal/tamper/open cycle makes any aliasing show up as a failure rather than a coin
+  // flip, and does so in a few milliseconds.
+  const codec = deriveCodec(randomBytes(32));
+  for (let i = 0; i < 200; i += 1) {
+    const sealed = codec.seal('sk-liv...3456');
+    assert.ok(sealed !== null);
+    const [version, iv, tag, body] = sealed.split('.');
+    const bytes = Buffer.from(body!, 'base64url');
+    bytes[0] ^= 0x01;
+    const tampered = [version, iv, tag, bytes.toString('base64url')].join('.');
+    assert.equal(codec.open(tampered), null, `tamper survived on iteration ${i}`);
+  }
+});
+
+test('credentials: the file store seals on write and opens on read', () => {
+  const { dir, cleanup } = tempDir();
+  const file = join(dir, 'credentials.json');
+  let written: CredentialsFile = { version: 1, entries: {} };
+  const store = credentialsFileStore(
+    () => written,
+    (data) => { written = data; },
+    deriveCodec(randomBytes(32)),
+  );
+  store.set('default', 'sk-secret');
+  assert.ok(!JSON.stringify(written).includes('sk-secret'), 'the file holds ciphertext only');
+  assert.equal(store.get('default'), 'sk-secret');
+  assert.deepEqual(store.list(), ['default']);
+  store.remove('default');
+  assert.equal(store.get('default'), null);
+  cleanup();
+});
+
+test('credentials: an unopenable entry is skipped rather than throwing', () => {
+  const opened = credentialsFileStore(
+    () => ({ version: 1, entries: { good: 'keep', bad: 'unreadable' } }),
+    () => {},
+    {
+      seal: (plain) => plain,
+      open: (sealed) => (sealed === 'unreadable' ? null : sealed),
+    } satisfies SecretsCodec,
+  );
+  assert.deepEqual(opened.list(), ['good']);
+});
+
+test('credentials: an unavailable keystore keeps the key for the session and does not lie', () => {
+  // The bug this exists for: Electron's safeStorage returns false on a host with no
+  // keyring. Sealing then wrote an empty string, which read back as "no credential"
+  // after a restart — a silent key loss — while the store still reported
+  // `persistent: true`, so the settings card promised a restart it would not survive.
+  let writable: CredentialsFile = { version: 1, entries: { other: 'sealed-elsewhere' } };
+  const writes: CredentialsFile[] = [];
+  const codec: SecretsCodec = {
+    available: () => false,
+    seal: () => null,
+    open: (sealed) => (sealed.startsWith('os.') ? 'restored' : null),
+  };
+  const store = credentialsFileStore(
+    () => writable,
+    (data) => { writable = data; writes.push(data); },
+    codec,
+  );
+
+  assert.equal(store.persistent, false, 'a key it cannot seal is not promised to survive');
+  store.set('default', 'sk-session');
+  assert.equal(store.get('default'), 'sk-session', 'still usable this session');
+
+  assert.equal(writes.length, 1);
+  assert.deepEqual(
+    writable.entries,
+    { other: 'sealed-elsewhere' },
+    'the key is not written as an unopenable blob, and existing entries are untouched',
+  );
+
+  // Reopening models a restart: the session key is gone, as the badge said it would be.
+  const reopened = credentialsFileStore(() => writable, (data) => { writable = data; }, codec);
+  assert.deepEqual(reopened.list(), [], 'nothing claims to be stored');
+});
+
+test('credentials: a removal still reaches the file when sealing is unavailable', () => {
+  // Removal only drops bytes, so it must not be skipped along with writes: otherwise
+  // a key survives on disk while its provider is gone.
+  let writable: CredentialsFile = { version: 1, entries: { dead: 'os.stale', live: 'os.keep' } };
+  const codec: SecretsCodec = {
+    available: () => false,
+    seal: () => null,
+    open: (sealed) => (sealed.startsWith('os.') ? 'x' : null),
+  };
+  const store = credentialsFileStore(() => writable, (data) => { writable = data; }, codec);
+  store.remove('dead');
+  assert.deepEqual(Object.keys(writable.entries), ['live'], 'the dead entry is deleted, the rest kept');
+  assert.equal(writable.entries['live'], 'os.keep', 'an entry this session cannot open is preserved verbatim');
+});
+
+test('credentials: an unavailable-then-available session does not resurrect stale entries', () => {
+  let writable: CredentialsFile = { version: 1, entries: { old: 'os.old' } };
+  let keyring = false;
+  const codec: SecretsCodec = {
+    available: () => keyring,
+    seal: (plain) => (keyring ? `os.${plain}` : null),
+    open: (sealed) => (sealed.startsWith('os.') ? sealed.slice(3) : null),
+  };
+  const store = credentialsFileStore(() => writable, (data) => { writable = data; }, codec);
+  store.set('default', 'plain-in-memory');
+  keyring = true;
+  store.set('default', 'sealed-now');
+  assert.equal(writable.entries['default'], 'os.sealed-now');
+  assert.equal(writable.entries['old'], 'os.old', 'untouched entries survive a later successful write');
+});
+
+test('credentials: the host persists keys to disk when given a path and a codec', async () => {
+  const { dir, cleanup } = tempDir();
+  const credentialsPath = join(dir, 'credentials.json');
+
+  const h1 = new AppHost({ dbPath: join(dir, 'state.sqlite'), credentialsPath, secretsCodec: deriveCodec(randomBytes(32)) });
+  const set = await h1.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-persisted' }) as { persistent: boolean };
+  assert.equal(set.persistent, true);
+  h1.close();
+
+  // The file is ciphertext, and only the current user may read it.
+  const onDisk = readFileSync(credentialsPath, 'utf8');
+  assert.ok(!onDisk.includes('sk-persisted'), 'no plaintext key on disk');
+
+  const h2 = new AppHost({ dbPath: join(dir, 'state.sqlite'), credentialsPath, secretsCodec: deriveCodec(randomBytes(32)) });
+  h2.restore();
+  // A fresh key cannot open the blob, so nothing is claimed to be stored.
+  const status = await h2.dispatch(IPC_CHANNELS.credentialStatus, undefined) as { refs: string[] };
+  assert.equal(status.refs.length, 0, 'a different key must not yield a credential');
+  h2.close();
+  cleanup();
+});
+
+test('credentials: a key survives a restart when the same codec is used', async () => {
+  const { dir, cleanup } = tempDir();
+  const credentialsPath = join(dir, 'credentials.json');
+  const key = randomBytes(32);
+
+  const h1 = new AppHost({ dbPath: join(dir, 'state.sqlite'), credentialsPath, secretsCodec: deriveCodec(key) });
+  await h1.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-round-trip' });
+  h1.close();
+
+  const h2 = new AppHost({ dbPath: join(dir, 'state.sqlite'), credentialsPath, secretsCodec: deriveCodec(key) });
+  h2.restore();
+  const status = await h2.dispatch(IPC_CHANNELS.credentialStatus, undefined) as { refs: string[]; persistent: boolean };
+  assert.deepEqual(status.refs, ['default']);
+  assert.equal(status.persistent, true);
+  assert.equal(h2.credentials.get('default'), 'sk-round-trip');
+  h2.close();
+  cleanup();
+});
+
+test('credentials: without a path the host stays memory-only', async () => {
+  const { dir, cleanup } = tempDir();
+  const h = new AppHost({ dbPath: join(dir, 'state.sqlite') });
+  const set = await h.dispatch(IPC_CHANNELS.credentialSet, { ref: 'k', secret: 'sk-mem' }) as { persistent: boolean };
+  assert.equal(set.persistent, false);
+  assert.equal(h.credentials.get('k'), 'sk-mem', 'still usable in this session');
+  h.close();
+  cleanup();
+});
+
+test('credentials: a plaintext codec is an explicit choice, and the file still parses', async () => {
+  const { dir, cleanup } = tempDir();
+  const credentialsPath = join(dir, 'credentials.json');
+  const h = new AppHost({ dbPath: join(dir, 'state.sqlite'), credentialsPath, secretsCodec: plaintextCodec });
+  await h.dispatch(IPC_CHANNELS.credentialSet, { ref: 'dev', secret: 'sk-dev' });
+  h.close();
+  const parsed = JSON.parse(readFileSync(credentialsPath, 'utf8')) as CredentialsFile;
+  assert.deepEqual(parsed, { version: 1, entries: { dev: 'sk-dev' } });
+  cleanup();
+});
+
+test('credentials: removing the last provider using a key releases it from disk', async () => {
+  // The bug this exists for: deleting a provider left its API key sealed on disk with
+  // nothing pointing at it, so a live credential outlived the endpoint it was for.
+  const { dir, cleanup } = tempDir();
+  const credentialsPath = join(dir, 'credentials.json');
+  const h = new AppHost({ dbPath: join(dir, 'state.sqlite'), credentialsPath, secretsCodec: plaintextCodec });
+
+  await h.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-orphan' });
+  const added = await h.dispatch(IPC_CHANNELS.providerAdd, {
+    label: 'OpenAI', protocol: 'openai-chat', baseUrl: 'https://api.openai.com/v1', credentialRef: 'default',
+  }) as { providerId: string };
+
+  const removed = await h.dispatch(IPC_CHANNELS.providerRemove, { providerId: added.providerId }) as {
+    removed: boolean; releasedCredentialRef?: string | null;
+  };
+  assert.equal(removed.removed, true);
+  assert.equal(removed.releasedCredentialRef, 'default', 'the caller is told the key went too');
+  assert.equal(h.credentials.get('default'), null);
+
+  const onDisk = JSON.parse(readFileSync(credentialsPath, 'utf8')) as CredentialsFile;
+  assert.deepEqual(onDisk.entries, {}, 'the file no longer holds the orphaned key');
+  h.close();
+  cleanup();
+});
+
+test('credentials: a key shared by two providers survives removing one of them', async () => {
+  // Both providers share the single `default` ref the interface writes, so a naive
+  // delete would break the survivor's access to its key. This path lives in the
+  // `providerRemove` handler, and it is the one place a refactor could turn
+  // "release when unused" into "release on sight" without any type error.
+  const { dir, cleanup } = tempDir();
+  const credentialsPath = join(dir, 'credentials.json');
+  const h = new AppHost({ dbPath: join(dir, 'state.sqlite'), credentialsPath, secretsCodec: plaintextCodec });
+  await h.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-shared' });
+  const a = await h.dispatch(IPC_CHANNELS.providerAdd, {
+    label: 'A', protocol: 'openai-chat', baseUrl: 'https://a.example.com/v1', credentialRef: 'default',
+  }) as { providerId: string };
+  const b = await h.dispatch(IPC_CHANNELS.providerAdd, {
+    label: 'B', protocol: 'openai-chat', baseUrl: 'https://b.example.com/v1', credentialRef: 'default',
+  }) as { providerId: string };
+
+  const removed = await h.dispatch(IPC_CHANNELS.providerRemove, { providerId: a.providerId }) as {
+    releasedCredentialRef?: string | null;
+  };
+  assert.equal(removed.releasedCredentialRef, null, 'a still-used key must not be released');
+  assert.equal(h.credentials.get('default'), 'sk-shared', 'provider B keeps working');
+  // The disk is the part that outlives the session: a memory-only check would pass
+  // even if the store had already erased the entry.
+  const afterFirst = JSON.parse(readFileSync(credentialsPath, 'utf8')) as CredentialsFile;
+  assert.deepEqual(afterFirst.entries, { default: 'sk-shared' }, 'the key is still sealed on disk');
+
+  // Removing the survivor is the last reference, so now the key must go.
+  const second = await h.dispatch(IPC_CHANNELS.providerRemove, { providerId: b.providerId }) as {
+    releasedCredentialRef?: string | null;
+  };
+  assert.equal(second.releasedCredentialRef, 'default', 'the last reference releases the key');
+  const afterSecond = JSON.parse(readFileSync(credentialsPath, 'utf8')) as CredentialsFile;
+  assert.deepEqual(afterSecond.entries, {}, 'nothing is left behind on disk');
+  h.close();
+  cleanup();
+});
+
+test('credentials: the file is written with an owner-only mode where the OS honours it', () => {
+  const { dir, cleanup } = tempDir();
+  const file = join(dir, 'credentials.json');
+  const h = new AppHost({
+    dbPath: join(dir, 'state.sqlite'),
+    credentialsPath: file,
+    secretsCodec: plaintextCodec,
+  });
+  h.credentials.set('k', 'v');
+  h.close();
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+  } else {
+    // Windows ignores POSIX modes; the file must at least exist and be readable.
+    assert.ok(readFileSync(file, 'utf8').includes('"k"'));
+  }
+  cleanup();
+});

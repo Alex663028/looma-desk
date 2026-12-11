@@ -1,0 +1,83 @@
+/* Mobile layout. Touch targets follow the 44px guideline; tokens mirror the
+   desktop stylesheet so the two surfaces stay visually related. */
+
+.m-app {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  padding: 16px 16px calc(64px + env(safe-area-inset-bottom, 0px));
+  gap: 14px;
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.m-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.m-title { font-size: 20px; margin: 0; font-weight: 600; letter-spacing: -0.01em; }
+.m-sub { margin: 2px 0 0; font-size: 12px; color: var(--text-faint); font-family: var(--mono); }
+
+.m-hint { margin: 0; font-size: 13px; color: var(--text-faint); line-height: 1.5; }
+.m-error {
+  margin: 0; padding: 10px 12px; border-radius: var(--radius-sm);
+  border: 1px solid var(--danger); color: var(--danger); font-size: 13px;
+  word-break: break-word;
+}
+
+.m-input {
+  font: inherit; font-size: 16px; /* 16px avoids iOS zoom-on-focus */
+  width: 100%; min-height: 44px; padding: 11px 12px;
+  border-radius: var(--radius-sm); background: var(--bg-inset);
+  color: var(--text); border: 1px solid var(--border-strong);
+}
+.m-input:focus { outline: none; border-color: var(--accent); }
+textarea.m-input { resize: vertical; }
+
+.m-cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.m-card {
+  width: 100%; text-align: left; font: inherit; cursor: pointer;
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 14px; min-height: 64px;
+  background: var(--bg-raised); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius);
+}
+.m-card:active { border-color: var(--accent); }
+.m-card__row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.m-card__title { font-weight: 600; font-size: 15px; }
+.m-card__sub { font-size: 13px; color: var(--text-dim); line-height: 1.4; }
+.m-card__meta { font-size: 12px; color: var(--text-faint); font-family: var(--mono); }
+
+.m-thread { display: flex; flex-direction: column; gap: 10px; flex: 1; }
+.m-msg {
+  padding: 10px 12px; border-radius: var(--radius-sm);
+  background: var(--bg-inset); border-left: 2px solid var(--border-strong);
+}
+.m-msg--human { border-left-color: var(--accent); }
+.m-msg--agent { border-left-color: var(--ok); }
+.m-msg__head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-faint); margin-bottom: 4px; }
+.m-msg p { margin: 0; font-size: 15px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+
+.m-composer { display: flex; flex-direction: column; gap: 10px; padding-top: 6px; }
+
+.m-tabs {
+  position: fixed; left: 0; right: 0; bottom: 0;
+  display: flex; justify-content: space-around; gap: 2px;
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+  background: var(--bg-raised); border-top: 1px solid var(--border);
+}
+.m-tab {
+  flex: 1; min-height: 44px; font: inherit; font-size: 13px;
+  background: none; border: 0; color: var(--text-faint); cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+.m-tab--on { color: var(--text); background: var(--bg-inset); }
+
+/* Wide enough for the desktop layout: hide the phone chrome. */
+@media (min-width: 900px) {
+  .m-app { max-width: 640px; border: 1px solid var(--border); border-radius: var(--radius); margin: 24px auto; min-height: auto; }
+  .m-tabs { position: sticky; border-radius: var(--radius-sm); border: 1px solid var(--border); }
+}

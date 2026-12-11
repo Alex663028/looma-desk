@@ -1,0 +1,133 @@
+// The agent catalog, the private runtime and the toolchain location.
+import { IPC_CHANNELS } from '../../contracts/ipc.ts';
+import {
+  packageWarning, planInstall, planUninstall, planVersionCheck, requiresConfirmation,
+} from '../../core/agents/catalog.ts';
+import { canProceed as preflightCanProceed, summarize as summarizePreflight } from '../../core/agents/preflight.ts';
+import { HostError, type AppHost } from '../app-host.ts';
+import type { HandlerTable } from './registry.ts';
+
+export const agentsHandlers: HandlerTable = {
+  // --- catalog ---------------------------------------------------------------
+  [IPC_CHANNELS.agentCatalogList]: async (host) => {
+    const h = host as AppHost;
+    const statuses = await h.agentInstaller.status();
+    return {
+      entries: statuses.map((entry) => ({
+        id: entry.pkg.id,
+        name: entry.pkg.name,
+        publisher: entry.pkg.publisher,
+        description: entry.pkg.description,
+        kind: entry.pkg.kind,
+        binary: entry.pkg.binary,
+        license: entry.pkg.license,
+        homepage: entry.pkg.homepage,
+        verified: entry.pkg.verified,
+        state: entry.state,
+        installedVersion: entry.installedVersion,
+        latestVersion: entry.latestVersion,
+        detail: entry.detail,
+        warning: packageWarning(entry.pkg),
+      })),
+    };
+  },
+
+  [IPC_CHANNELS.agentCatalogPlan]: (host, payload) => {
+    const h = host as AppHost;
+    const { id } = payload as { id: string };
+    const pkg = h.agentInstaller.catalog.find((p) => p.id === id);
+    if (!pkg) throw new HostError(`Unknown package: ${id}`);
+    return {
+      install: planInstall(pkg)?.display ?? '',
+      uninstall: planUninstall(pkg)?.display ?? '',
+      check: planVersionCheck(pkg).display,
+      needsConfirmation: requiresConfirmation(pkg),
+    };
+  },
+
+  [IPC_CHANNELS.agentCatalogPreflight]: async (host) => {
+    const h = host as AppHost;
+    const checks = await h.agentInstaller.checkEnvironment();
+    return {
+      checks: checks.map((c) => ({ ...c })),
+      canProceed: preflightCanProceed(checks),
+      summary: summarizePreflight(checks),
+    };
+  },
+
+  [IPC_CHANNELS.agentCatalogInstall]: async (host, payload) => {
+    const h = host as AppHost;
+    const { id } = payload as { id: string };
+    const outcome = await h.agentInstaller.install(id);
+    // The startup log is the only trail a packaged app has; record the outcome.
+    h.log(`catalog install ${id}`, outcome.ok ? 'ok' : outcome.detail.slice(0, 200));
+    return outcome;
+  },
+
+  [IPC_CHANNELS.agentCatalogUpdate]: (host, payload) => {
+    const h = host as AppHost;
+    return h.agentInstaller.update((payload as { id: string }).id);
+  },
+
+  [IPC_CHANNELS.agentCatalogRemove]: async (host, payload) => {
+    const h = host as AppHost;
+    const { id } = payload as { id: string };
+    const outcome = await h.agentInstaller.remove(id);
+    h.log(`catalog remove ${id}`, outcome.ok ? 'ok' : outcome.detail.slice(0, 200));
+    return outcome;
+  },
+
+  // --- private runtime -------------------------------------------------------
+  [IPC_CHANNELS.runtimeStatus]: async (host) => {
+    const h = host as AppHost;
+    if (!h.runtimeManager) {
+      return { kind: 'none', version: null, path: null, detail: '当前平台不支持自带运行时。', latestLts: null };
+    }
+    const status = await h.runtimeManager.status();
+    const latestLts = status.kind === 'none' ? await h.runtimeManager.latestLts() : null;
+    return { ...status, latestLts };
+  },
+
+  [IPC_CHANNELS.runtimeInstall]: async (host, payload) => {
+    const h = host as AppHost;
+    if (!h.runtimeManager) {
+      return { ok: false, detail: '当前平台不支持自带运行时。', version: null, path: null };
+    }
+    const { version } = (payload ?? {}) as { version?: string };
+    h.log('runtime install start', version ?? 'latest-lts');
+    const result = await h.runtimeManager.install(version);
+    h.log('runtime install', result.ok ? `ok ${result.version}` : result.detail.slice(0, 200));
+    // The installer caches its manager; drop the cache so the new runtime is used.
+    h.agentInstaller.resetManagerCache();
+    return result;
+  },
+
+  [IPC_CHANNELS.runtimeRemove]: (host, payload) => {
+    const h = host as AppHost;
+    if (!h.runtimeManager) return { ok: false, detail: '当前平台不支持自带运行时。' };
+    const { version } = payload as { version: string };
+    const result = h.runtimeManager.remove(version);
+    h.agentInstaller.resetManagerCache();
+    return result;
+  },
+
+  // --- toolchain location ----------------------------------------------------
+  [IPC_CHANNELS.toolchainStatus]: (host) => (host as AppHost).toolchainReport(),
+
+  [IPC_CHANNELS.toolchainSetDirs]: async (host, payload) => {
+    const h = host as AppHost;
+    const { dirs } = payload as { dirs: string[] };
+    const next = [...new Set(dirs.map((dir) => dir.trim()).filter((dir) => dir.length > 0))];
+    h.toolchainDirs = next;
+    h.persistToolchainDirs(next);
+    // Re-point the existing installer rather than rebuilding it: a rebuild would
+    // silently drop the injected env, platform, catalog and log.
+    h.agentInstaller.setExtraDirs(next);
+    h.log('toolchain dirs set', next.join('；') || '（清空，回到仅 PATH）');
+    // Report the state now, so the person sees the effect without a refresh.
+    return { ok: true, ...(await h.toolchainReport()) };
+  },
+
+  // --- backup / export -------------------------------------------------------
+  [IPC_CHANNELS.backupExport]: (host) => (host as AppHost).exportBackup(),
+};

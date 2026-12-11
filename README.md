@@ -1,0 +1,283 @@
+# Looma Desk
+
+A local-first desktop control plane for a team of AI agents.
+
+Define agents, run group conversations between them, give them reusable skills,
+and control what they remember — with hard cost caps, local storage, and a full
+audit trail. The application owns orchestration, storage and UI; it delegates only
+single-agent inference to interchangeable adapters.
+
+> **Status: M7.** A real desktop application with a phone companion. `pnpm run dist`
+> produces a Windows installer; the renderer, main process and TLS remote gateway are
+> all inside the package. Real model integration (any OpenAI/Anthropic-compatible
+> endpoint), durable local SQLite, and device-level remote security (Ed25519
+> identities, mutual handshake, signed replay-proof requests). The behaviour suite
+> covers the domain, host, gateways and renderer view-models.
+
+## Run it
+
+Browser (no install, same renderer):
+
+```sh
+pnpm install
+pnpm run build:ui
+pnpm start                 # http://127.0.0.1:4310
+pnpm start:remote          # also starts the TLS remote gateway + pairing QR
+```
+
+Desktop:
+
+```sh
+pnpm run dist:dir          # unpacked app in release/win-unpacked
+pnpm run dist              # portable .exe (106 MB) + .zip (147 MB)
+pnpm run dist:nsis         # NSIS installer (needs an interactive desktop)
+```
+
+```sh
+pnpm run verify            # compliance + behaviour tests + 3 typechecks + bundle check
+```
+
+## What works today
+
+| Capability | State |
+|---|---|
+| **Model integration** — any OpenAI/Anthropic-compatible endpoint, per-agent binding, real token cost | implemented + tested + UI |
+| F1 multiple agents — roster, states, budgets, export/import | implemented + tested + UI |
+| F2 group chat — turn policies, idempotent send, hard budget stop | implemented + tested + UI |
+| F3 skills — parse, install, version, scope, inject | implemented + tested + UI |
+| Agent store — install/update/remove external agent CLIs, private Node runtime | implemented + tested + UI (management only; not an inference backend) |
+| F4 memory — 4 scopes, retrieval, injection audit, forget | implemented + tested + UI |
+| F5 remote access — pairing, device trust, permission gate, audit | implemented + tested + UI |
+| F5 TLS gateway — Ed25519 identities, mutual handshake, signed requests, replay protection | implemented + tested |
+| Phone protocol client | implemented + tested |
+| Local persistence — SQLite, migrations, durable per mutation | implemented + tested |
+| Renderer UI — nine panes, draft-safe composer, cost panel | implemented + tested |
+| Electron desktop app — window, tray, single instance, installer | packaged; backend boot and extracted-zip launch verified, visible window not observed |
+| QR pairing payload + SVG | implemented + tested |
+| Phone UI — inbox, agents, usage, settings over TLS | implemented + tested (not yet used on a physical phone) |
+| Application icon | generated from code, pixel-verified |
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `docs/spec/FUNCTIONAL-SPEC.md` | **Frozen** capability specification — the clean-room boundary |
+| `docs/compliance/` | Clean-room record + gate rules |
+| `scripts/compliance-check.mjs` | Forbidden-identifier and dependency-license gate |
+| `src/contracts/` | Domain types, events, narrow IPC contract |
+| `src/core/` | Pure-TS domain: roster, conversation, capabilities, recall, ledger, storage, remote, **models**, adapters |
+| `src/host/` | Application host, typed dispatch, SQLite persistence, web server, loopback gateway |
+| `src/renderer/` | React UI: panels, view-models, store, bridge |
+| `src/shell/` | Electron main process, lifecycle, window and runtime bundle |
+| `tests/` | Behaviour tests (built-in `node:test`) |
+
+## Architecture in one paragraph
+
+The renderer talks to the host through exactly one function: `invoke(channel,
+payload)`. Both the desktop window and a browser tab load the same renderer and
+reach the host through a loopback HTTP POST to `/api/invoke`, protected by a
+per-launch token. Both reach the same `AppHost.dispatch`, so the business logic
+exists once. Every mutating channel persists to SQLite before it returns, which is
+why a force-kill loses nothing. Remote devices enter through a separate TLS gateway
+that binds the LAN only while remote access is explicitly enabled; every request
+passes the same permission gate, so "remote" is a narrower channel, never a wider
+one. Budget changes require the separate `approval.resolve` capability, not merely
+permission to send messages.
+
+## Connecting a real model
+
+In the **Models** pane:
+
+1. Pick a preset (OpenAI, Anthropic, DeepSeek, Moonshot, OpenRouter, Ollama, LM Studio)
+   or type your own base URL.
+2. Paste the API key and press **Save key**. The key is held **in memory only**, in
+   the host process — it is never written to the database, never sent to the UI, and
+   never logged.
+3. Press **Add provider**, then add a model id (e.g. `gpt-4o-mini`, `claude-sonnet-4-5`,
+   `deepseek-chat`, `llama3.1`), then **Test** to probe it.
+4. Bind an agent to that model. Unbound agents keep using the offline mock.
+
+Cost is computed from the provider's reported token counts against a price table
+(`src/core/models/pricing.ts`). An unknown model reports **price unknown** rather
+than inventing a number, and a local provider costs zero. The per-turn usage is
+attached to the message and rolled into the Usage pane.
+
+To check the whole path without a real key, run the live smoke script against a
+running server:
+
+```sh
+node scripts/smoke-model-live.mjs http://127.0.0.1:4310
+```
+
+## Remote access security model
+
+Remote access is **off by default**. When you enable it, the host serves TLS with a
+self-signed certificate generated on first run (cached, and regenerated automatically
+when a new host name or LAN address appears). The remote path then requires:
+
+| Layer | Mechanism |
+|---|---|
+| Transport | TLS; the phone pins the certificate fingerprint during pairing |
+| Device identity | Ed25519 keypair per device, pinned as a short fingerprint (`A8B1-3C4D-…`) |
+| Handshake | mutual challenge-response — both sides prove possession before a session exists |
+| Every request | individually signed over the channel + payload digest, with a nonce and timestamp (replay-proof) |
+| Authorisation | the same permission gate as local calls; the remote channel list is narrower than the local one |
+| Revocation | one click; live sessions die on their very next request |
+| Audit | every allowed **and denied** action, including probes of unexposed channels |
+
+Verify the whole thing end to end without a phone:
+
+```sh
+node scripts/smoke-remote-live.mjs
+```
+
+## Pairing a phone
+
+1. On the computer, open **Remote** and press **Enable remote access**.
+2. Press **Show pairing code**. A QR and a short code appear.
+3. On the phone, open `https://<computer-ip>:4311/m` and enter the code, or scan the QR.
+4. Compare the computer fingerprint shown on the phone with the one in the
+   computer's **Remote** pane. Pairing stays disabled until the phone can read that
+   identity, and every later re-handshake must present the same public key.
+
+The phone and the computer run a mutual challenge-response before any data moves, and
+every request afterwards is signed and replay-protected. A read-only phone is told so
+explicitly; ask on the computer to grant sending.
+
+## Using it
+
+The window is a sidebar plus a work area. The sidebar switches panes; the work area
+shows the selected one.
+
+> **The store installs tools; it does not run them.** A conversation turn is served
+> by the API model bound in **Models**. The agent store installs and updates external
+> CLIs (Claude Code, OpenCode and similar) and their private Node runtime, but an
+> installed CLI is not used as an inference backend yet. The store says so on its own
+> page; this note exists because the distinction is easy to miss.
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl/⌘ K` | Command palette — search every action |
+| `Ctrl/⌘ 1…8` | Jump to a pane (`8` is the store) |
+| `Ctrl/⌘ ,` | Open settings |
+| `Ctrl/⌘ B` | Collapse the sidebar |
+| `Ctrl/⌘ R` | Refresh everything |
+| `Enter` / `Shift+Enter` | Send / newline in the composer |
+
+**Conversations** render agent output as Markdown (code blocks, lists, links), group
+turns so a round reads as one unit, and offer per-message actions: copy, quote, retry
+the latest reply, or stop a running round. The composer shows which model will answer
+and how much budget is left before you send.
+
+**Settings** is a setup check rather than a wall of toggles: it tells you whether a
+model is configured, whether agents are bound, whether remote access is on, and states
+the security position in plain words.
+
+## Design rules
+
+1. **Orchestration lives in the shell, inference lives in the adapter.** Replacing
+   an adapter must not remove any of the four core capabilities. A missing key or a
+   provider outage blocks a turn; it never breaks the app.
+2. **Local-first and durable.** All state is local; every mutation is written before
+   the response returns.
+3. **Cost safety.** Every inference path checks a budget before it starts, and cost
+   comes from reported token counts, never from a guess.
+4. **Secrets stay in the host.** API keys and device private keys never cross into
+   the renderer, a URL, a log line or an export.
+5. **Narrow boundary.** The UI receives typed requests/responses only — never
+   credentials, filesystem handles or raw remote endpoints.
+6. **Default-deny remote.** Nothing listens until a person enables it on this
+   computer, and every remote action is audited.
+7. **Independent naming.** All domain terms, package names, channel names and error
+   codes are defined in this project. See `docs/compliance/CLEAN-ROOM.md`.
+
+## Signing
+
+The build is unsigned by default so a fresh clone never ships a shared key. Releases
+therefore trigger a SmartScreen warning; verify the download against the published
+`SHA256SUMS.txt` before running it.
+
+[docs/SIGNING.md](docs/SIGNING.md) covers the three routes that actually work today —
+SignPath (free for open source), a cloud-signing CA, and Azure Trusted Signing — plus
+why the old `CSC_LINK`-to-a-PFX recipe no longer applies to newly issued certificates,
+and the verification commands for each platform.
+
+## Building and releasing
+
+```bash
+pnpm run verify     # compliance, tests, three typechecks, icon, bundle
+pnpm run dist:dir   # package without installers
+pnpm run dist       # zip + portable
+pnpm run dist:nsis  # NSIS installer
+```
+
+Two GitHub Actions workflows do this automatically:
+
+| Workflow | Trigger | What it does |
+|---|---|---|
+| `.github/workflows/ci.yml` | push to `main`, pull request | runs the full verification gate, then packages |
+| `.github/workflows/release.yml` | pushing a `v*` tag | verifies, builds zip/portable/NSIS, writes `SHA256SUMS.txt`, publishes a release |
+
+To cut a release:
+
+```bash
+git tag v0.5.0 && git push origin v0.5.0
+```
+
+Both workflows run on `windows-latest`, not Linux: the test suite contains
+Windows-only cases, and the packaging step inspects a Windows layout. Running the
+gate on Linux would skip exactly the coverage that guards process spawning.
+
+> **Non-ASCII paths break the installer targets.** `nsis` and `portable` both execute
+> the file they generate, and both fail when the output directory contains non-ASCII
+> characters — silently producing a truncated stub, or a portable `.exe` that shows
+> "NSIS Error — Error writing temporary file". The `zip` target is unaffected, and CI
+> is unaffected because the runner's path is ASCII. The worked recipe is in
+> [docs/SIGNING.md](docs/SIGNING.md).
+
+## Notes on the build
+
+- The renderer bundles with Vite. If `node_modules` was created with pnpm's default
+  linker on a Windows path containing non-ASCII characters, junction resolution can
+  fail; reinstall with `pnpm install --node-linker=hoisted`.
+- If pnpm reports `ERR_PNPM_UNEXPECTED_STORE`, pin the store with
+  `--store-dir <path>` so every command uses the same one.
+- A bundler-free fallback exists (`tsconfig.build-ui.json`) that compiles the
+  renderer with `tsc` alone, for environments where Vite's transform cannot run.
+- Electron is installed for **types only** here (`ELECTRON_SKIP_BINARY_DOWNLOAD=1`),
+  which is enough to typecheck the desktop shell but not to launch a window.
+- Tests run on Node 24's native TypeScript stripping. `--test-isolation=none` is
+  required in sandboxes that block piped-stdio subprocess spawning.
+
+## Troubleshooting
+
+If the app does not start, or Windows shows "Windows protected your PC", see
+[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md). It includes a diagnostic script
+and a browser-only path that needs no Chromium sandbox.
+
+## Security
+
+[docs/SECURITY.md](docs/SECURITY.md) documents the threat model: the local API
+requires a per-launch bearer token, pairing is rate limited, remote requests are
+signed, and long conversations are trimmed to a token budget with the trimming
+reported rather than hidden.
+
+## Review log
+
+[docs/REVIEW.md](docs/REVIEW.md) records what a sceptical read of this codebase
+found and what was done about it, including a measured performance defect: saving
+after every mutation was quadratic (400 messages cost 6.7 s per save). It is worth
+reading before changing the persistence layer.
+
+## Repository state
+
+- Branch `main`, tagged `v0.5.0` (annotated).
+- Every commit uses a Conventional Commits subject.
+- Working tree is clean; the tracked tree matches the working tree.
+
+## License
+
+Apache-2.0. See `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES.md`.
+
+This is an independent implementation, not affiliated with any other agent-runtime
+or desktop-application project.

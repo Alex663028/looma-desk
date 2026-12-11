@@ -1,0 +1,620 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { request as httpsRequest } from 'node:https';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { AppHost } from '../src/host/app-host.ts';
+import {
+  SecureGateway, SecureGatewayError, buildPairingOffer, parsePairingOffer, CHANNEL_CAPABILITY,
+} from '../src/host/secure-gateway.ts';
+import { PhoneClient, PhoneClientError } from '../src/core/remote/phone-client.ts';
+import { loadOrCreateTls, fingerprintOfPem } from '../src/host/tls-context.ts';
+import { generateIdentity } from '../src/core/remote/device-identity.ts';
+import {
+  ServerHandshake, HandshakeError, buildHello, verifyServerChallenge, buildProof,
+} from '../src/core/remote/handshake.ts';
+import { RequestVerifier, signRequest } from '../src/core/remote/signed-request.ts';
+import { IPC_CHANNELS } from '../src/contracts/ipc.ts';
+
+// A self-signed certificate is expected here: the phone pins the fingerprint during
+// pairing instead of trusting a public CA. Only the test client disables chain
+// verification; the server still presents a real TLS certificate.
+process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0';
+
+interface Harness {
+  host: AppHost;
+  gateway: SecureGateway;
+  tls: { cert: string; key: string; fingerprint: string };
+  url: () => string;
+  phone: () => PhoneClient;
+  done: () => Promise<void>;
+}
+
+async function startSecure(pairCode = 'PAIR1234', staticDir?: string): Promise<Harness> {
+  const host = new AppHost({ pairingCodeFactory: () => pairCode });
+  const identity = generateIdentity();
+  const dir = mkdtempSync(join(tmpdir(), 'looma-tls-'));
+  const material = await loadOrCreateTls({ dir, extraNames: ['127.0.0.1'] });
+  const gateway = new SecureGateway(host, host.remote, identity, {
+    host: '127.0.0.1',
+    port: 0,
+    tls: { cert: material.cert, key: material.key },
+    ...(staticDir ? { staticDir } : {}),
+  });
+
+  host.beginPairing();
+  const st = await gateway.start();
+  const base = `https://127.0.0.1:${st.port}`;
+
+  let closed = false;
+  return {
+    host,
+    gateway,
+    tls: material,
+    url: () => base,
+    phone: () => new PhoneClient({ serverUrl: base }),
+    done: async () => {
+      if (closed) return;
+      closed = true;
+      await gateway.stop();
+      host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+function rendererFixture(): { dir: string; root: string; sibling: string; html: string; asset: string } {
+  const dir = mkdtempSync(join(tmpdir(), 'looma-renderer-'));
+  const root = join(dir, 'renderer');
+  const sibling = join(dir, 'renderer-secret');
+  mkdirSync(join(root, 'assets'), { recursive: true });
+  mkdirSync(sibling, { recursive: true });
+  const html = '<!doctype html><html><head><title>Looma</title></head><body>phone shell</body></html>';
+  const asset = 'console.log("phone asset");';
+  writeFileSync(join(root, 'index.html'), html, 'utf8');
+  writeFileSync(join(root, 'assets', 'phone.js'), asset, 'utf8');
+  writeFileSync(join(sibling, 'secret.txt'), 'must not be served', 'utf8');
+  return { dir, root, sibling, html, asset };
+}
+
+interface RawResponse {
+  status: number | undefined;
+  headers: Record<string, string | string[] | undefined>;
+  body: string;
+  socketClosed: boolean;
+}
+
+function rawPost(url: string, body: string, chunked = false, declaredLength?: number): Promise<RawResponse> {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url);
+    const req = httpsRequest({
+      hostname: target.hostname,
+      port: target.port,
+      path: target.pathname,
+      method: 'POST',
+      rejectUnauthorized: false,
+      agent: false,
+      headers: {
+        'content-type': 'application/json',
+        ...(chunked
+          ? { 'transfer-encoding': 'chunked' }
+          : declaredLength !== undefined
+            ? { 'content-length': declaredLength }
+            : {}),
+      },
+    }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => {
+        // The gateway closes after flushing the 413; sampling after `end` lets
+        // that close arrive without assuming which event Node emits first.
+        setImmediate(() => resolve({
+          status: res.statusCode,
+          headers: res.headers,
+          body: Buffer.concat(chunks).toString('utf8'),
+          socketClosed: res.socket?.destroyed === true || req.socket?.destroyed === true,
+        }));
+      });
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    if (!chunked && declaredLength !== undefined) req.flushHeaders();
+    else if (chunked) req.write(body);
+    else req.end(body);
+  });
+}
+
+
+// ---------------------------------------------------------------------------
+// TLS material
+// ---------------------------------------------------------------------------
+
+test('tls: generates a certificate covering the requested names and caches it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'looma-tls-'));
+  try {
+    const first = await loadOrCreateTls({ dir, extraNames: ['192.168.1.50'] });
+    assert.match(first.cert, /BEGIN CERTIFICATE/);
+    assert.match(first.key, /BEGIN PRIVATE KEY/);
+    assert.ok(first.altNames.includes('127.0.0.1'));
+    assert.ok(first.altNames.includes('192.168.1.50'));
+    assert.match(first.fingerprint, /^[0-9A-F]{2}(:[0-9A-F]{2}){15}$/);
+    assert.equal(first.fingerprint, fingerprintOfPem(first.cert), 'fingerprint matches the certificate');
+
+    const second = await loadOrCreateTls({ dir, extraNames: ['192.168.1.50'] });
+    assert.equal(second.fingerprint, first.fingerprint, 'cached material is reused');
+    assert.equal(second.cert, first.cert);
+
+    const third = await loadOrCreateTls({ dir, extraNames: ['192.168.1.99'] });
+    assert.notEqual(third.cert, first.cert, 'a newly required name forces regeneration');
+    assert.ok(third.altNames.includes('192.168.1.99'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Mutual challenge-response (pure)
+// ---------------------------------------------------------------------------
+
+test('handshake: a client that proves its key is accepted exactly once', () => {
+  const server = generateIdentity();
+  const client = generateIdentity();
+  const hs = new ServerHandshake(server);
+
+  const hello = buildHello(client.publicKey);
+  const { challenge, handle } = hs.acceptHello(hello);
+  const verified = verifyServerChallenge(hello.clientNonce, client.publicKey, challenge, server.publicKey);
+  const proof = buildProof(client, hello.clientNonce, verified);
+
+  assert.equal(hs.verifyProof(handle, proof).clientPublicKey, client.publicKey);
+  assert.throws(() => hs.verifyProof(handle, proof), HandshakeError, 'a handle is single-use');
+});
+
+test('handshake: a client signing with the wrong key is rejected', () => {
+  const server = generateIdentity();
+  const real = generateIdentity();
+  const impostor = generateIdentity();
+  const hs = new ServerHandshake(server);
+
+  const hello = buildHello(real.publicKey);
+  const { challenge, handle } = hs.acceptHello(hello);
+  const verified = verifyServerChallenge(hello.clientNonce, real.publicKey, challenge, server.publicKey);
+  const forged = buildProof(impostor, hello.clientNonce, verified);
+
+  assert.throws(() => hs.verifyProof(handle, forged), /invalid/i);
+});
+
+test('handshake: a substituted server key is refused before its signature is trusted', () => {
+  const realServer = generateIdentity();
+  const attacker = generateIdentity();
+  const client = generateIdentity();
+  const hs = new ServerHandshake(attacker);
+
+  const hello = buildHello(client.publicKey);
+  const { challenge } = hs.acceptHello(hello);
+  assert.throws(
+    () => verifyServerChallenge(hello.clientNonce, client.publicKey, challenge, realServer.publicKey),
+    /does not match the paired computer/,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Per-request signatures (pure)
+// ---------------------------------------------------------------------------
+
+test('signed requests: an identical request cannot be replayed', () => {
+  const device = generateIdentity();
+  const clock = () => 1_000_000;
+  let n = 0;
+  const verifier = new RequestVerifier({ clock, maxSkewMs: 10_000 });
+  const digest = 'digest-value';
+  const keyOf = () => device.publicKey;
+
+  const signed = signRequest(device, 'dev-1', 'looma:agent.list', digest, clock, () => `nonce-${++n}`);
+  verifier.verify(signed, 'looma:agent.list', digest, keyOf);
+  assert.throws(() => verifier.verify(signed, 'looma:agent.list', digest, keyOf), /nonce was already used/);
+});
+
+test('signed requests: stale, tampered and unknown-device requests are refused', () => {
+  const device = generateIdentity();
+  let now = 1_000_000;
+  const clock = () => now;
+  const verifier = new RequestVerifier({ clock, maxSkewMs: 5_000 });
+  const digest = 'digest-value';
+  const keyOf = () => device.publicKey;
+  let n = 0;
+  const nonce = () => `n-${++n}`;
+
+  verifier.verify(signRequest(device, 'd', 'ch', digest, clock, nonce), 'ch', digest, keyOf);
+
+  now += 60_000;
+  const stale = signRequest(device, 'd', 'ch', digest, clock, nonce);
+  now += 60_000;
+  assert.throws(() => verifier.verify(stale, 'ch', digest, keyOf), /too old/);
+
+  now = 1_000_000;
+  const tampered = signRequest(device, 'd', 'ch', digest, clock, nonce);
+  assert.throws(() => verifier.verify(tampered, 'ch', 'other-digest', keyOf), /digest does not match/);
+  assert.throws(() => verifier.verify(tampered, 'ch', digest, () => null), /unknown device/);
+});
+
+test('pairing offer round-trips and rejects malformed input', () => {
+  const raw = buildPairingOffer({
+    url: 'https://192.168.1.50:4311',
+    fingerprint: 'AA:BB',
+    serverKey: 'key',
+    code: 'CODE1234',
+    expiresAt: 123,
+  });
+  const parsed = parsePairingOffer(raw);
+  assert.equal(parsed.url, 'https://192.168.1.50:4311');
+  assert.equal(parsed.code, 'CODE1234');
+  assert.throws(() => parsePairingOffer('{"v":2}'), /unsupported/);
+  assert.throws(() => parsePairingOffer('{"v":1}'), /incomplete/);
+});
+
+// ---------------------------------------------------------------------------
+// Gateway over real TLS
+// ---------------------------------------------------------------------------
+
+test('gateway: refuses to listen while remote access is off', async () => {
+  const host = new AppHost();
+  const identity = generateIdentity();
+  const dir = mkdtempSync(join(tmpdir(), 'looma-tls-'));
+  try {
+    const material = await loadOrCreateTls({ dir });
+    const gateway = new SecureGateway(host, host.remote, identity, {
+      host: '127.0.0.1', port: 0, tls: { cert: material.cert, key: material.key },
+    });
+    assert.equal(gateway.status().listening, false);
+    await assert.rejects(() => gateway.start(), SecureGatewayError);
+  } finally {
+    host.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('gateway: TLS pairing, mutual handshake and signed invoke', async () => {
+  const h = await startSecure();
+  try {
+    const phone = h.phone();
+
+    // Device identity (Ed25519) and transport identity (TLS cert) are separate.
+    const identity = await phone.fetchIdentity();
+    assert.match(identity.fingerprint, /^[0-9A-F]{4}(-[0-9A-F]{4}){3}$/);
+    assert.equal(identity.publicKey, h.gateway.publicIdentity().publicKey);
+    assert.match(h.tls.fingerprint, /^[0-9A-F]{2}(:[0-9A-F]{2}){15}$/);
+    assert.notEqual(identity.fingerprint, h.tls.fingerprint);
+
+    const paired = await phone.pair('PAIR1234', 'Pixel');
+    const session = await phone.openSession();
+    assert.equal(session.deviceId, paired.deviceId);
+    assert.deepEqual(session.capabilities, ['roster.read', 'group.read', 'artifact.read']);
+
+    // Baseline grant: read allowed.
+    const agents = await phone.invoke(IPC_CHANNELS.agentList, undefined);
+    assert.ok(Array.isArray(agents.result));
+
+    // A channel outside the remote surface is refused, audited, and not executed.
+    await assert.rejects(
+      () => phone.invoke(IPC_CHANNELS.agentCreate, { displayName: 'X', persona: 'y' }),
+      (e: unknown) => {
+        assert.ok(e instanceof PhoneClientError);
+        assert.equal(e.status, 400);
+        assert.match(e.message, /not remotely exposed/);
+        return true;
+      },
+    );
+    assert.equal(h.host.roster.list().length, 0, 'the refused call did not create an agent');
+
+    // An exposed write channel is denied by the permission gate (read-only baseline).
+    await assert.rejects(
+      () => phone.invoke(IPC_CHANNELS.groupRunRound, { groupId: 'g', eventId: 'e', body: 'x' }),
+      (e: unknown) => {
+        assert.ok(e instanceof PhoneClientError);
+        assert.equal(e.status, 403);
+        return true;
+      },
+    );
+
+    assert.ok(h.host.remote.auditRecords().some((r) => r.outcome === 'denied'), 'denials were audited');
+  } finally {
+    await h.done();
+  }
+});
+
+test('gateway: proof returns baseline and granted capabilities', async () => {
+  const h = await startSecure();
+  try {
+    const phone = h.phone();
+    const paired = await phone.pair('PAIR1234', 'Pixel');
+    const baselineSession = await phone.openSession();
+    assert.deepEqual(baselineSession.capabilities, ['roster.read', 'group.read', 'artifact.read']);
+
+    assert.equal(h.host.remote.grant(paired.deviceId, 'group.send', 60_000).allowed, true);
+    const grantedSession = await phone.openSession();
+    assert.deepEqual(grantedSession.capabilities, [
+      'roster.read', 'group.read', 'artifact.read', 'group.send',
+    ]);
+    assert.deepEqual(phone.session, grantedSession, 'a new proof replaces the trusted snapshot');
+
+    assert.equal(h.host.remote.permissions.revoke(paired.deviceId, 'group.send'), 1);
+    const revokedSession = await phone.openSession();
+    assert.deepEqual(revokedSession.capabilities, ['roster.read', 'group.read', 'artifact.read']);
+    assert.deepEqual(phone.session, revokedSession, 'revocation removes the write capability from the next proof');
+
+    // Session expiry is reflected without requiring another handshake.
+    const proofCapabilities = async (): Promise<string[]> => {
+      const hello = buildHello(phone.identity.publicKey);
+      const { challenge, handle } = h.gateway.handshake.acceptHello(hello);
+      const verified = verifyServerChallenge(
+        hello.clientNonce, phone.identity.publicKey, challenge, h.gateway.identity.publicKey,
+      );
+      const proof = buildProof(phone.identity, hello.clientNonce, verified);
+      const res = await rawPost(`${h.url()}/handshake/proof`, JSON.stringify({
+        handle, clientSignature: proof.clientSignature,
+      }));
+      assert.equal(res.status, 200);
+      return (JSON.parse(res.body) as { capabilities: string[] }).capabilities;
+    };
+
+    assert.deepEqual(await proofCapabilities(), ['roster.read', 'group.read', 'artifact.read']);
+
+    assert.equal(h.host.remote.grant(paired.deviceId, 'group.send', 60_000).allowed, true);
+    assert.deepEqual(await proofCapabilities(), [
+      'roster.read', 'group.read', 'artifact.read', 'group.send',
+    ]);
+
+    assert.equal(h.host.remote.permissions.revoke(paired.deviceId, 'group.send'), 1);
+    assert.deepEqual(await proofCapabilities(), ['roster.read', 'group.read', 'artifact.read']);
+  } finally {
+    await h.done();
+  }
+});
+
+test('gateway: an unpaired phone cannot complete a handshake', async () => {
+  const h = await startSecure();
+  try {
+    const stranger = h.phone();
+    await assert.rejects(() => stranger.openSession(), (e: unknown) => {
+      assert.ok(e instanceof PhoneClientError);
+      assert.equal(e.status, 403);
+      assert.match(e.message, /not paired/);
+      return true;
+    });
+  } finally {
+    await h.done();
+  }
+});
+
+test('gateway: revoking a device invalidates its live session immediately', async () => {
+  const h = await startSecure();
+  try {
+    const phone = h.phone();
+    await phone.fetchIdentity();
+    const paired = await phone.pair('PAIR1234', 'Pixel');
+    await phone.openSession();
+    await phone.invoke(IPC_CHANNELS.agentList, undefined);
+
+    assert.equal(h.host.remote.revokeDevice(paired.deviceId), true);
+
+    await assert.rejects(
+      () => phone.invoke(IPC_CHANNELS.agentList, undefined),
+      (e: unknown) => {
+        assert.ok(e instanceof PhoneClientError);
+        assert.equal(e.status, 401);
+        assert.match(e.message, /revoked/);
+        return true;
+      },
+    );
+  } finally {
+    await h.done();
+  }
+});
+
+test('gateway: an unsigned request is refused even with a valid session', async () => {
+  const h = await startSecure();
+  try {
+    const phone = h.phone();
+    await phone.fetchIdentity();
+    await phone.pair('PAIR1234', 'Pixel');
+    const session = await phone.openSession();
+
+    const res = await fetch(`${h.url()}/invoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-session-token': session.sessionToken },
+      body: JSON.stringify({ channel: IPC_CHANNELS.agentList, payload: undefined }),
+    });
+    assert.equal(res.status, 401);
+    assert.match(((await res.json()) as { error: string }).error, /not signed/);
+  } finally {
+    await h.done();
+  }
+});
+
+test('gateway: a request signed by a different device is refused', async () => {
+  const h = await startSecure();
+  try {
+    const phone = h.phone();
+    await phone.fetchIdentity();
+    await phone.pair('PAIR1234', 'Pixel');
+    const session = await phone.openSession();
+
+    // Same session token, but the signature comes from an unrelated key.
+    const stranger = new PhoneClient({ serverUrl: h.url() });
+    const { signRequest } = await import('../src/core/remote/signed-request.ts');
+    const { requestDigest } = await import('../src/core/remote/phone-client.ts');
+    const forged = signRequest(
+      stranger.identity,
+      session.deviceId,
+      IPC_CHANNELS.agentList,
+      requestDigest(IPC_CHANNELS.agentList, undefined),
+    );
+    const res = await fetch(`${h.url()}/invoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-session-token': session.sessionToken },
+      body: JSON.stringify({ channel: IPC_CHANNELS.agentList, request: forged }),
+    });
+    assert.equal(res.status, 401);
+    assert.match(((await res.json()) as { error: string }).error, /signature/);
+  } finally {
+    await h.done();
+  }
+});
+
+test('gateway: wrong pairing code is refused over TLS', async () => {
+  const h = await startSecure();
+  try {
+    const phone = h.phone();
+    await assert.rejects(() => phone.pair('WRONG', 'Pixel'), (e: unknown) => {
+      assert.ok(e instanceof PhoneClientError);
+      assert.equal(e.status, 403);
+      return true;
+    });
+  } finally {
+    await h.done();
+  }
+});
+
+test('gateway: serves the phone shell, assets and SPA routes from staticDir', async () => {
+  const fixture = rendererFixture();
+  const h = await startSecure('PAIR1234', fixture.root);
+  try {
+    for (const path of ['/m', '/m/groups/example']) {
+      const res = await fetch(`${h.url()}${path}`);
+      assert.equal(res.status, 200, path);
+      assert.equal(await res.text(), fixture.html, path);
+    }
+    const root = await fetch(`${h.url()}/`);
+    assert.equal(root.status, 200);
+    assert.equal(await root.text(), fixture.html);
+
+    const head = await fetch(`${h.url()}/m`, { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(Number(head.headers.get('content-length')), Buffer.byteLength(fixture.html));
+    assert.equal(await head.text(), '');
+
+    const asset = await fetch(`${h.url()}/assets/phone.js`);
+    assert.equal(asset.status, 200);
+    assert.equal(await asset.text(), fixture.asset);
+
+    const fallback = await fetch(`${h.url()}/desktop/deep/link`);
+    assert.equal(fallback.status, 200);
+    assert.equal(await fallback.text(), fixture.html);
+
+    // Encoded traversal and a sibling sharing the root's prefix both stay out.
+    for (const path of [
+      '/%2e%2e%2frenderer-secret%2fsecret.txt',
+      '/assets/%2e%2e%2f%2e%2e%2frenderer-secret%2fsecret.txt',
+    ]) {
+      const forbidden = await fetch(`${h.url()}${path}`, { redirect: 'manual' });
+      assert.equal(forbidden.status, 403, path);
+      assert.doesNotMatch(await forbidden.text(), /must not be served/, path);
+    }
+  } finally {
+    await h.done();
+    rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});
+
+test('gateway: rejects oversized bodies with 413 and closes the connection', async () => {
+  const h = await startSecure();
+  try {
+    // A declared oversized body is refused before any body bytes are read.
+    const declared = await rawPost(`${h.url()}/pair`, '', false, 300 * 1024);
+    assert.equal(declared.status, 413);
+    assert.match(declared.body, /request body too large/);
+    assert.equal(declared.socketClosed, true, 'the refused connection is destroyed');
+
+    // A chunked body without Content-Length must also be bounded and closed.
+    const streamed = await rawPost(
+      `${h.url()}/pair`, 'x'.repeat(300 * 1024), true,
+    );
+    assert.equal(streamed.status, 413);
+    assert.match(streamed.body, /request body too large/);
+    assert.equal(streamed.socketClosed, true, 'the chunked request is abandoned and its socket closes');
+
+    // Ordinary request bodies still reach the pairing handler.
+    const normal = await rawPost(`${h.url()}/pair`, JSON.stringify({ code: 'WRONG', publicKey: 'x' }));
+    assert.equal(normal.status, 403);
+
+    // Malformed JSON is a client error, not an internal host failure.
+    const malformed = await rawPost(`${h.url()}/pair`, '{');
+    assert.equal(malformed.status, 400);
+  } finally {
+    await h.done();
+  }
+});
+
+test('gateway: budget updates require approval.resolve, not merely group.send', async () => {
+  assert.equal(CHANNEL_CAPABILITY[IPC_CHANNELS.groupUpdateBudget], 'approval.resolve');
+  const h = await startSecure();
+  try {
+    const phone = h.phone();
+    const paired = await phone.pair('PAIR1234', 'Pixel');
+    await phone.openSession();
+
+    const a = h.host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'A', persona: '' });
+    const b = h.host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'B', persona: '' });
+    const [agentA, agentB] = await Promise.all([a, b]) as [{ id: string }, { id: string }];
+    const group = h.host.engine.createGroup({ title: 'Remote budget', agentIds: [agentA.id, agentB.id] });
+    const payload = { groupId: group.id, maxTokens: 1000 };
+
+    // Exposed, but denied under the read-only baseline pairing grant.
+    await assert.rejects(
+      () => phone.invoke(IPC_CHANNELS.groupUpdateBudget, payload),
+      (e: unknown) => {
+        assert.ok(e instanceof PhoneClientError);
+        assert.equal(e.status, 403);
+        assert.match(e.message, /capability not granted/);
+        return true;
+      },
+    );
+    assert.equal(h.host.engine.require(group.id).budget.maxTokens, null, 'a denial changes nothing');
+
+    // Permission to send messages is deliberately insufficient to raise a cap.
+    assert.equal(h.host.remote.grant(paired.deviceId, 'group.send', 60_000).allowed, true);
+    await assert.rejects(
+      () => phone.invoke(IPC_CHANNELS.groupUpdateBudget, payload),
+      (e: unknown) => {
+        assert.ok(e instanceof PhoneClientError);
+        assert.equal(e.status, 403);
+        return true;
+      },
+    );
+    assert.equal(h.host.engine.require(group.id).budget.maxTokens, null, 'group.send cannot change the budget');
+
+    // The explicit approval authority can still manage caps through the signed,
+    // audited path.
+    assert.equal(h.host.remote.grant(paired.deviceId, 'approval.resolve', 60_000).allowed, true);
+    const response = await phone.invoke(IPC_CHANNELS.groupUpdateBudget, payload);
+    assert.deepEqual(response.result, {
+      groupId: group.id, maxTokens: 1000, maxCost: null, maxTurns: null, timeoutMs: null, blocked: false,
+    });
+    assert.equal(h.host.engine.require(group.id).budget.maxTokens, 1000);
+    assert.ok(h.host.remote.auditRecords().some((r) => (
+      r.target === IPC_CHANNELS.groupUpdateBudget && r.capability === 'approval.resolve' && r.outcome === 'allowed'
+    )), 'the accepted budget change is audited');
+  } finally {
+    await h.done();
+  }
+});
+
+test('gateway: emergency disable drops sessions and stops listening', async () => {
+  const h = await startSecure();
+  try {
+    const phone = h.phone();
+    await phone.fetchIdentity();
+    await phone.pair('PAIR1234', 'Pixel');
+    await phone.openSession();
+
+    await h.gateway.disable();
+    assert.equal(h.gateway.status().listening, false);
+    assert.equal(h.gateway.sessions.size, 0);
+    assert.equal(h.host.remote.status().enabled, false);
+    assert.equal(h.host.remote.trustedDevices().length, 0, 'devices are revoked on disable');
+  } finally {
+    await h.done();
+  }
+});

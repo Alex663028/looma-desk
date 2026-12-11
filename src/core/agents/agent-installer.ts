@@ -1,0 +1,497 @@
+// Executes catalog plans. Every process spawn goes through here, so there is one
+// place that decides whether a command is allowed to run.
+import { execFile, spawn } from 'node:child_process';
+import { resolveCommand } from './binary-locator.ts';
+import { preflight, probeFrom, canProceed, type Check } from './preflight.ts';
+import { PackageLock } from './package-lock.ts';
+import { detectManager, planFor, findManager, type DetectionResult, type ManagerSpec } from './package-manager.ts';
+import { RuntimeManager } from './runtime-manager.ts';
+import {
+  CATALOG, findPackage, deriveState, parseVersion, mergeCatalog,
+  planInstall, planLatestVersion, planUninstall, planVersionCheck, isSafeArgument,
+  type AgentPackage, type CatalogEntryStatus, type CommandPlan,
+} from './catalog.ts';
+
+export interface CommandResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+  /** true when the executable could not be started at all */
+  notFound: boolean;
+}
+
+export interface CommandRunner {
+  run(command: string, args: string[], timeoutMs?: number): Promise<CommandResult>;
+}
+
+/** Keeps captured output under the ceiling execFile's maxBuffer was given. */
+const MAX_OUTPUT = 4 * 1024 * 1024;
+
+function capped(current: string, chunk: string | Buffer): string {
+  const next = current + String(chunk);
+  return next.length > MAX_OUTPUT ? next.slice(0, MAX_OUTPUT) : next;
+}
+
+/**
+ * Runs a real process. Output is captured, never inherited.
+ *
+ * On Windows `npm`, `pnpm` and `yarn` are `.cmd` files, and `execFile` does *not*
+ * apply PATHEXT — spawning `npm` there fails with ENOENT even though `npm.cmd` is
+ * on the PATH. A bare name is therefore resolved to an absolute path first and the
+ * absolute path is what gets executed. A `.cmd`/`.bat` cannot be spawned at all
+ * (EINVAL), so those go through cmd.exe in shell mode; see run().
+ */
+export class ProcessRunner implements CommandRunner {
+  platform: string;
+  env: Record<string, string | undefined>;
+  /** directories searched before PATH, e.g. a Node install the person pointed at */
+  extraDirs: string[];
+
+  constructor(options: {
+    platform?: string;
+    env?: Record<string, string | undefined>;
+    extraDirs?: string[];
+  } = {}) {
+    this.platform = options.platform ?? process.platform;
+    this.env = options.env ?? process.env;
+    this.extraDirs = options.extraDirs ?? [];
+  }
+
+  /** Absolute path for a bare command name, or the name itself when already absolute. */
+  private resolve(command: string): string {
+    if (!command || command.includes('/') || command.includes('\\')) return command;
+    const report = resolveCommand(command, this.env['PATH'] ?? '', this.platform, this.env, this.extraDirs);
+    return report.path ?? command;
+  }
+
+  run(command: string, args: string[], timeoutMs = 30_000): Promise<CommandResult> {
+    const executable = this.resolve(command);
+    // Windows cannot spawn a .cmd/.bat shim directly: execFile of one fails with
+    // EINVAL. It goes through cmd.exe instead, which is what typing the name in a
+    // terminal does anyway. A raw join would let a path or argument containing a
+    // space be split by cmd's own quote rules (for example
+    // --prefix=C:\Users\Me\AppData\Roaming\npm).
+    const isShim = this.platform === 'win32' && /\.(cmd|bat)$/i.test(executable);
+    if (!isShim) {
+      return new Promise((resolve) => {
+        execFile(
+          executable,
+          args,
+          {
+            timeout: timeoutMs,
+            windowsHide: true,
+            maxBuffer: 4 * 1024 * 1024,
+            // The child must inherit this runner's environment, or a re-pointed
+            // runner would resolve through a fresh process.env and diverge from
+            // the env the installer records for locating commands.
+            env: this.env,
+          },
+          (error, stdout, stderr) => resolve(this.result(error, stdout, stderr)),
+        );
+      });
+    }
+    // A shim is the dangerous case: cmd.exe parses the finished line *after* the
+    // quoting, so & | < > ^ " % and a newline can start or redirect a second
+    // command however each part is escaped (verified against npm-style `%*`
+    // shims and `%~1` shims on this machine). There is no escaping scheme that
+    // holds for both, so such an argument is refused here, before a process is
+    // created. Real arguments are unaffected: flags, package names, and paths
+    // containing spaces or backslashes all pass, which is what
+    // --prefix=C:\Users\Me\AppData\Roaming\npm needs.
+    const unsafe = [executable, ...args].filter((part) => !isSafeArgument(part));
+    if (unsafe.length > 0) {
+      const shown = unsafe.map((part) => JSON.stringify(part)).join(' ');
+      return Promise.resolve({
+        code: 1,
+        stdout: '',
+        stderr: `拒绝执行：参数含有 shell 特殊字符：${shown}。`
+          + 'cmd.exe 会在引号内重新解析这些字符，无法安全转义。',
+        notFound: false,
+      });
+    }
+    // Nothing left can mean anything to cmd: quotes, carets, ampersands, pipes,
+    // redirects, percent signs and newlines were refused above. Each part still
+    // gets its own pair of quotes, which is all a path containing a space needs,
+    // and the whole line gets the one outer pair that /s is documented to strip.
+    const line = [executable, ...args].map((part) => `"${part}"`).join(' ');
+    return new Promise((resolve) => {
+      // spawn with verbatim arguments, rather than exec: exec would run this
+      // through a second cmd.exe, and cmd parses twice. windowsVerbatimArguments
+      // stops Node re-quoting a line that is already quoted the way cmd wants.
+      const child = spawn(this.env['ComSpec'] ?? 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {
+        env: this.env as NodeJS.ProcessEnv,
+        timeout: timeoutMs,
+        windowsHide: true,
+        windowsVerbatimArguments: true,
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout?.on('data', (d) => { stdout = capped(stdout, d); });
+      child.stderr?.on('data', (d) => { stderr = capped(stderr, d); });
+      child.on('error', (error) => {
+        resolve({
+          code: 1,
+          stdout,
+          stderr: stderr || String((error as Error)?.message ?? error),
+          notFound: (error as NodeJS.ErrnoException).code === 'ENOENT',
+        });
+      });
+      child.on('close', (code) => {
+        resolve({ code: typeof code === 'number' ? code : 1, stdout, stderr, notFound: false });
+      });
+    });
+  }
+
+  private result(error: { code?: string | number | null } | null, stdout: string | Buffer | null, stderr: string | Buffer | null): CommandResult {
+    const notFound = Boolean(error && error.code === 'ENOENT');
+    return {
+      code: typeof error?.code === 'number' ? error.code : error ? 1 : 0,
+      stdout: String(stdout ?? ''),
+      stderr: String(stderr ?? ''),
+      notFound,
+    };
+  }
+}
+
+export interface InstallOutcome {
+  ok: boolean;
+  /** what ran, so the interface can show it after the fact */
+  command: string;
+  detail: string;
+  version: string | null;
+}
+
+/**
+ * Installs, updates and removes agent CLIs.
+ *
+ * The runner is injected so tests never touch the machine, and so the caller (which
+ * has a UI) can decide how much output to show. Nothing here decides *whether* to
+ * run a command — that is the caller's job, after showing the person the exact
+ * command line.
+ */
+export class AgentInstaller {
+  runner: CommandRunner;
+  catalog: AgentPackage[];
+  /** one install/update/remove per package at a time */
+  lock: PackageLock;
+  /** environment used for PATH resolution; injected in tests */
+  env: Record<string, string | undefined>;
+  platform: string;
+  /** cached manager detection; probing three managers per row is wasteful */
+  private managerCache: DetectionResult | null = null;
+  /**
+   * Bumped whenever a cached detection stops describing the machine, so a detection
+   * whose probes were in flight across that change cannot write itself into the
+   * cache afterwards.
+   */
+  private managerEpoch = 0;
+  /** the private Node.js runtime, when one has been downloaded */
+  runtime: RuntimeManager | null;
+  /** directories searched before PATH, e.g. a Node install the person pointed at */
+  extraDirs: string[];
+  /** true when the runner was created here rather than injected; only then is it rebuilt */
+  private runnerAuto: boolean;
+
+  constructor(options: {
+    runner?: CommandRunner;
+    catalog?: AgentPackage[];
+    lock?: PackageLock;
+    env?: Record<string, string | undefined>;
+    platform?: string;
+    runtime?: RuntimeManager | null;
+    extraDirs?: string[];
+  } = {}) {
+    // A downloaded runtime is the most reliable source, so it is stored before
+    // anything else can shadow it.
+    this.runtime = options.runtime ?? null;
+    this.extraDirs = options.extraDirs ?? [];
+    // The runner is built from extraDirs so the two can never drift apart.
+    this.runnerAuto = options.runner === undefined;
+    this.runner = options.runner ?? new ProcessRunner({ extraDirs: this.extraDirs });
+    this.catalog = options.catalog ?? CATALOG;
+    this.lock = options.lock ?? new PackageLock();
+    this.env = options.env ?? process.env;
+    this.platform = options.platform ?? process.platform;
+  }
+
+  /** Forgets the detected manager, e.g. after a runtime is installed or removed. */
+  resetManagerCache(): void {
+    this.managerCache = null;
+    this.managerEpoch += 1;
+  }
+
+  /**
+   * Re-points the directories searched before PATH, rebuilding the runner.
+   *
+   * The runner is built from extraDirs so the two can never drift apart; this is
+   * the only way to change them after construction. Used when the person points
+   * the app at a Node install that PATH does not reach — rebuilding the whole
+   * installer would silently drop the injected env, platform, catalog and log.
+   */
+  setExtraDirs(dirs: string[]): void {
+    this.extraDirs = dirs;
+    // Only an auto-built runner can be re-pointed; an injected one belongs to
+    // its owner (usually a test), and swapping it away would break that contract.
+    if (this.runnerAuto) {
+      // The rebuilt runner inherits this instance's env and platform, so a
+      // re-pointed runner still resolves through the same environment the
+      // installer records — otherwise the new dirs would be searched with a
+      // fresh process.env and silently diverge from this.env.
+      this.runner = new ProcessRunner({
+        platform: this.platform,
+        env: this.env,
+        extraDirs: dirs,
+      });
+    }
+    // The manager was detected against the old directories; keeping it would
+    // report a stale version and could run installs with a manager that no
+    // longer resolves.
+    this.resetManagerCache();
+  }
+
+  /**
+   * Picks the package manager, preferring the private runtime.
+   *
+   * The private runtime is checked first because it is the one source guaranteed to
+   * exist, be on a path the app controls, and match the version the installers expect.
+   *
+   * The probes are awaited, so a detection can finish after the directories have
+   * been re-pointed underneath it. `epoch` is read before probing and re-checked
+   * before storing: a result gathered against old directories is returned to its
+   * own caller but never cached, or the next caller would be handed a manager that
+   * the current directories do not resolve to.
+   */
+  async manager(): Promise<DetectionResult> {
+    if (this.managerCache) return this.managerCache;
+    const epoch = this.managerEpoch;
+    const cacheable = () => epoch === this.managerEpoch;
+
+    // A downloaded runtime ships its own npm; use it directly.
+    const private_ = this.runtime?.installed();
+    if (private_) {
+      const spec = findManager('npm');
+      if (spec) {
+        const probe = await this.runner.run(private_.paths.npm ?? 'npm', ['--version'], 10_000);
+        if (!probe.notFound && probe.code === 0) {
+          this.log?.('package manager: private runtime', private_.version);
+          const detected: DetectionResult = {
+            manager: spec,
+            found: [{ id: 'npm', version: parseVersion(`${probe.stdout}${probe.stderr}`) }],
+            suggestion: '',
+          };
+          if (cacheable()) this.managerCache = detected;
+          return detected;
+        }
+      }
+    }
+
+    const detected = await detectManager(
+      (command, args) => this.runner.run(command, args, 10_000),
+      parseVersion,
+    );
+    if (cacheable()) this.managerCache = detected;
+    if (detected.manager) {
+      this.log?.(`package manager: ${detected.manager.id}`);
+    } else {
+      this.log?.('package manager: none found');
+    }
+    return detected;
+  }
+
+  /** Optional diagnostic sink, injected by the host. */
+  log?: (step: string, detail?: string) => void;
+
+  /**
+   * Environment checks to run before an install.
+   *
+   * Probing Node and npm here means the person is told "npm is missing" in plain
+   * words instead of watching a 300-second command fail.
+   */
+  async checkEnvironment(): Promise<Check[]> {
+    const node = await this.runner.run('node', ['--version'], 10_000);
+    const detection = await this.manager();
+    const managerProbe = detection.found[0]
+      ? { found: true, version: detection.found[0].version, output: detection.found[0].version ?? '' }
+      : { found: false, version: null, output: '' };
+    const checks = preflight({
+      platform: this.platform,
+      node: probeFrom(node.code, node.stdout, node.stderr),
+      npm: managerProbe,
+    });
+    // Name the manager that was chosen, so the message is actionable on a machine
+    // that has pnpm but no npm.
+    return checks.map((check) =>
+      check.id === 'npm' && detection.manager
+        ? { ...check, title: `${detection.manager.label} ${detection.found[0]?.version ?? ''}`.trim() }
+        : check,
+    );
+  }
+
+  /**
+   * Where the binary actually is, including directories outside PATH.
+   *
+   * A global install puts the binary somewhere the current process may not search,
+   * which used to look like "installed but not detected".
+   */
+  locate(pkg: AgentPackage): { path: string | null; outsidePath: boolean; foundIn: string | null; searched: string[] } {
+    return resolveCommand(pkg.binary, this.env['PATH'] ?? '', this.platform, this.env, this.extraDirs);
+  }
+
+  /**
+   * Merges entries from a user-supplied document into the catalog.
+   * Returns the problems it found; a bad entry is skipped, never guessed at.
+   */
+  mergeUserCatalog(document: unknown): string[] {
+    const { entries, errors } = mergeCatalog(this.catalog, document);
+    this.catalog = entries;
+    return errors;
+  }
+
+  /** Reads the installed version, or null when the binary is missing. */
+  async installedVersion(pkg: AgentPackage): Promise<string | null> {
+    const plan = planVersionCheck(pkg);
+    let result = await this.runner.run(plan.command, plan.args, 10_000);
+
+    // The binary can exist outside PATH — for example right after a global install.
+    // Trying the resolved path turns "not detected" into a real answer.
+    if (result.notFound) {
+      const located = this.locate(pkg);
+      if (!located.path) return null;
+      result = await this.runner.run(located.path, plan.args, 10_000);
+      if (result.notFound) return null;
+    }
+    const version = parseVersion(`${result.stdout}\n${result.stderr}`);
+    // A zero exit with unparseable output still means it is installed.
+    return version ?? (result.code === 0 ? '' : null);
+  }
+
+  /** Asks the registry for the newest version. Null when the tool has no registry. */
+  async latestVersion(pkg: AgentPackage): Promise<string | null> {
+    if (pkg.kind !== 'npm' || !pkg.packageName) return null;
+    const detection = await this.manager();
+    if (!detection.manager) return null;
+    const plan = planFor(detection.manager, 'latest', pkg.packageName);
+    const result = await this.runner.run(plan.command, plan.args, 30_000);
+    if (result.code !== 0) return null;
+    return parseVersion(result.stdout);
+  }
+
+  /** The whole catalog with the state of each entry on this machine. */
+  async status(): Promise<CatalogEntryStatus[]> {
+    return Promise.all(
+      this.catalog.map(async (pkg) => {
+        const installed = await this.installedVersion(pkg);
+        // A binary that refuses to print a version is installed but unreadable.
+        const normalised = installed === '' ? null : installed;
+        const latest = pkg.kind === 'npm' ? await this.latestVersion(pkg) : null;
+        const state = deriveState(pkg, normalised, latest);
+        return {
+          pkg,
+          state,
+          installedVersion: normalised,
+          latestVersion: latest,
+          detail: state === 'unreadable' ? '版本号不可读' : '',
+        };
+      }),
+    );
+  }
+
+  /** Installs one package. Returns what ran and whether it worked. */
+  async install(id: string): Promise<InstallOutcome> {
+    const pkg = findPackage(id) ?? this.catalog.find((p) => p.id === id) ?? null;
+    if (!pkg) return { ok: false, command: '', detail: `目录中没有 ${id}`, version: null };
+
+    // A package with no automatic installer is refused before anything is probed:
+    // there is no point asking the toolchain about work it cannot do.
+    if (pkg.kind !== 'npm' || !pkg.packageName) {
+      return {
+        ok: false,
+        command: '',
+        detail: `「${pkg.name}」没有自动安装方式，请按官方文档手动安装。`,
+        version: null,
+      };
+    }
+
+    const detection = await this.manager();
+    if (!detection.manager) {
+      return { ok: false, command: '', detail: detection.suggestion, version: null };
+    }
+    const plan = planFor(detection.manager, 'install', pkg.packageName);
+
+    // Fail before touching the filesystem if the toolchain is missing.
+    const checks = await this.checkEnvironment();
+    if (!canProceed(checks)) {
+      const blocking = checks.filter((check) => check.outcome === 'fail');
+      return {
+        ok: false,
+        command: '',
+        detail: blocking.map((c) => `${c.title} — ${c.detail}`).join('\n'),
+        version: null,
+      };
+    }
+
+    // Serialise per package: two concurrent global installs corrupt the tree.
+    const result = await this.lock.run(pkg.id, 'install', () =>
+      this.runner.run(plan.command, plan.args, 300_000),
+    );
+    if (result.code !== 0) {
+      return {
+        ok: false,
+        command: plan.display,
+        detail: (result.stderr || result.stdout || '安装失败').trim().slice(0, 500),
+        version: null,
+      };
+    }
+    const version = await this.installedVersion(pkg);
+    return {
+      ok: true,
+      command: plan.display,
+      detail: version ? `已安装 ${version}` : '安装完成',
+      version,
+    };
+  }
+
+  /** Updates one package by running the same global install again. */
+  async update(id: string): Promise<InstallOutcome> {
+    return this.install(id);
+  }
+
+  /** Removes one package. */
+  async remove(id: string): Promise<InstallOutcome> {
+    const pkg = findPackage(id) ?? this.catalog.find((p) => p.id === id) ?? null;
+    if (!pkg) return { ok: false, command: '', detail: `目录中没有 ${id}`, version: null };
+
+    if (pkg.kind !== 'npm' || !pkg.packageName) {
+      return {
+        ok: false,
+        command: '',
+        detail: `「${pkg.name}」没有自动卸载方式，请按官方文档手动卸载。`,
+        version: null,
+      };
+    }
+
+    const detection = await this.manager();
+    if (!detection.manager) {
+      return { ok: false, command: '', detail: detection.suggestion, version: null };
+    }
+    const plan = planFor(detection.manager, 'uninstall', pkg.packageName);
+
+    const result = await this.lock.run(pkg.id, 'remove', () =>
+      this.runner.run(plan.command, plan.args, 120_000),
+    );
+    if (result.code !== 0) {
+      return {
+        ok: false,
+        command: plan.display,
+        detail: (result.stderr || result.stdout || '卸载失败').trim().slice(0, 500),
+        version: null,
+      };
+    }
+    return { ok: true, command: plan.display, detail: '已卸载', version: null };
+  }
+
+  /** The exact command a plan would run, for showing before it runs. */
+  preview(plan: CommandPlan | null): string {
+    return plan ? plan.display : '';
+  }
+}

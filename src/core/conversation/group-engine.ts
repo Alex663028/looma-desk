@@ -1,0 +1,545 @@
+import type {
+  Identifier,
+  Group,
+  GroupBudget,
+  GroupMember,
+  Message,
+  RoundResult,
+  StopReason,
+  SubmitInput,
+  TurnPolicy,
+  UsageEntry,
+  ContextWindow,
+} from '../../contracts/domain.ts';
+import type { EventSink } from '../../contracts/events.ts';
+import type { AgentAdapter, AgentReply, AgentInvocation, CancelToken } from '../adapters/agent-adapter.ts';
+import { estimateAgentInputTokens } from '../adapters/agent-request.ts';
+import { createCancelToken } from '../cancel-token.ts';
+import { BudgetLedger, BudgetExceededError } from '../ledger/budget-ledger.ts';
+import { selectNextSpeaker, assertPolicy } from './turn-policy.ts';
+import { CollectingEventSink } from '../events.ts';
+import { addUsage, emptyUsage, newId, now } from '../util.ts';
+import { selectContext, type ContextBudgetConfig } from './context-budget.ts';
+
+export class GroupEngineError extends Error {}
+
+/**
+ * Turns an adapter failure into something the person can act on.
+ *
+ * Duck-typed on `code` rather than importing ModelError: the group engine is
+ * transport- and provider-agnostic, and an adapter written elsewhere can report the
+ * same shape. Anything unrecognised keeps its message instead of being flattened.
+ */
+export function describeAdapterError(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  const message = error instanceof Error ? error.message : String(error);
+  const known: Record<string, string> = {
+    'no-credential': 'no API key is set for this model',
+    auth: 'the provider rejected the API key',
+    'rate-limit': 'the provider is rate limiting; try again shortly',
+    timeout: 'the provider did not answer in time',
+    network: 'the provider could not be reached',
+    'bad-response': 'the provider returned a response that could not be read',
+    configuration: 'the model configuration is incomplete or invalid',
+    cancelled: 'the turn was cancelled',
+  };
+  if (typeof code === 'string' && known[code]) return `${code}: ${known[code]}`;
+  if (typeof code === 'string' && code) return `${code}: ${message}`;
+  return message || 'the runtime refused this turn';
+}
+
+export interface CreateGroupInput {
+  title: string;
+  agentIds: Identifier[];
+  turnPolicy?: Partial<TurnPolicy>;
+  budget?: Partial<GroupBudget>;
+  contextWindow?: ContextWindow;
+  recentLimit?: number;
+}
+
+export interface GroupEngineConfig {
+  adapter: AgentAdapter;
+  ledger?: BudgetLedger;
+  sink?: EventSink;
+  clock?: () => number;
+  skillsFor?: (agentId: Identifier) => string[];
+  memoriesFor?: (agentId: Identifier, groupId: Identifier) => string[];
+  /** how much history to send; see context-budget.ts */
+  contextBudget?: Partial<ContextBudgetConfig>;
+  /**
+   * USD per 1M tokens for the model that will answer for this agent, or null when
+   * the price is unknown. The pre-inference estimate used to be a flat $0.01,
+   * which had nothing to do with what the turn actually costs: a cheap model was
+   * stopped early and an expensive one could overrun a `maxCost` cap unimpeded.
+   */
+  priceFor?: (agentId: Identifier) => { input: number; output: number } | null;
+  /** Exact per-turn output ceiling exposed by the real model adapter. */
+  outputTokensFor?: (agentId: Identifier) => number | null | undefined;
+  /** Token count assumed for the reply when estimating cost. */
+  estimatedOutputTokens?: number;
+  /** Persona text that the real adapter puts in its system prompt. */
+  personaFor?: (agentId: Identifier) => string;
+}
+
+const DEFAULT_POLICY: TurnPolicy = {
+  kind: 'round-robin',
+  hostAgentId: null,
+  maxTurnsPerRound: 6,
+  maxRelayDepth: 3,
+};
+
+const DEFAULT_BUDGET: GroupBudget = {
+  maxTokens: null,
+  maxCost: null,
+  maxTurns: null,
+  timeoutMs: null,
+};
+
+function validateBudget(budget: GroupBudget): void {
+  for (const key of ['maxTokens', 'maxTurns', 'timeoutMs'] as const) {
+    const value = budget[key];
+    if (value !== null && (!Number.isSafeInteger(value) || value <= 0)) {
+      throw new GroupEngineError(`${key} must be a positive safe integer or null`);
+    }
+  }
+  if (budget.maxCost !== null && (!Number.isFinite(budget.maxCost) || budget.maxCost <= 0)) {
+    throw new GroupEngineError('maxCost must be a positive finite number or null');
+  }
+}
+
+export class GroupEngine {
+  groups = new Map<Identifier, Group>();
+  timelines = new Map<Identifier, Message[]>();
+  seenEventIds = new Map<Identifier, Message>();
+  cancelled = new Set<Identifier>();
+  /** Groups with a round currently executing; one round per group at a time. */
+  private running = new Set<Identifier>();
+  adapter: AgentAdapter;
+  ledger: BudgetLedger;
+  sink: EventSink;
+  clock: () => number;
+  skillsFor: (agentId: Identifier) => string[];
+  memoriesFor: (agentId: Identifier, groupId: Identifier) => string[];
+  contextBudget: Partial<ContextBudgetConfig>;
+  priceFor: (agentId: Identifier) => { input: number; output: number } | null;
+  personaFor: (agentId: Identifier) => string;
+  /** Exact per-turn output ceiling exposed by the real model adapter. */
+  outputTokensFor?: (agentId: Identifier) => number | null | undefined;
+  estimatedOutputTokens: number;
+  /** summary of the most recent context selection, for the UI */
+  lastContext: { dropped: number; estimatedTokens: number; stopReason: string } | null;
+  /**
+   * The request currently running for each group, so stop() can reach it.
+   * Each group owns its own cancellation token: the same agent can be mid-turn
+   * in another conversation, and stopping this group must not kill that one.
+   */
+  private active = new Map<Identifier, { agentId: Identifier; token?: CancelToken }>();
+
+  constructor(config: GroupEngineConfig) {
+    this.adapter = config.adapter;
+    this.ledger = config.ledger ?? new BudgetLedger();
+    this.sink = config.sink ?? new CollectingEventSink();
+    this.clock = config.clock ?? now;
+    this.skillsFor = config.skillsFor ?? (() => []);
+    this.memoriesFor = config.memoriesFor ?? (() => []);
+    this.contextBudget = config.contextBudget ?? {};
+    this.priceFor = config.priceFor ?? (() => null);
+    this.personaFor = config.personaFor ?? (() => '');
+    this.outputTokensFor = config.outputTokensFor;
+    this.estimatedOutputTokens = config.estimatedOutputTokens ?? 512;
+    this.lastContext = null;
+  }
+
+  createGroup(input: CreateGroupInput): Group {
+    const title = input.title.trim();
+    if (!title) throw new GroupEngineError('Group title is required');
+    const unique = [...new Set(input.agentIds)];
+    if (unique.length < 2 || unique.length > 6) {
+      throw new GroupEngineError('A group requires between 2 and 6 distinct agents');
+    }
+    const ts = this.clock();
+    const policyInput = input.turnPolicy ?? {};
+    // By default one round lets each member speak exactly once.
+    const policy: TurnPolicy = {
+      ...DEFAULT_POLICY,
+      maxTurnsPerRound: policyInput.maxTurnsPerRound ?? unique.length,
+      ...policyInput,
+    };
+    assertPolicy(policy);
+    const members: GroupMember[] = unique.map((agentId, i) => ({
+      agentId,
+      joinedAt: ts,
+      role: i === 0 && policy.kind === 'host' ? 'host' : 'member',
+    }));
+    if (policy.kind === 'host' && policy.hostAgentId === null) {
+      policy.hostAgentId = members[0]?.agentId ?? null;
+    }
+    const budget = { ...DEFAULT_BUDGET, ...input.budget };
+    validateBudget(budget);
+    const group: Group = {
+      id: newId('group'),
+      title,
+      members,
+      turnPolicy: policy,
+      budget,
+      contextWindow: input.contextWindow ?? 'all',
+      recentLimit: input.recentLimit ?? 20,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    this.groups.set(group.id, group);
+    this.timelines.set(group.id, []);
+    this.ledger.setLimit(group.id, {
+      maxTokens: group.budget.maxTokens,
+      maxCost: group.budget.maxCost,
+      maxTurns: group.budget.maxTurns,
+    });
+    this.sink.emit({ type: 'group.created', at: ts, groupId: group.id });
+    return group;
+  }
+
+  require(groupId: Identifier): Group {
+    const g = this.groups.get(groupId);
+    if (!g) throw new GroupEngineError(`Unknown group: ${groupId}`);
+    return g;
+  }
+
+  history(groupId: Identifier): Message[] {
+    this.require(groupId);
+    return [...(this.timelines.get(groupId) ?? [])];
+  }
+
+  // Idempotent by eventId: returning the already-stored message, never appending twice.
+  submit(groupId: Identifier, input: SubmitInput): Message {
+    const group = this.require(groupId);
+    const key = `${groupId}::${input.eventId}`;
+    const existing = this.seenEventIds.get(key);
+    if (existing) return existing;
+
+    const ts = this.clock();
+    const message: Message = {
+      id: newId('msg'),
+      eventId: input.eventId,
+      groupId,
+      author: input.author,
+      body: input.body,
+      kind: input.kind ?? 'text',
+      replyTo: input.replyTo ?? null,
+      mentions: input.mentions ?? [],
+      createdAt: ts,
+      usage: null,
+      inert: input.inert ?? false,
+    };
+    this.timelines.get(group.id)?.push(message);
+    this.seenEventIds.set(key, message);
+    this.sink.emit({ type: 'group.message', at: ts, groupId, messageId: message.id });
+    return message;
+  }
+
+  buildContext(groupId: Identifier, agentId: Identifier): string {
+    const group = this.require(groupId);
+    const all = this.history(groupId);
+    let candidates = all;
+    if (group.contextWindow === 'recent') candidates = all.slice(-group.recentLimit);
+    if (group.contextWindow === 'mentions-only') {
+      candidates = all.filter((m) => m.mentions.includes(agentId) || m.author.kind === 'human');
+    }
+
+    // Even after the window filter a long conversation can exceed what the model
+    // accepts, so the selection is additionally capped by a token budget. What was
+    // dropped is recorded so the UI can say so rather than silently losing history.
+    const names: Record<string, string> = {};
+    for (const member of group.members) names[member.agentId] = member.agentId;
+    const selection = selectContext(candidates, names, this.contextBudget);
+    this.lastContext = {
+      dropped: selection.dropped,
+      estimatedTokens: selection.estimatedTokens,
+      stopReason: selection.stopReason,
+    };
+    // Remote-origin content is inert: it is included as plain text only, never parsed.
+    return selection.text;
+  }
+
+  /**
+   * Replaces a group's budget. A group that hit its hard stop is released, because
+   * the whole point of raising a limit is to continue; leaving it stopped would make
+   * the "raise the budget to continue" message a lie.
+   */
+  updateBudget(groupId: Identifier, budget: Partial<GroupBudget>): Group {
+    const group = this.require(groupId);
+    const merged = { ...group.budget, ...budget };
+    validateBudget(merged);
+    const next: Group = {
+      ...group,
+      budget: merged,
+      updatedAt: this.clock(),
+    };
+    this.groups.set(groupId, next);
+    this.ledger.setLimit(groupId, {
+      maxTokens: next.budget.maxTokens,
+      maxCost: next.budget.maxCost,
+      maxTurns: next.budget.maxTurns,
+    });
+    // The stop is released only if the spend already on the ledger now fits under
+    // the new caps. Raising a limit to below what was already spent would leave the
+    // control looking broken: "saved" but the very next send is refused again.
+    this.ledger.hardStopped.delete(groupId);
+    if (this.ledger.wouldExceed(groupId, emptyUsage())) this.ledger.hardStopped.add(groupId);
+    return next;
+  }
+
+  /** True when the group cannot continue until its budget changes. */
+  isBlockedByBudget(groupId: Identifier): boolean {
+    this.require(groupId);
+    return this.ledger.isHardStopped(groupId);
+  }
+
+  stop(groupId: Identifier): void {
+    this.require(groupId);
+    this.cancelled.add(groupId);
+    // Setting a flag alone only took effect between turns. Reach the adapter's
+    // in-flight controller as well, so a stalled provider is aborted immediately.
+    const active = this.active.get(groupId);
+    if (active) {
+      // Precise first: this group's own token, so another conversation that
+      // happens to share the same agent keeps running. The agent-wide cancel
+      // is only the coarse fallback for adapters that ignored the token —
+      // firing it unconditionally would cancel every conversation sharing the
+      // agent, not just this one.
+      active.token?.cancel();
+      // Only fall back to the agent-wide cancel when the adapter ignored the
+      // token. Testing `aborted` here would be dead code: cancel() just set it,
+      // so the fallback could never run and stop() would hang for adapters that
+      // never look at the signal. `adopted` records whether one actually did.
+      if (!active.token?.adopted) this.adapter.cancel(active.agentId);
+    }
+  }
+
+  clearStop(groupId: Identifier): void {
+    this.cancelled.delete(groupId);
+  }
+
+  async runRound(groupId: Identifier, humanInput: SubmitInput): Promise<RoundResult> {
+    this.require(groupId);
+    // A replay is idempotent even while the original is still in flight: it must
+    // return the committed message, not start a second set of model calls.
+    const replayKey = `${groupId}::${humanInput.eventId}`;
+    const replayed = this.seenEventIds.get(replayKey);
+    if (replayed) {
+      this.sink.emit({ type: 'group.round-ended', at: this.clock(), groupId, reason: 'completed' });
+      return { groupId, messages: [replayed], turns: 0, stopReason: 'completed', usage: emptyUsage() };
+    }
+    // One round per group. Without this, two callers overwrite the single active
+    // token, interleave messages, and make stop() cancel only whichever started
+    // last. Rejecting is better than silently corrupting the transcript.
+    if (this.running.has(groupId)) {
+      throw new GroupEngineError('a round is already running for this group');
+    }
+    this.running.add(groupId);
+    try {
+      return await this.runRoundUnlocked(groupId, humanInput);
+    } finally {
+      this.running.delete(groupId);
+    }
+  }
+
+  private async runRoundUnlocked(groupId: Identifier, humanInput: SubmitInput): Promise<RoundResult> {
+    const group = this.require(groupId);
+    const startedAt = this.clock();
+    const roundMessages: Message[] = [];
+    let totalUsage: UsageEntry = emptyUsage();
+    let turns = 0;
+    let lastSpeakerId: Identifier | null = null;
+    let relayDepth = 0;
+    let reason: StopReason = 'completed';
+    /** why this round's adapter failed, scoped to this round rather than the engine */
+    let stopDetail: string | null = null;
+
+    const humanMessage = this.submit(groupId, humanInput);
+    roundMessages.push(humanMessage);
+    this.clearStop(groupId);
+
+    const mentions = humanInput.mentions ?? [];
+    const timeout = group.budget.timeoutMs;
+    let timedOut = false;
+    // The clock check above handles a budget that expired before the round began;
+    // this timer handles the important case: one provider call that never settles.
+    const deadline = timeout === null ? null : setTimeout(() => {
+      timedOut = true;
+      const active = this.active.get(groupId);
+      if (active) {
+        active.token?.cancel();
+        if (!active.token?.adopted) this.adapter.cancel(active.agentId);
+      }
+    }, Math.max(0, timeout - (this.clock() - startedAt)));
+    // The deadline exists to interrupt other work; it never settles the round by
+    // itself. Leaving it ref'd means an abandoned round (a caller that stopped
+    // awaiting, or a failing test that has already thrown) holds the event loop
+    // open for the whole timeout — measured as 60 s of dead wait for a test whose
+    // assertion failed in 27 ms. `unref()` keeps the interruption working while
+    // guaranteeing the timer is never the only reason the process stays alive.
+    if (deadline && typeof deadline.unref === 'function') deadline.unref();
+
+    try {
+      for (let turnIndex = 0; ; turnIndex += 1) {
+      if (timedOut || (timeout !== null && this.clock() - startedAt >= timeout)) {
+        reason = 'timeout';
+        break;
+      }
+      if (this.cancelled.has(groupId)) {
+        reason = 'cancelled';
+        break;
+      }
+      if (group.budget.maxTurns !== null && turns >= group.budget.maxTurns) {
+        reason = 'turn-limit';
+        break;
+      }
+
+      const nextSpeaker = selectNextSpeaker({
+        policy: group.turnPolicy,
+        members: group.members,
+        turnIndex,
+        mentions,
+        lastSpeakerId,
+        relayDepth,
+      });
+      if (nextSpeaker === null) {
+        reason = turns === 0 ? 'no-speaker' : 'completed';
+        break;
+      }
+
+      const context = this.buildContext(groupId, nextSpeaker);
+      const invocation: AgentInvocation = {
+        agentId: nextSpeaker,
+        prompt: humanInput.body,
+        context,
+        skills: this.skillsFor(nextSpeaker),
+        memories: this.memoriesFor(nextSpeaker, groupId),
+        remainingTokens: this.ledger.remainingTokens(groupId),
+      };
+      const tokensIn = estimateAgentInputTokens(invocation, this.personaFor(nextSpeaker));
+      const tokensOut = this.outputTokensFor?.(nextSpeaker) ?? this.estimatedOutputTokens;
+      const price = this.priceFor(nextSpeaker);
+      const estimated: UsageEntry = {
+        tokensIn,
+        tokensOut,
+        cost: price ? (tokensIn / 1_000_000) * price.input + (tokensOut / 1_000_000) * price.output : 0,
+        costEstimated: price !== null,
+      };
+
+      // Hard stop BEFORE inference, so no charge is incurred after a breach. Unknown
+      // pricing is fail-closed only when a cost cap exists: without a cap it can still
+      // use the provider, but a real usage figure may overrun an estimate of zero.
+      const priceUnknown = price === null && this.ledger.limitOf(groupId).maxCost !== null;
+      if (priceUnknown || this.ledger.wouldExceed(groupId, estimated)) {
+        this.ledger.hardStopped.add(groupId);
+        this.sink.emit({ type: 'group.budget-exceeded', at: this.clock(), groupId });
+        reason = 'budget';
+        break;
+      }
+
+      this.sink.emit({ type: 'group.turn-started', at: this.clock(), groupId, agentId: nextSpeaker });
+      // An event listener may have called stop() synchronously from the callback.
+      if (this.cancelled.has(groupId)) {
+        reason = 'cancelled';
+        break;
+      }
+
+      // Each group's turn gets its own token, so stop() on one group cannot
+      // abort a turn of the same agent that another group is running.
+      const token = createCancelToken();
+      const active = { agentId: nextSpeaker, token };
+      this.active.set(groupId, active);
+      let reply: AgentReply;
+      try {
+        reply = await this.adapter.invoke(invocation, token);
+      } catch (e) {
+        // Keep the code: a 401, a dead URL and a missing key need different fixes,
+        // and "Runtime blocked" told the person none of them.
+        stopDetail = describeAdapterError(e);
+        reason = timedOut
+          ? 'timeout'
+          : this.cancelled.has(groupId) || (e as { code?: unknown } | null)?.code === 'cancelled'
+            ? 'cancelled'
+            : 'adapter-blocked';
+        break;
+      } finally {
+        if (this.active.get(groupId) === active) this.active.delete(groupId);
+      }
+      if (reply.blocked) {
+        stopDetail = 'the runtime refused this turn';
+        reason = 'adapter-blocked';
+        break;
+      }
+
+      // The reply is already paid for. Whether or not it fits the cap, it is
+      // committed to the timeline and counted in usage; dropping it left the person
+      // charged for an answer they never saw.
+      let overrun = false;
+      try {
+        this.ledger.record(groupId, reply.usage);
+      } catch (e) {
+        if (!(e instanceof BudgetExceededError)) throw e;
+        this.ledger.recordOverrun(groupId, reply.usage);
+        overrun = true;
+      }
+      totalUsage = addUsage(totalUsage, reply.usage);
+
+      const replyMessage = this.submit(groupId, {
+        eventId: `${humanInput.eventId}::turn::${turnIndex}`,
+        author: { kind: 'agent', agentId: nextSpeaker },
+        body: reply.body,
+        kind: 'text',
+        mentions: [],
+      });
+      replyMessage.usage = reply.usage;
+      roundMessages.push(replyMessage);
+      turns += 1;
+      lastSpeakerId = nextSpeaker;
+      relayDepth += 1;
+
+      if (overrun) {
+        // The real cost came in above the estimate and breached the cap. The round
+        // ends here, but the reply above is kept.
+        this.sink.emit({ type: 'group.budget-exceeded', at: this.clock(), groupId });
+        reason = 'budget';
+        break;
+      }
+      if (timedOut || this.cancelled.has(groupId)) {
+        reason = timedOut ? 'timeout' : 'cancelled';
+        break;
+      }
+      }
+    } finally {
+      if (deadline !== null) clearTimeout(deadline);
+      this.active.delete(groupId);
+    }
+
+    this.clearStop(groupId);
+    this.sink.emit({ type: 'group.round-ended', at: this.clock(), groupId, reason });
+    return {
+      groupId,
+      messages: roundMessages,
+      turns,
+      stopReason: reason,
+      usage: totalUsage,
+      stopDetail: reason === 'adapter-blocked' ? stopDetail : null,
+    };
+  }
+
+  export(groupId: Identifier): { group: Group; messages: Message[] } {
+    return { group: this.require(groupId), messages: this.history(groupId) };
+  }
+
+  restore(snapshot: { group: Group; messages: Message[] }): void {
+    const g = snapshot.group;
+    this.groups.set(g.id, g);
+    this.timelines.set(g.id, [...snapshot.messages]);
+    for (const m of snapshot.messages) this.seenEventIds.set(`${g.id}::${m.eventId}`, m);
+    this.ledger.setLimit(g.id, {
+      maxTokens: g.budget.maxTokens,
+      maxCost: g.budget.maxCost,
+      maxTurns: g.budget.maxTurns,
+    });
+  }
+}

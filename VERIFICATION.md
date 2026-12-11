@@ -1,0 +1,444 @@
+# Verification evidence
+
+Runtime: Node v24.23.0 on Windows. TypeScript 5.9.3, React 19.3.1, Vite 7.3.8.
+
+> **How to read this file.** Every row is a command that was actually run, and the
+> numbers are copied from its output. A row is only true of the tree it was run
+> against, so each section records the date it was measured. If a command's output
+> disagrees with this file, the command wins — re-run it.
+>
+> Distributable artifacts (`zip`, `portable`, `nsis`) are produced by `pnpm run dist`,
+> which is a separate step from `pnpm run dist:dir`. Their absence on a working tree
+> is reported as **SKIP**, not FAIL, unless `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1` is
+> set — that is what a release machine should set.
+
+## 2026-12-07 — after the local API hardening
+
+Measured on this working tree after the fixes described in
+`docs/REVIEW.md` (local API token leak, Host/Origin validation, channel
+allow-list, script-tag escaping, CSP, distributable gate).
+
+| # | Check | Command | Result |
+|---|---|---|---|
+| 1 | Compliance gate | `node scripts/compliance-check.mjs` | **PASS** — 194 files, 14 deps attested |
+| 2 | Core typecheck | `tsc --noEmit -p tsconfig.base.json` | **PASS** |
+| 3 | Renderer typecheck | `tsc --noEmit -p tsconfig.renderer.json` | **PASS** |
+| 4 | Desktop typecheck | `tsc --noEmit -p tsconfig.desktop.json` | **PASS** |
+| 5 | Behaviour tests | `node --test --test-isolation=none tests/*.test.ts` | **PASS** — **518 tests, 517 passed, 1 skipped** (POSIX-only case on Windows), 12.2 s wall |
+| 6 | Bundle integrity | `node scripts/verify-desktop-bundle.mjs` | **PASS** — 12 checks pass, NSIS reported SKIP (an unbuilt optional artifact is a SKIP, not a FAIL) |
+| 7 | Icon | `node scripts/verify-icon.mjs` | **PASS** — 512x512 PNG, 74 sampled colours, ICO with 7 valid PNG entries |
+| 8 | Desktop packaging | `electron-builder --win --dir` | **PASS** — `Looma Desk.exe` 238 MB, `app.asar` **1558 KB**, 19 files at top level |
+| 9 | **Packaged app boots** | `LOOMA_VERIFY_RUN_PACKAGED=1 node scripts/verify-desktop-bundle.mjs` | **PASS** — `packaged true`, backend started from inside the asar, renderer served from `resources/renderer` |
+| 10 | **Packaged token flow** | served `resources/renderer` through the real `WebServer` | **PASS** — document contains no token, renderer recovers it from the fragment, `looma:app.info` answers 200 |
+| 11 | **Distributables built** | `electron-builder --win` / `--win nsis` | **PASS** — `zip` 147 MB, `portable` 106 MB, `nsis` 116 MB |
+| 12 | **Distributed zip runs** | extracted the zip, ran `Looma Desk.exe` | **PASS** — `packaged true`, backend started, renderer served |
+| 13 | **NSIS installer** | `installer /S /D=C:\looma-installed` then run | **PASS** — silent install exit 0, installed app opens a window and answers `/api/health` 200 |
+| 14 | **Packaged app window** | ran `release/win-unpacked/Looma Desk.exe` | **PASS** — `MainWindowTitle = Looma Desk`, loopback `/api/health` 200, CSP nonce present, token absent from the document |
+| 15 | **git state** | read via `dulwich` | **KNOWN** — HEAD `eff804ad7`; clean except one intended edit to `src/host/serve.ts` |
+
+Rows 9 and 14 need `--no-sandbox` on this machine: Chromium's sandbox cannot
+initialise here, which is the same limitation the compatibility launcher exists for.
+It is not a defect in the app.
+
+### The desktop session is interactive — earlier rounds were wrong
+
+Two environment variables, left over in the shell during earlier work, made Electron
+exit immediately or crash and were mistaken for "this machine has no usable desktop":
+
+| Variable | Effect |
+|---|---|
+| `ELECTRON_RUN_AS_NODE=1` | `require('electron')` returns no `app`; dies with `Cannot read properties of undefined (reading 'disableHardwareAcceleration')` |
+| `NODE_EXTRA_CA_CERTS` pointing at a missing file | OpenSSL warns and the process can exit before the first log line |
+
+With both cleared, the packaged app creates a real window. Check the environment
+before concluding the build is broken.
+
+### Distributables need an ASCII output path
+
+`nsis` and `portable` both work by executing the file they generate, and both fail
+when the output directory contains non-ASCII characters — the checkout here is under
+`D:\DSH工作区\`. Symptoms and the worked recipe are in `docs/SIGNING.md`.
+
+| Output path | `nsis` | `portable` |
+|---|---|---|
+| `D:\DSH工作区\looma-desk\release` | fails, truncated 0.2 MB stub | NSIS Error dialog on launch |
+| `C:\looma-release` / `C:\looma-portable-test` | PASS, 116.4 MB | runs, exit code 0 |
+
+The `zip` target is unaffected: it only archives, never executes.
+
+
+
+### Structure
+
+`src/host/app-host.ts` is 704 lines. Its 47 channel arms live in
+`src/host/handlers/`, one module per domain (app, conversation, knowledge, remote,
+models, agents). A test asserts every channel in the contract has a handler, so the
+split cannot silently drop one.
+
+
+### A note on the environment
+
+Two variables break an Electron launch and both can be left behind by other tooling
+in the same shell:
+
+| Variable | Effect |
+|---|---|
+| `ELECTRON_RUN_AS_NODE=1` | `require('electron')` returns no `app`, so startup dies with `Cannot read properties of undefined (reading 'disableHardwareAcceleration')` |
+| `NODE_EXTRA_CA_CERTS` pointing at a missing file | OpenSSL warns and the packaged process can exit before any log is written |
+
+Both are cleared before every launch recorded above. A silent exit with exit code 0
+and no `startup.log` is the signature of one of them being set — check the
+environment before suspecting the build.
+
+
+The new `tests/local-api-surface.test.ts` (16 cases) covers each hardening item:
+token never inlined into the document, token readable from the URL fragment and
+redacted out of a logged URL, every exposed channel refusing an unauthenticated
+call, unknown channel refused, foreign `Host` refused, foreign `Origin` refused, the
+app's own origin still working, `</script>` escaped, the injected notice script
+carrying the CSP nonce the header declares, CSP present, a second send after headers
+not killing the server, no internals echoed on failure, and pairing codes drawn from
+a confusion-free alphabet without repeats.
+
+`tests/dispatch-table.test.ts` (4 cases) covers the handler split — every channel in
+the contract has exactly one handler, duplicates are refused, an unknown channel
+fails loudly, and only mutating channels trigger a save.
+
+### The CSP and the injected script must agree
+
+Reviewing this file turned up a regression the hardening pass had introduced:
+`injectBootstrap()` writes an **inline** `<script>`, and the same pass set
+`script-src 'self'` with no nonce. A browser refuses that, so the startup notice —
+"the data folder was not writable, so state lives at D:/…", "the renderer sandbox is
+disabled because it could not start" — was silently never shown. The HTML test passed
+because the tag was present; nothing checked whether the policy permitted it.
+
+Fixed with a per-document nonce (`randomBytes(16)`, fresh per response) emitted in the
+`Content-Security-Policy` header and on the one script the server writes. Two tests
+were added and both were mutation-verified: removing the nonce attribute fails with
+`the notice script must be tagged with the nonce`, and restoring it passes.
+
+`tests/sandbox-policy.test.ts` grew to 14 cases: the recorded-failure marker now
+expires after `SANDBOX_MARKER_TTL_MS`, an undated marker is honoured once, a corrupt
+timestamp is not trusted, and a future timestamp cannot hold a downgrade open. These
+tests inject a fixed clock, because a wall-clock dependency here would start failing
+on its own once real time crossed the TTL.
+
+`tests/package-manager.test.ts` gained a case asserting that a found manager never
+carries a "nothing was found" suggestion.
+
+### Packaging verification detail
+
+```
+PASS  main bundle exists — 1042 KB
+PASS  main bundle is CommonJS
+PASS  electron stays external
+PASS  main bundle is self-contained — no relative requires
+PASS  renderer index exists
+PASS  renderer references a bundle
+PASS  renderer bundle is substantial — 249 KB
+PASS  packaged executable exists — 238 MB
+PASS  app.asar exists — 1314 KB
+PASS  renderer shipped beside the asar
+PASS  packaged app boots its backend — host + web server + lifecycle started
+      packaged        true
+      remote gateway  off (correct: requires an explicit action)
+
+RESULT: PASS
+```
+
+### How the packaged app was made to actually boot
+
+Three problems had to be solved, each found by evidence rather than guessing:
+
+1. **`ELECTRON_RUN_AS_NODE=1` in the environment** made `electron.exe` behave as
+   plain Node, so `require('electron')` returned no app. Clearing it exposed the real
+   errors.
+2. **Electron's ESM loader does not export main-process classes** — importing
+   `BrowserWindow` threw `does not provide an export named 'BrowserWindow'`, and the
+   `electron/main` subpath is ESM-only. The main process is now bundled to CommonJS.
+3. **Package bloat and missing dist in the asar** — fine-grained `files` globs proved
+   unreliable here, and electron-builder always force-includes production
+   dependencies. Bundling the main process into a single file and moving all packages
+   to `devDependencies` dropped `app.asar` from 15.2 MB to **1.3 MB** with no
+   `node_modules` and made the payload deterministic.
+
+The self-check passes `--no-sandbox` because a confined session cannot start
+Chromium's sandbox; an ordinary desktop does not need that flag.
+
+## What M5 added over M4.5
+
+1. **A real desktop application.** `electron-builder` produces a Windows
+   `Looma Desk.exe` with the renderer and main process inside `app.asar`, plus a
+   per-user installer target (NSIS) configured.
+2. **Electron main process** — window, tray, single-instance lock, external links
+   opened in the system browser, per-user data directory, graceful save on quit, and
+   desktop-only IPC for starting the remote gateway and minting a pairing QR.
+3. **Secure gateway wired in** — `pnpm start:remote` starts TLS on `0.0.0.0`,
+   generates or reuses the device identity and certificate, and prints the pairing
+   code, URL, certificate fingerprint and device fingerprint.
+4. **QR pairing** — a scanner-verified library (`qrcode`, MIT) encodes the offer;
+   the SVG is written for the desktop to display.
+5. **Bundle verifier** — `scripts/verify-desktop-bundle.mjs` checks the packaged
+   artefact without needing a display.
+
+## What M6 added over M5
+
+1. **Phone UI.** A mobile-first surface (`/m`) served by the TLS gateway from the same
+   origin it talks to, so pairing needs no CORS and no second server. Tabs: inbox,
+   agents, usage, settings; a read-only device is told so plainly and its composer is
+   replaced with an explanation.
+2. **Browser device identity.** Ed25519 keys via WebCrypto, with the protocol
+   transcripts and digests byte-identical to the desktop implementation. Verified by
+   signing in WebCrypto and verifying with `node:crypto`.
+3. **Pairing QR on the desktop.** The Remote pane can now enable remote access and
+   display a QR plus the single-use code, the phone URL and the fingerprint to compare.
+4. **Original application icon.** Generated from code (`scripts/make-icon.mjs`) as a
+   rounded tile with three ascending bars and an accent dot; pixel-verified by
+   decoding the PNG back, and wired into the Windows/Linux/macOS targets.
+
+### Flakiness note
+
+The suite was run four consecutive times and passed 137/137 each time, but one run
+lost two tests while a packaged-Electron self-check was still shutting down in the
+background. Those tests bind ephemeral ports and drive real TLS, so a lingering
+Electron process can transiently collide. Run `pnpm test` on an idle machine, or wait
+for the packaged check to exit, before treating a single failure as a regression.
+
+## What M7 added over M6
+
+1. **Distributable artefacts.** `pnpm run dist` produces a portable single-file
+   executable (106 MB) and a zip (147 MB). Both were extracted/launched and confirmed
+   to boot the real backend.
+2. **Signing runbook.** `docs/SIGNING.md` documents the Windows, macOS and Linux
+   paths, verification commands, and the practices that matter (never commit keys,
+   sign in CI, timestamp, publish hashes).
+3. **Honest NSIS position.** The NSIS target is configured and reachable with
+   `pnpm run dist:nsis`, but building it requires running the generated installer once
+   to extract its uninstaller, which needs an interactive desktop to answer UAC. The
+   verifier reports it as `SKIP` unless `LOOMA_VERIFY_REQUIRE_NSIS=1`.
+
+## What the round controls and backup added (2026-11-30)
+
+Two rendered controls did nothing when pressed, and the only export path said
+"nothing to export" whatever the workspace held. Both are now wired, and each claim
+below is a test rather than an observation.
+
+| Claim | Evidence |
+|---|---|
+| Retry re-asks the question that produced *that* reply, not the newest one | `round-controls.test.ts` — two rounds, `triggerMessageFor` returns `first` for the first reply |
+| Retry actually runs inference again | `round-controls.test.ts` — the event id differs from the original and from a second retry; the host replays a seen id without new work |
+| Stop needs a second press, and the window expires | `round-controls.test.ts` — arm → fire inside 4 s; 8 s later it re-arms; a different conversation does not arm it |
+| Stop reaches the host with the right shape | `round-controls.test.ts` — `groupStop` called with `{ groupId }`, prior error cleared |
+| A refresh reads every timeline concurrently | `round-controls.test.ts` — `maxInFlight` is 3 with 3 groups; the serial version peaked at 1 |
+| Export writes a real file and reports its path | `backup.test.ts` — file on disk equals the returned document, no `.part` left behind |
+| Two exports in one second both survive | `backup.test.ts` — `…-120000.json` then `…-120000-2.json`, both listed |
+| An empty workspace is refused, not saved as an empty file | `backup.test.ts` — `ok:false`, `reason:'empty'`, no `backups/` directory created |
+| A stored API key never leaves | `backup.test.ts` — key set through `credential.set`, absent from the archive; provider `credentialRef` kept, `headers` dropped |
+| The export is local only | `backup.test.ts` — `backup.export` is absent from `CHANNEL_CAPABILITY` in **both** gateways |
+| A key survives a restart, and is described truthfully | `credentials.test.ts` — same codec → `refs:['default']`, `persistent:true`; a different key yields nothing rather than garbage |
+| A key with nowhere safe to be sealed is not silently lost | `credentials.test.ts` — an unavailable codec leaves `persistent:false`, keeps the value usable this session, writes no empty entry, and preserves entries an earlier keystore sealed |
+| Deleting a provider releases its key, unless another provider shares it | `credentials.test.ts` — `releasedCredentialRef` is reported; a shared ref survives |
+| Every deletion reaches the database | `persistence.test.ts` — `LocalDatabase.delete` aliases `remove`, so the writer's delete pass is no longer a no-op |
+
+Live process check (headless `serve.ts`, real HTTP, real local token):
+
+```
+app.info          {"name":"Looma Desk","version":"0.5.0","localOnly":true}
+agent.create      ok
+backup.export →   200 ok=true  path=…\backups\looma-desk-backup-20261130-232403.json
+run-round →       200 (2 agents, 1 human message + replies)
+backup.export →   200 ok=true  path=…\backups\looma-desk-backup-20261130-232403-2.json
+                  counts {"agents":2,"groups":1,"messages":3,…}  document 4359 bytes
+```
+
+## Known gaps (honestly reported, deferred)
+
+### Live remote verification detail
+
+A simulated phone completed the whole remote path against a real TLS listener:
+
+```
+transport            https://127.0.0.1:51561, self-signed, cert A9 fingerprint
+device identity      8B66-E0A9-16C5-D480   (pinned by the phone)
+paired               dev-…-8
+session              30 min lifetime
+read agents          2 (Writer, Coder)
+read groups / log    1 group, 3 messages
+write before grant   403 "capability not granted"
+grant group.send     → write succeeds, round completed
+after revoke         401 "device was revoked"   (immediate)
+audit                7 records: 6 allowed, 1 denied
+                     capabilities: device.pair, roster.read, group.read,
+                                   group.send, device.revoke
+```
+
+### Live model verification detail
+
+The smoke run configured a provider over the HTTP API, probed it, bound one agent to
+it and left another on the mock, then ran a round:
+
+```
+provider price resolved      Live Fake · $0.15/M in · $0.6/M out
+probe                        ok
+round                        completed, 3 messages
+real agent answer            "LIVE MODEL ANSWER from the provider"
+mock agent still works       yes
+real message usage           500 in / 120 out / $0.000147
+ledger total                 540 in / 144 out / $0.002147
+provider HTTP calls          2   (1 probe + 1 turn; the mock agent made none)
+```
+
+Cost was re-derived by hand and matches exactly:
+`500 × 0.15/1e6 + 120 × 0.60/1e6 = 0.000075 + 0.000072 = 0.000147`.
+
+## Test coverage by specification section
+
+| Spec | Test file | Tests | Key invariants proven |
+|---|---|---|---|
+| F0 shell / lifecycle | `shell-lifecycle.test.ts` | 5 | ready after retries, bounded degradation, restart budget, runtime bundle retains MIT notice, contiguous migration plan |
+| F1 multi-agent | `roster.test.ts` | 5 | unique names, legal state transitions, concurrent active agents, export/import, archive frees name |
+| F2 group chat | `group-engine.test.ts` | 10 | 2–6 agents, one turn per member by default, **idempotent replay**, **hard budget stop before inference**, turn cap, timeout, cancel, export/restore, mention policy, mentions-only context |
+| F3 skills | `skills.test.ts` | 5 | frontmatter parsing, named rejection reasons, version history + provenance, scoped bindings, skills are data not compiled code |
+| F4 memory | `memory.test.ts` | 6 | cross-conversation retrieval, forget everywhere, injection log, token budget, scope isolation + expiry, clear/export |
+| F5 remote access | `remote.test.ts` | 8 | off by default, single-use + expiring pairing code, read-only baseline, send denied and audited, time-limited input control, immediate revocation, emergency disconnect all, full audit log |
+| F5 loopback gateway | `gateway.test.ts` | 6 | no listener while disabled, binds 127.0.0.1 only, pairing over real HTTP, wrong code rejected, read allowed / write denied + audited, session token + device identity required |
+| §9 cost safety | `budget.test.ts` | 4 | token cap, cost cap, hard-stop reset, aggregate summary |
+| persistence | `persistence.test.ts` | 5 | real SQLite file, idempotent migrations, every table exists, JSON round-trip, unknown table rejected |
+| application host | `app-host.test.ts` | 5 | typed dispatch, full workflow, save/restore, headless smoke, auditable pairing |
+| **renderer view-models** | `renderer-viewmodel.test.ts` | 16 | formatting vocabulary, timeline projection, reply quoting, round splitting, search, **composer never loses a draft**, **retry reuses the idempotency key**, remote console posture |
+| **durability** | `durability.test.ts` | 4 | **mutations survive a non-graceful exit**, full round durable per mutation, replay not duplicated after restore, budget stop enforced across restart |
+| **model client + pricing** | `model-integration.test.ts` | 14 | real HTTP to fake OpenAI/Anthropic endpoints, protocol-specific auth and body shape, 401 not retried, 429 retried once, non-JSON rejected, **missing key fails before any network call**, probe is cheap, adapter injects persona/skills/memory |
+| **model end-to-end** | `model-e2e.test.ts` | 3 | provider→model→bind→round over the host API, real answer with exact cost, config survives restart while the key does not, auth failure blocks the turn instead of crashing |
+| **remote hardening** | `secure-gateway.test.ts` | 15 | TLS cert generation/caching/regeneration, handshake single-use, wrong-key rejection, **server-key substitution refused**, nonce replay refused, stale/tampered/unknown-device refused, pairing-offer validation, gateway refuses to listen when off, full TLS pairing→handshake→signed invoke, unpaired phone refused, **revocation kills the live session**, unsigned request refused, other-device signature refused, wrong code refused, emergency disable |
+| **round controls** | `round-controls.test.ts` | 12 | the reply's own question is the retry trigger, second-press stop with an expiring window, `groupStop` payload, **retry uses a fresh event id**, concurrent timeline reads, and the three export sentences (written / ready / empty) |
+| **backup** | `backup.test.ts` | 12 | provider headers and in-URL credentials removed by construction, counts, sortable filenames, **same-second exports do not overwrite**, empty workspace refused, stored key absent from the archive, channel absent from both gateways |
+
+Total: **82 tests, 82 passing.** (Superseded by the 404-test count in § "Current status" above; that table covers the first three milestones.)
+
+## What M3 added over M2
+
+1. **A real UI** — six panes (conversations, agents, skills, memory, remote, usage)
+   built from one primitive set, reading a token-only stylesheet.
+2. **A tested view-model layer** — formatting, timeline projection, composer state
+   machine and remote console are pure functions with 16 dedicated tests, so the
+   real logic is verified without a browser.
+3. **A working build** — Vite produces a 248 KB bundle served by the host; the same
+   renderer runs in the Electron window and in a browser tab.
+4. **Live HTTP end-to-end** — the API was driven with real `fetch` calls, proving
+   the full stack rather than mocking it.
+5. **Durability** — every mutating channel now writes to SQLite before returning.
+
+## Bugs found and fixed during verification
+
+| # | Bug | Fix |
+|---|---|---|
+| 1 | Replayed `eventId` still triggered inference | `runRound` short-circuits before any adapter call |
+| 2 | Unrelated memories injected via `importance` | zero keyword overlap scores 0 |
+| 3 | Test helper shadowing | renamed to `makeEngine` |
+| 4 | `electron-builder@^27` did not exist | versions re-pinned from the registry |
+| 5 | Compliance gate caught upstream identifiers in its own docs | neutral wording |
+| 6 | Default group turn cap produced 7 messages for 3 members | default is one turn per member |
+| 7 | `appliedVersions()` threw on a fresh database | returns `[]` when the table is absent |
+| 8 | Headless smoke reopened a fresh in-memory DB | uses the resolved path |
+| 9 | Pairing and revocation were not audited | added `device.pair` / `device.revoke` |
+| 10 | `StatementResultingChanges.changes` is `number \| bigint` | wrapped in `Number()` |
+| 11 | **State was saved only on graceful shutdown — a force-kill lost everything** | mutations persist before the response returns |
+| 12 | pnpm junction resolution failed on a non-ASCII path | `--node-linker=hoisted` documented in README |
+| 13 | Vite bundle failed: `rollup` and `picomatch` unresolvable | hoisted install fixed the virtual-store layout |
+| 14 | pnpm store location drifted between runs (`ERR_PNPM_UNEXPECTED_STORE`) | pinned with `--store-dir` |
+
+## What M4 added over M3
+
+1. **Real model integration** — a `ChatClient` speaking `openai-chat` and
+   `anthropic-messages` over `fetch`, a provider/model registry with a price table,
+   in-memory credential storage, a real `AgentAdapter`, and a routing adapter so
+   unbound agents keep using the offline mock.
+2. **Cost from real usage** — token counts come from the provider response; cost is
+   derived from a declared price table, and unknown models report "price unknown"
+   instead of guessing.
+3. **Device identity cryptography** — Ed25519 identities, a three-message mutual
+   challenge-response, and per-request signatures with nonce and timestamp
+   (replay-protected). Implemented with `node:crypto` only.
+4. **Models pane** — configure providers, store keys, add models, probe endpoints,
+   and bind agents to models from the UI.
+
+## What M4.5 added over M4
+
+1. **The crypto is now wired in.** `SecureGateway` serves real TLS, runs the mutual
+   challenge-response before issuing a session, and verifies a per-request signature
+   with replay protection on every call.
+2. **TLS material management** — a self-signed certificate is generated on first use,
+   cached, and regenerated automatically when a newly required host name or LAN
+   address is not covered. The private key is written owner-only.
+3. **QR pairing payload** — `buildPairingOffer` / `parsePairingOffer` carry the URL,
+   the transport fingerprint, the device identity key and the one-time code.
+4. **Phone-side client** (`PhoneClient`) — the exact code the mobile UI will run:
+   pins the computer identity, proves its own key, then signs each request. Tested in
+   Node against the real gateway.
+5. **Narrow remote surface** — the remote channel map is deliberately smaller than
+   the local one; a probe of an unexposed channel is refused *and audited*.
+
+## What M6 added over M5
+
+1. **Phone UI.** A mobile-first surface (`/m`) served by the TLS gateway from the same
+   origin it talks to, so pairing needs no CORS and no second server. Tabs: inbox,
+   agents, usage, settings; a read-only device is told so plainly and its composer is
+   replaced with an explanation.
+2. **Browser device identity.** Ed25519 keys via WebCrypto, with the protocol
+   transcripts and digests byte-identical to the desktop implementation. Verified by
+   signing in WebCrypto and verifying with `node:crypto`.
+3. **Pairing QR on the desktop.** The Remote pane can now enable remote access and
+   display a QR plus the single-use code, the phone URL and the fingerprint to compare.
+4. **Original application icon.** Generated from code (`scripts/make-icon.mjs`) as a
+   rounded tile with three ascending bars and an accent dot; pixel-verified by
+   decoding the PNG back, and wired into the Windows/Linux/macOS targets.
+
+### Flakiness note
+
+The suite was run four consecutive times and passed 137/137 each time, but one run
+lost two tests while a packaged-Electron self-check was still shutting down in the
+background. Those tests bind ephemeral ports and drive real TLS, so a lingering
+Electron process can transiently collide. Run `pnpm test` on an idle machine, or wait
+for the packaged check to exit, before treating a single failure as a regression.
+
+## What M7 added over M6
+
+1. **Distributable artefacts.** `pnpm run dist` produces a portable single-file
+   executable (106 MB) and a zip (147 MB). Both were extracted/launched and confirmed
+   to boot the real backend.
+2. **Signing runbook.** `docs/SIGNING.md` documents the Windows, macOS and Linux
+   paths, verification commands, and the practices that matter (never commit keys,
+   sign in CI, timestamp, publish hashes).
+3. **Honest NSIS position.** The NSIS target is configured and reachable with
+   `pnpm run dist:nsis`, but building it requires running the generated installer once
+   to extract its uninstaller, which needs an interactive desktop to answer UAC. The
+   verifier reports it as `SKIP` unless `LOOMA_VERIFY_REQUIRE_NSIS=1`.
+
+## Known gaps (honestly reported, deferred)
+
+- **The desktop window itself has not been seen on screen.** The packaged executable
+  is verified to boot (backend, asar, renderer all confirmed), but creating a visible
+  `BrowserWindow` needs an interactive desktop that this session does not provide.
+  Double-clicking `release/win-unpacked/Looma Desk.exe` on a normal desktop is the
+  remaining manual check.
+- **The Electron main process is bundled to CommonJS, not ESM.** Electron's ESM
+  loader does not expose main-process classes as named exports (verified by the
+  actual `SyntaxError`), so `scripts/build-main.mjs` bundles it with esbuild.
+- **No application icon.** The packaged exe ships Electron's default icon; a real
+  product needs its own `.ico`/`.icns`, designed from scratch (no borrowed art).
+- **No code signing.** Windows SmartScreen will warn until a certificate is
+  configured.
+- **No mobile UI yet.** The phone protocol client, TLS gateway and QR payload are all
+  implemented and tested; the mobile screen and the desktop QR display are not built.
+- Credentials persist when a store is configured: the desktop shell seals them with
+  the OS keystore, headless `serve.ts` with an AES-256-GCM key file (`credentials.key`)
+  next to `credentials.json`. The key file sits beside its ciphertext, so it defends a
+  copied file, not the same user's process. Verified live: `credential.set` returns
+  `persistent: true`, the file holds only a `v1.…` blob, and a restart with the same
+  key restores the entry while a wrong key yields none.
+- The Electron window compiles and **typechecks** against Electron 45.4.1, but the
+  Electron **binary is not downloaded** in this environment
+  (`ELECTRON_SKIP_BINARY_DOWNLOAD=1`), so the desktop window has not been launched.
+  The app is fully usable today via `pnpm start` (browser).
+- No tray, notifications, installer packaging, signing or auto-update (M5).

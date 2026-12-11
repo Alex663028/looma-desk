@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "note": "Compliance gate data. This file intentionally contains forbidden strings and is excluded from scanning.",
+  "excludedFromScan": [
+    "docs/compliance/FORBIDDEN-PATTERNS.json",
+    "scripts/compliance-check.mjs"
+  ],
+  "forbiddenPatterns": [
+    "ekko",
+    "hermes",
+    "sst1_",
+    "PLUGIN_API",
+    "/api/studio/",
+    "/api/hermes/",
+    "/api/ekko",
+    "com\\.hermeswebui",
+    "ekkostudio\\.xyz",
+    "download\\.ekkolearnai\\.com",
+    "hermes-web-ui",
+    "hermes-studio",
+    "ekko-studio",
+    "ekko_studio_"
+  ],
+  "forbiddenDependencies": [
+    "ekko-studio",
+    "hermes-studio",
+    "hermes-web-ui",
+    "@ekko-studio/plugin-sdk",
+    "@ekko-studio/*"
+  ],
+  "requiredFiles": [
+    "LICENSE",
+    "NOTICE",
+    "THIRD_PARTY_NOTICES.md",
+    "CONTRIBUTING.md",
+    "README.md",
+    ".gitignore",
+    ".gitattributes",
+    "docs/spec/FUNCTIONAL-SPEC.md",
+    "docs/compliance/CLEAN-ROOM.md",
+    "scripts/compliance-check.mjs",
+    "package.json"
+  ],
+  "allowedLicenses": [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "CC0-1.0",
+    "MPL-2.0",
+    "Zlib"
+  ],
+  "dependencyLicenses": {
+    "typescript": "Apache-2.0",
+    "@types/node": "MIT",
+    "react": "MIT",
+    "react-dom": "MIT",
+    "@types/react": "MIT",
+    "@types/react-dom": "MIT",
+    "vite": "MIT",
+    "@vitejs/plugin-react": "MIT",
+    "rollup": "MIT",
+    "electron": "MIT",
+    "selfsigned": "MIT",
+    "qrcode": "MIT",
+    "@types/qrcode": "MIT",
+    "electron-builder": "MIT"
+  }
+}

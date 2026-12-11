@@ -1,0 +1,748 @@
+// Composition root. Owns every domain service, persists state locally, and
+// exposes ONE typed dispatch used by the desktop renderer and the remote gateway.
+// No Electron dependency: the same host runs headless and is fully testable.
+import type {
+  Agent,
+  Group,
+  Message,
+  Skill,
+  MemoryRecord,
+  AuditRecord,
+  UsageEntry,
+  Identifier,
+} from '../contracts/domain.ts';
+import { dirname, join } from 'node:path';
+import type { IpcChannel, ToolchainStatus } from '../contracts/ipc.ts';
+import { IPC_CHANNELS } from '../contracts/ipc.ts';
+import { PersistenceError } from './persistence-error.ts';
+import { AgentRoster } from '../core/roster/agent-roster.ts';
+import { GroupEngine } from '../core/conversation/group-engine.ts';
+import { SkillRegistry } from '../core/capabilities/skill-registry.ts';
+import { MemoryService } from '../core/recall/memory-service.ts';
+import { BudgetLedger } from '../core/ledger/budget-ledger.ts';
+import { RemoteAccess } from '../core/remote/remote-access.ts';
+import type { PairingChallenge } from '../core/remote/pairing.ts';
+import { MOCK_PRICE, MockAgentAdapter, type AgentAdapter } from '../core/adapters/agent-adapter.ts';
+import { RoutingAgentAdapter } from '../core/adapters/routing-adapter.ts';
+import { CollectingEventSink } from '../core/events.ts';
+import { LocalDatabase } from '../core/storage/database.ts';
+import { IncrementalWriter } from './persistence.ts';
+import { channelHandlers } from './handlers/index.ts';
+import { AgentInstaller } from '../core/agents/agent-installer.ts';
+import { RuntimeManager } from '../core/agents/runtime-manager.ts';
+import { nodeInstallCandidates, resolveCommand } from '../core/agents/binary-locator.ts';
+import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, chmodSync } from 'node:fs';
+import { newId, now } from '../core/util.ts';
+import { buildBackup, backupFilename, isEmptyBackup, uniqueBackupName } from './backup.ts';
+import { ChatClient } from '../core/models/chat-client.ts';
+import {
+  MemoryCredentialStore, credentialsFileStore, plaintextCodec, type CredentialsFile, type SecretsCodec,
+} from '../core/models/credentials.ts';
+import { ModelRegistry } from '../core/models/registry.ts';
+import { ModelAgentAdapter } from '../core/models/model-adapter.ts';
+import { priceForModel } from '../core/models/pricing.ts';
+import type { CredentialStore, ProviderConfig } from '../core/models/types.ts';
+
+export interface HostConfig {
+  dbPath?: string;
+  adapter?: AgentAdapter;
+  clock?: () => number;
+  appName?: string;
+  appVersion?: string;
+  pairingCodeFactory?: () => string;
+  credentials?: CredentialStore;
+  fetchImpl?: typeof fetch;
+  /** injected in tests so no real process is spawned */
+  agentInstaller?: AgentInstaller;
+  /** extra catalog entries, as JSON text; malformed input is reported, not fatal */
+  catalogDocument?: string;
+  /** path to a catalog file to read at startup */
+  catalogPath?: string;
+  /** optional diagnostic sink; the desktop shell wires this to the startup log */
+  log?: (step: string, detail?: string) => void;
+  /**
+   * Absolute path of the credential file. When absent, secrets live in memory only
+   * and a restart requires re-entering the key. When present, they persist there.
+   */
+  credentialsPath?: string;
+  /**
+   * Seals each secret before it reaches disk: the desktop shell supplies the OS
+   * keystore here, so the file on disk holds ciphertext rather than a key.
+   *
+   * Without it a configured `credentialsPath` stores plaintext, which is only right
+   * for a headless development run the person asked for explicitly.
+   */
+  secretsCodec?: SecretsCodec;
+  /** directory that owns the private runtime */
+  runtimeDir?: string;
+  /**
+   * Extra directories to search for node/npm before PATH.
+   *
+   * A portable Node install (for example extracted straight to D:\) is not on
+   * PATH, and the app would otherwise report "npm missing" forever. The person
+   * can point us at it once; it is remembered beside the database.
+   */
+  toolchainDirs?: string[];
+}
+
+export interface HostSnapshot {
+  agents: Agent[];
+  groups: Group[];
+  messages: Record<Identifier, Message[]>;
+  skills: Skill[];
+  memories: MemoryRecord[];
+  injections: ReturnType<MemoryService['export']>['injections'];
+  audits: AuditRecord[];
+  devices: ReturnType<RemoteAccess['trustedDevices']>;
+  usage: Record<string, UsageEntry>;
+  ledgerHardStops: string[];
+}
+
+export class HostError extends Error {}
+
+/**
+ * Optional hook owned by whoever can bring up TLS (serve.ts or the Electron main
+ * process). Keeping it behind an interface means the host stays transport-agnostic
+ * while the UI still has one dispatch path for every action.
+ */
+export interface RemoteController {
+  start(): Promise<{ url: string; fingerprint: string; certFingerprint: string }>;
+  pairingQr(): Promise<{ svg: string | null; code: string | null; url?: string; fingerprint?: string }>;
+  stop(): Promise<void>;
+}
+
+// Channels that mutate state. These persist immediately after they succeed, so a
+// crash or force-kill never loses committed work. Read-only channels do not write.
+const MUTATING_CHANNELS = new Set<string>([
+  IPC_CHANNELS.agentCreate,
+  IPC_CHANNELS.agentTransition,
+  IPC_CHANNELS.groupCreate,
+  IPC_CHANNELS.groupSubmit,
+  IPC_CHANNELS.groupRunRound,
+  IPC_CHANNELS.groupUpdateBudget,
+  IPC_CHANNELS.skillInstall,
+  IPC_CHANNELS.memoryWrite,
+  IPC_CHANNELS.memoryForget,
+  IPC_CHANNELS.remotePair,
+  IPC_CHANNELS.remoteRevoke,
+  IPC_CHANNELS.providerAdd,
+  IPC_CHANNELS.providerRemove,
+  IPC_CHANNELS.modelAdd,
+  IPC_CHANNELS.modelRemove,
+  IPC_CHANNELS.agentBindModel,
+]);
+
+export class AppHost {
+  db: LocalDatabase;
+  roster: AgentRoster;
+  engine: GroupEngine;
+  skills: SkillRegistry;
+  memory: MemoryService;
+  ledger: BudgetLedger;
+  remote: RemoteAccess;
+  sink: CollectingEventSink;
+  adapter: AgentAdapter;
+  registry: ModelRegistry;
+  credentials: CredentialStore;
+  chatClient: ChatClient;
+  modelAdapter: ModelAgentAdapter;
+  writer: IncrementalWriter;
+  /** problems found while reading the user catalog, shown in the UI */
+  catalogProblems: string[];
+  /** diagnostic sink; a no-op unless the shell provides one */
+  log: (step: string, detail?: string) => void;
+  /** the private Node.js runtime, or null when the platform is unsupported */
+  runtimeManager: RuntimeManager | null;
+  /** installs, updates and removes agent CLIs; the runner is injectable for tests */
+  agentInstaller: AgentInstaller;
+  /** directories searched for node/npm before PATH; persisted beside the database */
+  toolchainDirs: string[];
+  /** path of the state database, used to locate the toolchain settings file */
+  dbPath: string;
+  bindings = new Map<Identifier, { providerId: Identifier; model: string }>();
+  remoteController: RemoteController | null = null;
+  clock: () => number;
+  appName: string;
+  appVersion: string;
+  startedAt: number;
+  errors: string[] = [];
+
+  constructor(config: HostConfig = {}) {
+    this.clock = config.clock ?? now;
+    this.appName = config.appName ?? 'Looma Desk';
+    this.appVersion = config.appVersion ?? '0.5.0';
+    this.db = new LocalDatabase(config.dbPath ?? ':memory:', this.clock);
+    this.db.open();
+    this.dbPath = config.dbPath ?? ':memory:';
+    this.writer = new IncrementalWriter(this.db);
+    // Remember where Node lives when PATH does not reach it. Loaded before the
+    // installer so the same list is used for probing and for executing.
+    this.toolchainDirs = this.loadToolchainDirs(config);
+    this.agentInstaller = config.agentInstaller
+      ?? new AgentInstaller({ extraDirs: this.toolchainDirs });
+    // The host's diagnostic sink reaches the installer through this hook; without
+    // it every "package manager: none found" line is dropped before it exists.
+    this.agentInstaller.log = (step, detail) => this.log(step, detail ?? '');
+    this.log = config.log ?? (() => {});
+    this.runtimeManager = config.runtimeDir
+      ? new RuntimeManager({ root: config.runtimeDir, log: (step, detail) => this.log(step, detail ?? '') })
+      : null;
+    if (this.runtimeManager) this.agentInstaller.runtime = this.runtimeManager;
+    this.catalogProblems = this.loadCatalog(config.catalogDocument, config.catalogPath);
+    this.sink = new CollectingEventSink();
+    this.registry = new ModelRegistry(this.clock);
+    this.credentials = config.credentials ?? this.buildCredentialsStore(config);
+    this.chatClient = new ChatClient({
+      credentials: this.credentials,
+      fetchImpl: config.fetchImpl,
+      clock: this.clock,
+    });
+    // Real models when an agent is bound to one; deterministic mock otherwise so a
+    // fresh install still works offline with no key.
+    this.modelAdapter = new ModelAgentAdapter({
+      registry: this.registry,
+      client: this.chatClient,
+      modelFor: (agentId) => this.bindings.get(agentId) ?? null,
+      personaFor: (agentId) => this.roster.get(agentId)?.persona ?? '',
+      outputTokensFor: (agentId) => {
+        const binding = this.bindings.get(agentId);
+        return binding ? this.registry.findModel(binding.providerId, binding.model)?.maxOutputTokens : undefined;
+      },
+    });
+    const mock = new MockAgentAdapter();
+    this.adapter = config.adapter ?? new RoutingAgentAdapter({
+      fallback: mock,
+      selectFor: (agentId) => (this.bindings.has(agentId) ? this.modelAdapter : null),
+    });
+    this.roster = new AgentRoster(this.sink);
+    this.ledger = new BudgetLedger();
+    this.engine = new GroupEngine({
+      adapter: this.adapter,
+      ledger: this.ledger,
+      sink: this.sink,
+      clock: this.clock,
+      // The pre-inference estimate is priced from the agent's bound model, so a
+      // `maxCost` cap means the same thing whether the model is cheap or dear.
+      priceFor: (agentId) => this.priceForAgent(agentId),
+      personaFor: (agentId) => this.roster.get(agentId)?.persona ?? '',
+      outputTokensFor: (agentId) => this.modelAdapter.outputTokensFor(agentId),
+      skillsFor: (agentId) => this.skills.forAgent(agentId).map((s) => `${s.frontmatter.name}: ${s.body}`),
+      memoriesFor: (agentId) => this.memory.retrieve({
+        scope: 'long-term',
+        text: agentId,
+        policy: { maxTokens: 200, recencyHalfLifeMs: 7 * 24 * 3600 * 1000, minScore: 0.01 },
+      }).map((h) => h.record.text),
+    });
+    this.skills = new SkillRegistry(this.sink);
+    this.memory = new MemoryService(this.sink, this.clock);
+    this.remote = new RemoteAccess({
+      clock: this.clock,
+      sink: this.sink,
+      codeFactory: config.pairingCodeFactory,
+    });
+    this.startedAt = this.clock();
+  }
+
+  /**
+   * Declared price for whatever will answer as this agent, or null.
+   *
+   * Uses the binding's own model first, then the price table's model-only lookup, so
+   * a model added without an explicit override still gets a price when it is a known
+   * name. An unbound agent uses the offline adapter's declared synthetic price.
+   * An unlisted model on a provider marked local is free, not "unknown".
+   */
+  priceForAgent(agentId: Identifier): { input: number; output: number } | null {
+    const binding = this.bindings.get(agentId);
+    if (!binding) return { ...MOCK_PRICE };
+    const info = this.registry.findModel(binding.providerId, binding.model);
+    try {
+      const provider = this.registry.getProvider(binding.providerId);
+      return priceForModel(binding.model, provider, info);
+    } catch {
+      // A binding can briefly outlive a removed provider; keep the engine's
+      // fail-closed behaviour rather than treating a missing provider as free.
+      return null;
+    }
+  }
+
+  // Explicit desktop action: generate pairing material for the phone to scan.
+  beginPairing(): PairingChallenge | null {
+    this.remote.enable();
+    return this.remote.startPairing();
+  }
+
+  completePairing(code: string, label: string): ReturnType<RemoteAccess['completePairing']> {
+    return this.remote.completePairing(code, label, `key-${newId('k')}`);
+  }
+
+  // ---- persistence -------------------------------------------------------
+
+  /**
+   * Persists the current state incrementally: only rows whose content changed are
+   * written, and rows that disappeared are removed. Cheap enough to run after every
+   * mutation, which is what makes a force-kill lose nothing.
+   */
+  save(): number {
+    const w = this.writer;
+    w.begin();
+    // One transaction for the whole save: each put() would otherwise commit alone.
+    this.db.transaction(() => this.writeAll(w));
+    return w.last.written;
+  }
+
+  private writeAll(w: IncrementalWriter): void {
+
+    w.write('agents', this.roster.export().map((a) => ({ id: a.id, data: a })), () => ({ kind: 'agent' }));
+
+    w.write(
+      'groups',
+      [...this.engine.groups.values()].map((g) => ({ id: g.id, data: g })),
+      () => ({ kind: 'group' }),
+    );
+
+    // Messages are the only large table; unchanged rows are skipped by the writer.
+    const messages: { id: string; data: unknown }[] = [];
+    for (const [groupId, list] of this.engine.timelines) {
+      for (const m of list) {
+        messages.push({ id: m.id, data: m });
+        void groupId;
+      }
+    }
+    w.write('messages', messages, (data) => ({ kind: (data as { groupId: string }).groupId }));
+
+    w.write('skills', this.skills.list().map((s) => ({ id: s.id, data: s })), () => ({ kind: 'skill' }));
+    w.write(
+      'memory_records',
+      this.memory.list().map((r) => ({ id: r.id, data: r })),
+      (data) => ({ kind: (data as { scope: string }).scope }),
+    );
+    w.write(
+      'injection_logs',
+      this.memory.injections.map((i) => ({ id: i.id, data: i })),
+      () => ({ kind: 'injection' }),
+    );
+    w.write(
+      'audit_records',
+      this.remote.auditRecords().map((r) => ({ id: r.id, data: r })),
+      () => ({ kind: 'audit' }),
+    );
+    w.write(
+      'paired_devices',
+      this.remote.trustedDevices().map((d) => ({ id: d.id, data: d })),
+      () => ({ kind: 'device' }),
+    );
+    w.write(
+      'usage_entries',
+      [...this.ledger.usage].map(([key, usage]) => ({ id: key, data: { key, usage } })),
+      () => ({ kind: 'usage' }),
+    );
+    w.write(
+      'ledger_hard_stops',
+      [...this.ledger.hardStopped].map((key) => ({ id: key, data: { key } })),
+      () => ({ kind: 'budget-hard-stop' }),
+    );
+    w.write(
+      'providers',
+      this.registry.listProviders().map((p) => ({ id: p.id, data: p })),
+      () => ({ kind: 'provider' }),
+    );
+    w.write(
+      'models',
+      this.registry.listModels().map((m) => ({ id: `${m.providerId}::${m.model}`, data: m })),
+      () => ({ kind: 'model' }),
+    );
+    w.write(
+      'model_bindings',
+      [...this.bindings].map(([agentId, b]) => ({ id: agentId, data: b })),
+      () => ({ kind: 'binding' }),
+    );
+  }
+
+  /** Statistics of the last save, for diagnostics. */
+  saveStats(): { written: number; skipped: number } {
+    return { ...this.writer.last };
+  }
+
+  /**
+   * Reads the directories the person asked us to search for node/npm.
+   *
+   * A portable Node install is not on PATH, so without this the app would report
+   * "npm missing" forever no matter how many times the person installed Node.
+   * The list is remembered beside the database so it survives a restart.
+   */
+  private loadToolchainDirs(config: HostConfig): string[] {
+    const fromConfig = (config.toolchainDirs ?? [])
+      .map((dir) => dir.trim())
+      .filter((dir) => dir.length > 0);
+    const remembered = fromConfig.length > 0
+      ? [...new Set(fromConfig)]
+      : this.readRememberedToolchainDirs();
+
+    // Auto-detect first, so a portable Node on a drive root works with no setup.
+    const detected = nodeInstallCandidates(process.platform, process.env)
+      .filter((dir) => !remembered.includes(dir) && this.hasNode(dir));
+    return [...remembered, ...detected];
+  }
+
+  /**
+   * Chooses where secrets live.
+   *
+   * Default stays memory-only: persisting a secret is a decision the caller makes by
+   * passing `credentialsPath`, not something that starts happening because a database
+   * directory was available. With a path but no codec the file is plaintext, which
+   * the log says plainly so it is a visible choice, not a silent default.
+   */
+  private buildCredentialsStore(config: HostConfig): CredentialStore {
+    if (!config.credentialsPath) return new MemoryCredentialStore();
+
+    const file = config.credentialsPath;
+    const codec: SecretsCodec = config.secretsCodec ?? plaintextCodec;
+    const store = credentialsFileStore(
+      () => this.readCredentialsFile(file),
+      (data) => this.writeCredentialsFile(file, data),
+      codec,
+    );
+    this.log('credentials', `persistent store at ${file}${config.secretsCodec ? ' (sealed)' : ' (plaintext)'}`);
+    return store;
+  }
+
+  /**
+   * Removes a credential once nothing refers to it any more.
+   *
+   * The renderer types every key under one shared ref, so two providers can point at
+   * the same secret. Deleting on sight would silently break the survivor; refusing to
+   * delete would leave a live key on disk for a provider that no longer exists. Count
+   * the references and only drop the secret when the last one goes.
+   */
+  releaseCredentialIfUnused(ref: string): string | null {
+    const stillUsed = this.registry.listProviders().some((p) => p.credentialRef === ref);
+    if (stillUsed) return null;
+    if (this.credentials.get(ref) === null) return null;
+    this.credentials.remove(ref);
+    this.log('credentials', `released unused credential ${ref}`);
+    return ref;
+  }
+
+  /** A missing or unreadable file is an empty store, never a startup failure. */
+  private readCredentialsFile(file: string): CredentialsFile {
+    try {
+      if (!existsSync(file)) return { version: 1, entries: {} };
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<CredentialsFile>;
+      const entries = parsed.entries && typeof parsed.entries === 'object' ? parsed.entries : {};
+      const clean: Record<string, string> = {};
+      for (const [ref, value] of Object.entries(entries)) {
+        if (typeof value === 'string') clean[ref] = value;
+      }
+      return { version: 1, entries: clean };
+    } catch (e) {
+      this.log('credentials read failed', e instanceof Error ? e.message : String(e));
+      return { version: 1, entries: {} };
+    }
+  }
+
+  /**
+   * Writes the credential file, readable only by the current user.
+   *
+   * `mode` does most of this on POSIX and is ignored on Windows, where the data
+   * directory already belongs to the user profile; the explicit chmod keeps a
+   * restrictive mode on a file that already existed with a looser one.
+   */
+  private writeCredentialsFile(file: string, data: CredentialsFile): void {
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.tmp`;
+    writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
+    // Write-then-rename: a crash mid-write cannot leave a half-parsed key file that
+    // would report every credential as absent on the next launch.
+    renameSync(tmp, file);
+    try { chmodSync(file, 0o600); } catch { /* Windows ignores POSIX modes */ }
+  }
+
+  /** Remembers the toolchain directories beside the database. */
+  private readRememberedToolchainDirs(): string[] {
+    try {
+      const file = join(dirname(this.dbPath), 'toolchain-dirs.json');
+      if (!existsSync(file)) return [];
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return [...new Set(parsed.map((dir) => String(dir).trim()).filter((dir) => dir.length > 0))];
+    } catch {
+      // A broken settings file must not stop the app; PATH still works.
+      return [];
+    }
+  }
+
+  /** true when a node executable is reachable from this directory. */
+  private hasNode(dir: string): boolean {
+    try {
+      return existsSync(join(dir, process.platform === 'win32' ? 'node.exe' : 'node'));
+    } catch {
+      return false;
+    }
+  }
+
+  /** Resolves a package manager command to its absolute path, for the status card. */
+  private managerPath(managerId: string): string | null {
+    const report = resolveCommand(
+      managerId, this.agentInstaller.env['PATH'] ?? '', this.agentInstaller.platform,
+      this.agentInstaller.env, this.toolchainDirs,
+    );
+    return report.path;
+  }
+
+  /**
+   * Builds the toolchain card's payload: where the executables are, and which
+   * versions answer.
+   *
+   * Both toolchain channels return this, so the shape lives in one place. When the
+   * two cases each listed their own fields, the renderer could read a field one of
+   * them no longer produced.
+   */
+  async toolchainReport(): Promise<ToolchainStatus> {
+    // `node` is resolved for its path and probed for its version, so the card can
+    // show both where it lives and whether it answers.
+    const nodeProbe = await this.agentInstaller.runner.run('node', ['--version'], 10_000);
+    const nodeReport = resolveCommand(
+      'node', this.agentInstaller.env['PATH'] ?? '', this.agentInstaller.platform,
+      this.agentInstaller.env, this.toolchainDirs,
+    );
+    const detection = await this.agentInstaller.manager();
+    const found = detection.found[0];
+    const reason = nodeProbe.notFound && !found
+      ? `node 与 npm 均未找到。已搜索目录：${this.toolchainDirs.join('；') || '（无，仅 PATH）'}。`
+      : null;
+    return {
+      dirs: this.toolchainDirs,
+      node: nodeReport.path,
+      nodeVersion: nodeProbe.notFound ? null : (nodeProbe.stdout.trim() || nodeProbe.stderr.trim() || null),
+      // The manager that answered, named as itself: a machine with pnpm but no
+      // npm must not have its pnpm labelled as npm in the card.
+      managerId: detection.manager?.id ?? null,
+      managerLabel: detection.manager?.label ?? null,
+      npm: found ? this.managerPath(found.id) : null,
+      npmVersion: found ? (found.version ?? null) : null,
+      reason,
+    };
+  }
+
+  /** Writes the toolchain directories so the next launch remembers them. */
+  persistToolchainDirs(dirs: string[]): void {
+    try {
+      const file = join(dirname(this.dbPath), 'toolchain-dirs.json');
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify(dirs, null, 2), 'utf8');
+    } catch (e) {
+      this.log('toolchain persist failed', e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  /**
+   * Builds a plain-JSON archive of all local state and, when there is a data folder,
+   * writes it there.
+   *
+   * Never includes a secret: see backup.ts, which removes provider headers, in-URL
+   * credentials and the credential file by construction. The document is returned to
+   * the caller as well, so a browser-only run can still download it and a person can
+   * see what was written without opening the folder.
+   */
+  exportBackup(): {
+    ok: boolean; reason: string | null; document: string | null;
+    filename: string; path: string | null;
+    counts: Record<string, number>; redactions: string[];
+  } {
+    const at = this.clock();
+    const snapshot = this.snapshot();
+    const archive = buildBackup({
+      appName: this.appName,
+      appVersion: this.appVersion,
+      at,
+      ...snapshot,
+      providers: this.registry.listProviders(),
+      models: this.registry.listModels(),
+      bindings: Object.fromEntries(this.bindings),
+    });
+    const filename = backupFilename(at);
+
+    if (isEmptyBackup(archive)) {
+      return {
+        ok: false,
+        reason: 'empty',
+        document: null,
+        filename,
+        path: null,
+        counts: archive.counts,
+        redactions: archive.redactions,
+      };
+    }
+
+    const document = JSON.stringify(archive, null, 2);
+    // `:memory:` is a test or a throwaway run: there is nowhere to put a file, so the
+    // caller gets the text and decides. That is not a failure.
+    if (this.dbPath === ':memory:') {
+      return { ok: true, reason: null, document, filename, path: null, counts: archive.counts, redactions: archive.redactions };
+    }
+
+    try {
+      const dir = join(dirname(this.dbPath), 'backups');
+      mkdirSync(dir, { recursive: true });
+      // Two exports inside the same second must both survive: `-2`, `-3` rather than
+      // replacing a file the person already believes is their backup.
+      const name = uniqueBackupName(filename, (candidate) => existsSync(join(dir, candidate)));
+      const path = join(dir, name);
+      // Written to a temporary name first and renamed, so an interrupted export can
+      // never leave a truncated file that looks like a complete backup.
+      const temp = `${path}.part`;
+      writeFileSync(temp, document, 'utf8');
+      renameSync(temp, path);
+      this.log('backup written', path);
+      // Report the name actually written, not the first choice, so a download offered
+      // after this call does not carry a name that belongs to an earlier file.
+      return { ok: true, reason: null, document, filename: name, path, counts: archive.counts, redactions: archive.redactions };
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      this.log('backup failed', message);
+      // The archive itself is still valid; hand it back so the caller can offer a
+      // download instead of losing the work because one directory was read-only.
+      return { ok: true, reason: `write-failed: ${message}`, document, filename, path: null, counts: archive.counts, redactions: archive.redactions };
+    }
+  }
+
+  /**
+   * Reads the user catalog. A missing file is normal; a malformed one is reported
+   * and the built-in entries are used unchanged, because a broken catalog must never
+   * stop the application from starting.
+   */
+  private loadCatalog(document?: string, path?: string): string[] {
+    let text = document;
+    if (text === undefined && path && existsSync(path)) {
+      try {
+        text = readFileSync(path, 'utf8');
+      } catch (e) {
+        return [`读不到目录文件：${e instanceof Error ? e.message : String(e)}`];
+      }
+    }
+    if (text === undefined) return [];
+    try {
+      return this.agentInstaller.mergeUserCatalog(JSON.parse(text));
+    } catch (e) {
+      return [`目录文件不是合法的 JSON：${e instanceof Error ? e.message : String(e)}`];
+    }
+  }
+
+  restore(): number {
+    let n = 0;
+    // The in-memory snapshot no longer matches the file; force a full rewrite.
+    this.writer.reset();
+    const agents = this.db.list<Agent>('agents');
+    this.roster.import(agents, true); n += agents.length;
+    for (const g of this.db.list<Group>('groups')) {
+      this.engine.groups.set(g.id, g);
+      this.engine.ledger.setLimit(g.id, {
+        maxTokens: g.budget.maxTokens, maxCost: g.budget.maxCost, maxTurns: g.budget.maxTurns,
+      });
+      n += 1;
+    }
+    const msgs = this.db.list<Message>('messages');
+    for (const m of msgs) {
+      const list = this.engine.timelines.get(m.groupId) ?? [];
+      list.push(m);
+      this.engine.timelines.set(m.groupId, list);
+      this.engine.seenEventIds.set(`${m.groupId}::${m.eventId}`, m);
+      n += 1;
+    }
+    for (const list of this.engine.timelines.values()) list.sort((a, b) => a.createdAt - b.createdAt);
+    for (const s of this.db.list<Skill>('skills')) { this.skills.skills.set(s.id, s); n += 1; }
+    const records = this.db.list<MemoryRecord>('memory_records');
+    const injectionRows = this.db.entries<ReturnType<MemoryService['export']>['injections'][number]>('injection_logs');
+    const dropped = this.memory.restore({
+      records,
+      injections: injectionRows.map((row) => row.data),
+    });
+    // Everything on disk is adopted as "live", so the first save deletes exactly the
+    // rows retention dropped. Without this the trimmed entries stayed on disk forever:
+    // the writer only removes ids it saw itself write, which never includes rows from
+    // a previous process. Kept after restore rather than in memory.restore(), because
+    // only the host knows what the store currently holds.
+    this.writer.adopt('injection_logs', injectionRows.map((row) => row.id));
+    if (dropped > 0) this.log('injection log pruned', `${dropped} entries past retention`);
+    n += records.length;
+    this.remote.audit.restore(this.db.list<AuditRecord>('audit_records'));
+    this.remote.devices.restore(this.db.list<ReturnType<RemoteAccess['trustedDevices']>[number]>('paired_devices'));
+    for (const entry of this.db.list<{ key: string; usage: UsageEntry }>('usage_entries')) {
+      this.ledger.usage.set(entry.key, entry.usage); n += 1;
+    }
+    const hardStops = this.db.list<{ key: string }>('ledger_hard_stops');
+    for (const entry of hardStops) this.ledger.hardStopped.add(entry.key);
+    this.writer.adopt('ledger_hard_stops', hardStops.map((entry) => entry.key));
+    n += hardStops.length;
+    this.registry.restore({
+      providers: this.db.list<ProviderConfig>('providers'),
+      models: this.db.list<ReturnType<ModelRegistry['listModels']>[number]>('models'),
+    });
+    this.bindings.clear();
+    for (const entry of this.db.entries<{ providerId: Identifier; model: string }>('model_bindings')) {
+      // The row id is the agent id; the binding itself holds the model target.
+      if (this.registry.findModel(entry.data.providerId, entry.data.model)) {
+        this.bindings.set(entry.id, entry.data);
+      }
+    }
+    return n;
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  snapshot(): HostSnapshot {
+    const messages: Record<Identifier, Message[]> = {};
+    for (const [gid, list] of this.engine.timelines) messages[gid] = [...list];
+    return {
+      agents: this.roster.export(),
+      groups: [...this.engine.groups.values()],
+      messages,
+      skills: this.skills.list(),
+      memories: this.memory.list(),
+      injections: [...this.memory.injections],
+      audits: this.remote.auditRecords(),
+      devices: this.remote.trustedDevices(),
+      usage: Object.fromEntries(this.ledger.usage),
+      ledgerHardStops: [...this.ledger.hardStopped],
+    };
+  }
+
+  // ---- typed dispatch ----------------------------------------------------
+
+  async dispatch<K extends IpcChannel>(channel: K, payload: unknown): Promise<unknown> {
+    const result = await this.handle(channel, payload);
+    // Durability: never rely on a graceful shutdown to keep committed work.
+    if (MUTATING_CHANNELS.has(channel)) {
+      try {
+        this.save();
+      } catch (e) {
+        const detail = e instanceof Error ? e.message : String(e);
+        this.errors.push(`persist failed after ${channel}: ${detail}`);
+        // A transaction rollback undoes the rows, but the writer's "already written"
+        // snapshot is in memory and would skip them on the next attempt. Clear it so
+        // the next save rewrites everything instead of silently leaving holes.
+        this.writer.reset();
+        // The change is already in memory. Returning success here was a lie: the
+        // caller would report "saved" and a restart would lose the work. The error
+        // says exactly that, in words that are safe to show to a remote device.
+        throw new PersistenceError(String(channel), detail);
+      }
+    }
+    return result;
+  }
+  /**
+   * Routes a channel to its domain handler.
+   *
+   * This used to be a single switch with 47 arms. The arms now live in
+   * `src/host/handlers/`, grouped by domain, so a change to model providers no longer
+   * means editing the same function that also holds the group engine. Routing is a
+   * table lookup; an unknown channel fails loudly rather than returning undefined.
+   */
+  async handle<K extends IpcChannel>(channel: K, payload: unknown): Promise<unknown> {
+    const handler = channelHandlers().get(channel);
+    if (!handler) throw new HostError(`Unhandled channel: ${String(channel)}`);
+    return handler(this, payload);
+  }
+}

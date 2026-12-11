@@ -1,0 +1,422 @@
+// Local UI server: serves the built renderer and a narrow JSON API bound to the
+// same AppHost.dispatch used by the desktop window. Loopback only.
+//
+// Three properties are enforced here rather than documented and hoped for:
+//
+//   1. The per-launch API token never appears in a document body. A document is
+//      served to anyone who asks, so anything inside it is readable by every
+//      process on the machine — inlining the token there made it decorative. The
+//      renderer receives it in the URL *fragment* instead, which browsers never
+//      transmit to a server, so an unauthenticated GET cannot recover it.
+//   2. `Host` and `Origin` must name this loopback server. Binding to 127.0.0.1
+//      stops a remote peer opening the socket; it does not stop a page on the
+//      internet from resolving its own name to 127.0.0.1 and driving the API from
+//      the victim's browser (DNS rebinding). Checking the headers closes that.
+//   3. The API surface is an explicit allow-list. `Object.values(IPC_CHANNELS)`
+//      previously exposed desktop-only channels (remote start, pairing QR) over
+//      HTTP, contradicting the promise that pairing is a desktop action.
+import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { extname, join, normalize } from 'node:path';
+import type { AddressInfo } from 'node:net';
+import type { IpcChannel } from '../contracts/ipc.ts';
+import { IPC_CHANNELS } from '../contracts/ipc.ts';
+import type { AppHost } from './app-host.ts';
+import { PersistenceError } from './persistence-error.ts';
+import { authorizeLocalRequest, TOKEN_HEADER } from './local-auth.ts';
+import { BodyTooLargeError, isInsideDir, readJsonBody } from './http-util.ts';
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+/**
+ * The channels this HTTP surface may dispatch, and nothing else.
+ *
+ * Written out rather than derived from IPC_CHANNELS on purpose: this list is the
+ * security decision, so adding a channel to the API must be a deliberate edit
+ * here too.
+ *
+ * The three remote-control channels are included but are only reachable behind the
+ * token AND the `Host` allow-list in `isSameOrigin()` below. That is a real boundary
+ * now: the token is no longer recoverable from an unauthenticated `GET /`, so a
+ * passing request proves the caller holds the token. Before that fix these three were
+ * reachable by any local process, which meant anything on the machine could bring up
+ * a 0.0.0.0 listener and take a pairing code.
+ *
+ * `desktop:*` window-chrome channels are absent because they are Electron-only by
+ * construction — they are not in IPC_CHANNELS and have no host dispatch.
+ */
+export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
+  IPC_CHANNELS.appInfo,
+  IPC_CHANNELS.agentList,
+  IPC_CHANNELS.agentCreate,
+  IPC_CHANNELS.agentTransition,
+  IPC_CHANNELS.groupList,
+  IPC_CHANNELS.groupCreate,
+  IPC_CHANNELS.groupHistory,
+  IPC_CHANNELS.groupSubmit,
+  IPC_CHANNELS.groupRunRound,
+  IPC_CHANNELS.groupStop,
+  IPC_CHANNELS.groupUpdateBudget,
+  IPC_CHANNELS.skillList,
+  IPC_CHANNELS.skillInstall,
+  IPC_CHANNELS.memoryList,
+  IPC_CHANNELS.memoryWrite,
+  IPC_CHANNELS.memoryForget,
+  IPC_CHANNELS.usageSummary,
+  IPC_CHANNELS.remoteStatus,
+  IPC_CHANNELS.remotePair,
+  IPC_CHANNELS.remoteRevoke,
+  IPC_CHANNELS.remoteAudit,
+  // Bringing the TLS gateway up and minting a pairing code. Gated by the token and
+  // by the `Host` allow-list; see the note above.
+  IPC_CHANNELS.remoteStart,
+  IPC_CHANNELS.remotePairingQr,
+  IPC_CHANNELS.remoteStop,
+  IPC_CHANNELS.providerList,
+  IPC_CHANNELS.providerAdd,
+  IPC_CHANNELS.providerRemove,
+  IPC_CHANNELS.providerTest,
+  IPC_CHANNELS.modelList,
+  IPC_CHANNELS.modelAdd,
+  IPC_CHANNELS.modelRemove,
+  IPC_CHANNELS.credentialStatus,
+  IPC_CHANNELS.credentialSet,
+  IPC_CHANNELS.credentialClear,
+  IPC_CHANNELS.agentBindModel,
+  IPC_CHANNELS.agentBindings,
+  IPC_CHANNELS.modelPresets,
+  IPC_CHANNELS.agentCatalogList,
+  IPC_CHANNELS.agentCatalogInstall,
+  IPC_CHANNELS.agentCatalogUpdate,
+  IPC_CHANNELS.agentCatalogRemove,
+  IPC_CHANNELS.agentCatalogPlan,
+  IPC_CHANNELS.agentCatalogPreflight,
+  IPC_CHANNELS.runtimeStatus,
+  IPC_CHANNELS.runtimeInstall,
+  IPC_CHANNELS.runtimeRemove,
+  IPC_CHANNELS.toolchainStatus,
+  IPC_CHANNELS.toolchainSetDirs,
+  IPC_CHANNELS.backupExport,
+]);
+
+/**
+ * Content-Security-Policy for the app shell.
+ *
+ * The bundle is a single script plus inline styles; nothing loads from a CDN, so
+ * everything is pinned to 'self'. `style-src` keeps 'unsafe-inline' because React
+ * writes element styles inline, which is a far smaller risk than script execution.
+ * `frame-ancestors 'none'` and `object-src 'none'` remove the embedding and plugin
+ * surfaces the app never uses.
+ *
+ * `script-src` carries a per-document nonce because the host injects one inline
+ * script into the shell (the startup notice). `'self'` alone does not permit an
+ * inline block, so without the nonce the browser refuses to run it and the notice —
+ * "your data folder was substituted", "the renderer sandbox is off" — silently never
+ * appears. The nonce is generated per response and never reused, so it re-permits
+ * exactly the one script this server writes and nothing else. Note the order of the
+ * directives below: a bare `'self'` with no nonce would be the regression, so the
+ * nonce is injected at build time rather than appended to a constant.
+ */
+function contentSecurityPolicy(nonce: string): string {
+  return [
+    "default-src 'self'",
+    `script-src 'self' 'nonce-${nonce}'`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "font-src 'self'",
+    "connect-src 'self'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join('; ');
+}
+
+/** Headers every response carries. The CSP is added per response with its nonce. */
+const SECURITY_HEADERS: Record<string, string> = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'cache-control': 'no-store',
+};
+
+/** A fresh CSP nonce: 128 bits, base64, unique for every document served. */
+function newNonce(): string {
+  return randomBytes(16).toString('base64');
+}
+
+export interface WebServerConfig {
+  staticDir: string;
+  host?: string;
+  port?: number;
+  /**
+   * Bearer token required on the JSON API. Loopback is not an authorisation
+   * boundary: another local process could otherwise drive paid model calls.
+   */
+  localToken?: string;
+  /**
+   * A one-time message for the UI, e.g. that the data folder was substituted.
+   * It travels with the document because it exists before any request is made.
+   */
+  startupNotice?: string | null;
+}
+
+export class WebServer {
+  server: Server | null = null;
+  host: AppHost;
+  staticDir: string;
+  bindHost: string;
+  port: number;
+  localToken: string;
+  startupNotice: string | null;
+
+  constructor(host: AppHost, config: WebServerConfig) {
+    this.host = host;
+    this.staticDir = config.staticDir;
+    this.bindHost = config.host ?? '127.0.0.1';
+    this.port = config.port ?? 0;
+    this.localToken = config.localToken ?? '';
+    this.startupNotice = config.startupNotice ?? null;
+  }
+
+  async start(): Promise<{ address: string; port: number }> {
+    if (this.server) return this.address();
+    // `handle` catches its own errors, but a failure *inside* that catch — or one
+    // thrown after the headers went out — would otherwise be an unhandled rejection,
+    // which ends the process on Node 24. One bad request must never take the server
+    // down, so the last line of defence is here.
+    const srv = createServer((req, res) => {
+      this.handle(req, res).catch((e: unknown) => {
+        console.error('[web-server] unhandled request failure:', e instanceof Error ? e.message : String(e));
+        if (!res.headersSent) {
+          try { res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' }); } catch { /* socket gone */ }
+        }
+        try { res.end(); } catch { /* socket gone */ }
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      srv.once('error', reject);
+      srv.listen(this.port, this.bindHost, () => resolve());
+    });
+    this.server = srv;
+    return this.address();
+  }
+
+  address(): { address: string; port: number } {
+    const a = this.server?.address() as AddressInfo | null;
+    return { address: a?.address ?? this.bindHost, port: a?.port ?? this.port };
+  }
+
+  async stop(): Promise<void> {
+    if (!this.server) return;
+    const srv = this.server;
+    this.server = null;
+    await new Promise<void>((r) => srv.close(() => r()));
+  }
+
+  private send(res: ServerResponse, code: number, body: unknown): void {
+    // Once a response has started, `writeHead` throws ERR_HTTP_HEADERS_SENT. The
+    // caller in `createServer` is a bare `void this.handle(...)`, so that throw
+    // becomes an unhandled rejection and Node 24 terminates the process — a
+    // client could kill the app with one request that happened to fail midway
+    // through a response. Nothing can be added to a finished response, so drop it.
+    if (res.headersSent || res.writableEnded) return;
+    const text = JSON.stringify(body);
+    res.writeHead(code, {
+      'content-type': 'application/json; charset=utf-8',
+      'content-length': Buffer.byteLength(text),
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'no-store',
+    });
+    res.end(text);
+  }
+
+  private async readJson(req: IncomingMessage, limit = 512 * 1024): Promise<Record<string, unknown>> {
+    return readJsonBody(req, limit);
+  }
+
+  /**
+   * True when the request names this server.
+   *
+   * The real boundary is the `Host` allow-list: `Host` must be a loopback name with
+   * the port actually being served. That is what blocks DNS rebinding — a page on
+   * `evil.example.com` resolved to 127.0.0.1 still sends `Host: evil.example.com:PORT`,
+   * which is not in the list.
+   *
+   * `Origin`, when present, must match too, which blocks a cross-site `fetch`. It is
+   * not the primary defence: a request with no `Origin` at all (any non-browser
+   * client) is allowed through, because forbidding it would break the CLI and the
+   * smoke scripts while adding nothing — such a caller still has to present the
+   * token, and the token exists only in the URL fragment, which is never sent to a
+   * server and never rendered into the served document. An `Origin: null` (a sandboxed
+   * iframe, a `file://` page) is a value, not an absent header, so it falls through to
+   * the mismatch check and is refused.
+   */
+  private isSameOrigin(req: IncomingMessage): { ok: boolean; reason: string } {
+    const port = this.address().port;
+    const allowedHosts = new Set([
+      `127.0.0.1:${port}`,
+      `localhost:${port}`,
+      `[::1]:${port}`,
+    ]);
+    const rawHost = req.headers['host'];
+    const host = typeof rawHost === 'string' ? rawHost.trim().toLowerCase() : '';
+    if (!host) return { ok: false, reason: 'missing Host header' };
+    if (!allowedHosts.has(host)) return { ok: false, reason: 'unexpected Host header' };
+
+    const rawOrigin = req.headers['origin'];
+    if (rawOrigin !== undefined) {
+      const origin = String(rawOrigin).trim().toLowerCase();
+      const allowed = new Set([...allowedHosts].map((h) => `http://${h}`));
+      if (!allowed.has(origin)) return { ok: false, reason: 'unexpected Origin header' };
+    }
+    return { ok: true, reason: 'same origin' };
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    try {
+      const url = (req.url ?? '/').split('?')[0] ?? '/';
+
+      // The health probe is deliberately open — a supervisor cannot present a
+      // secret — but it still has to come from this machine, or a rebinding page
+      // could use it to fingerprint the app.
+      if (req.method === 'GET' && url === '/api/health') {
+        if (!this.isSameOrigin(req).ok) { this.send(res, 403, { error: 'forbidden' }); return; }
+        this.send(res, 200, { ok: true });
+        return;
+      }
+
+      if (req.method === 'POST' && url === '/api/invoke') {
+        const origin = this.isSameOrigin(req);
+        if (!origin.ok) { this.send(res, 403, { error: `request rejected: ${origin.reason}` }); return; }
+        const decision = authorizeLocalRequest(
+          this.localToken,
+          req.headers[TOKEN_HEADER] as string | undefined,
+          url,
+          ['/api/health'],
+        );
+        if (!decision.allowed) {
+          this.send(res, decision.status, { error: decision.reason });
+          return;
+        }
+        const body = (await this.readJson(req)) as { channel?: string; payload?: unknown };
+        const channel = String(body.channel ?? '');
+        if (!LOCAL_API_CHANNELS.has(channel)) {
+          // Not "unknown": the channel may exist and simply is not exposed here.
+          this.send(res, 404, { error: 'channel is not available on the local API' });
+          return;
+        }
+        const result = await this.host.dispatch(channel as IpcChannel, body.payload);
+        this.send(res, 200, { result });
+        return;
+      }
+
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        await this.serveStatic(url, res, req.method === 'HEAD');
+        return;
+      }
+
+      this.send(res, 404, { error: 'not found' });
+    } catch (e) {
+      if (e instanceof BodyTooLargeError) {
+        // Answer first, then drop the socket: leaving it open lets the client keep
+        // sending into a request the server has already refused.
+        res.on('finish', () => req.destroy());
+        this.send(res, 413, { error: 'request body too large' });
+        return;
+      }
+      if (e instanceof PersistenceError) {
+        // The mutation reached memory but not the disk. 507 is the honest status: the
+        // server could not store what it was asked to store. The fixed message is
+        // safe to show; the SQLite detail is not.
+        console.error(`[web-server] persist failed after ${e.channel}: ${e.detail}`);
+        this.send(res, 507, { error: e.message });
+        return;
+      }
+      // The detail goes to the log, not to the caller: a message can name a file
+      // path or a SQL fragment, and this response may be read by any local client.
+      console.error('[web-server] request failed:', e instanceof Error ? e.message : String(e));
+      this.send(res, 400, { error: 'request failed' });
+    }
+  }
+
+  /**
+   * Escapes a string for safe embedding inside a `<script>` element.
+   *
+   * `JSON.stringify` alone is not enough: it does not escape `</`, so a value
+   * containing `</script>` closes the block and turns the rest into markup. Every
+   * `<`, `>` and `&` becomes a Unicode escape, which JSON parses back unchanged.
+   */
+  private static scriptSafe(value: string): string {
+    return JSON.stringify(value)
+      .replace(/</g, '\\u003c')
+      .replace(/>/g, '\\u003e')
+      .replace(/&/g, '\\u0026')
+      // U+2028/U+2029 are valid JSON but break a JavaScript string literal.
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
+  }
+
+  /**
+   * Adds the startup notice to the app shell.
+   *
+   * The API token is deliberately NOT here. It is delivered in the URL fragment by
+   * the desktop window and by `serve.ts` printout, because a document is served to
+   * any unauthenticated caller and would otherwise hand out the credential.
+   *
+   * The script carries the document's CSP nonce. Without it the policy's
+   * `script-src 'self'` refuses an inline block, which is a silent failure: the HTML
+   * test passes because the tag is present, while the browser never runs it and the
+   * warning never reaches the person.
+   */
+  private injectBootstrap(html: string, nonce: string): string {
+    if (!this.startupNotice) return html;
+    const script = `<script nonce="${nonce}">window.__LOOMA_STARTUP_NOTICE__=${WebServer.scriptSafe(this.startupNotice)};</script>`;
+    return html.includes('</head>')
+      ? html.replace('</head>', `${script}</head>`)
+      : `${script}${html}`;
+  }
+
+  private async serveStatic(url: string, res: ServerResponse, headOnly: boolean): Promise<void> {
+    const rel = url === '/' ? 'index.html' : url.replace(/^\/+/, '');
+    // Reject traversal: resolved path must stay inside the static root.
+    const target = normalize(join(this.staticDir, rel));
+    const root = normalize(this.staticDir);
+    if (!isInsideDir(root, target)) { this.send(res, 403, { error: 'forbidden' }); return; }
+
+    let filePath = target;
+    let data: Buffer;
+    try {
+      data = await readFile(filePath);
+    } catch {
+      // SPA fallback: unknown path serves index.html.
+      filePath = join(root, 'index.html');
+      try {
+        data = await readFile(filePath);
+      } catch {
+        this.send(res, 404, { error: 'not built yet: run `pnpm run build:ui`' });
+        return;
+      }
+    }
+    const ext = extname(filePath).toLowerCase();
+    const isHtml = (MIME[ext] ?? '').includes('text/html');
+    // One nonce per document, shared by the policy header and the script it permits.
+    const nonce = newNonce();
+    if (isHtml) data = Buffer.from(this.injectBootstrap(data.toString('utf8'), nonce), 'utf8');
+    res.writeHead(200, {
+      'content-type': MIME[ext] ?? 'application/octet-stream',
+      'content-length': data.length,
+      ...SECURITY_HEADERS,
+      'content-security-policy': contentSecurityPolicy(nonce),
+    });
+    res.end(headOnly ? undefined : data);
+  }
+}

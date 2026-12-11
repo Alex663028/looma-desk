@@ -1,0 +1,37 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    // Electron's ESM loader does not expose main-process classes as named exports,
+    // so the main process is compiled to CommonJS. A `package.json` with
+    // {"type":"commonjs"} is written into the output directory by the build script
+    // so these files are not interpreted as ESM by the root "type": "module".
+    "module": "CommonJS",
+    "moduleResolution": "Node10",
+    "esModuleInterop": true,
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": true,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true,
+    "noEmit": false,
+    "outDir": "dist/electron",
+    "rootDir": "src",
+    "lib": ["ES2022"],
+    "types": ["node", "electron"],
+    "sourceMap": false,
+    "declaration": false
+  },
+  "include": [
+    "src/contracts/**/*",
+    "src/core/**/*",
+    "src/host/**/*",
+    "src/shell/**/*"
+  ],
+  "exclude": [
+    "src/renderer/**/*",
+    // ESM command-line entry points; they use import.meta and top-level await and
+    // are not part of the CommonJS Electron bundle.
+    "src/host/serve.ts",
+    "src/host/main.ts"
+  ]
+}

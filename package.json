@@ -1,0 +1,51 @@
+{
+  "name": "looma-desk",
+  "version": "0.5.0",
+  "private": true,
+  "type": "module",
+  "description": "Local-first desktop control plane for a team of AI agents",
+  "license": "Apache-2.0",
+  "author": "Looma Desk contributors",
+  "main": "dist/electron/main.cjs",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/host/serve.ts",
+    "start:remote": "node src/host/serve.ts --remote",
+    "desktop": "pnpm run build:ui && pnpm run build:main && electron .",
+    "build:icon": "node scripts/make-icon.mjs",
+    "build:main": "node scripts/build-main.mjs",
+    "build:ui": "vite build",
+    "dist": "pnpm run build:icon && pnpm run build:ui && pnpm run build:main && electron-builder --win --config electron-builder.yml",
+    "dist:dir": "pnpm run build:icon && pnpm run build:ui && pnpm run build:main && electron-builder --win --dir --config electron-builder.yml",
+    "dist:nsis": "pnpm run build:icon && pnpm run build:ui && pnpm run build:main && electron-builder --win nsis --config electron-builder.yml",
+    "verify:icon": "node scripts/verify-icon.mjs",
+    "verify:bundle": "node scripts/verify-desktop-bundle.mjs",
+    "test": "node --test --test-isolation=none tests/*.test.ts",
+    "compliance": "node scripts/compliance-check.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.base.json",
+    "typecheck:ui": "tsc --noEmit -p tsconfig.renderer.json",
+    "typecheck:desktop": "tsc --noEmit -p tsconfig.desktop.json",
+    "verify": "node scripts/compliance-check.mjs && node --test --test-isolation=none tests/*.test.ts && tsc --noEmit -p tsconfig.base.json && tsc --noEmit -p tsconfig.renderer.json && tsc --noEmit -p tsconfig.desktop.json && node scripts/verify-icon.mjs && node scripts/verify-desktop-bundle.mjs",
+    "verify:live": "node scripts/smoke-model-live.mjs && node scripts/smoke-remote-live.mjs && node scripts/smoke-mobile-live.mjs",
+    "verify:all": "pnpm run verify && pnpm run verify:bundle && pnpm run verify:live"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "rollup": "^4.68.8",
+    "selfsigned": "^5.5.0",
+    "typescript": "^5.9.0",
+    "vite": "^7.3.8"
+  }
+}

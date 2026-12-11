@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": true,
+    "verbatimModuleSyntax": true,
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "lib": ["ES2023", "DOM"],
+    "types": ["node"]
+  },
+  "include": [
+    "src/contracts/**/*",
+    "src/core/**/*",
+    "src/shell/lifecycle.ts",
+    "src/shell/runtime-bundle.ts",
+    "src/shell/preload.ts",
+    "tests/**/*"
+  ]
+}

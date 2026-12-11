@@ -1,0 +1,22 @@
+{
+  "//": "把此文件放到数据目录下，改名为 agent-catalog.json，即可在「商店」里看到你自己的条目。",
+  "//1": "数据目录：Windows 是 %APPDATA%\\looma-desk\\",
+  "//2": "kind 为 npm 才能自动安装；manual 只做检测。binary 必须是命令名，不能是路径。",
+  "//3": "文件里的条目一律标记为「未验证」，安装前会先显示确切命令让你确认。",
+  "//4": "versionArgs 只能是不含 shell 特殊字符（\" & | < > ^ % 换行）的普通参数，否则该条目会被拒绝。",
+  "agents": [
+    {
+      "id": "example-agent",
+      "name": "示例智能体",
+      "publisher": "你的名字",
+      "description": "这是模板。复制一份改成你实际要装的 CLI。",
+      "kind": "npm",
+      "packageName": "@your-scope/your-cli",
+      "binary": "your-cli",
+      "versionArgs": ["--version"],
+      "license": "MIT",
+      "homepage": "https://example.com",
+      "notes": "请先到官方文档确认包名，再取消注释使用。"
+    }
+  ]
+}
