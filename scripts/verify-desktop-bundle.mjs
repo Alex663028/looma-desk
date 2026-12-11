@@ -14,6 +14,10 @@ const root = resolve(here, '..');
 const require_ = createRequire(import.meta.url);
 
 let failures = 0;
+// "not built" must never be reported as "broken": `dist:dir` and `dist` are separate
+// steps, so a checkout without packaging output is a SKIP unless a release machine
+// demands the artifacts exist.
+const requireDistributables = process.env['LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES'] === '1';
 const check = (label, ok, detail = '') => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail ? ` — ${detail}` : ''}`);
   if (!ok) failures += 1;
@@ -49,14 +53,23 @@ if (existsSync(rendererIndex)) {
 }
 
 // --- 3. electron-builder output ---------------------------------------------
-const exe = join(root, 'release', 'win-unpacked', 'Looma Desk.exe');
-const asar = join(root, 'release', 'win-unpacked', 'resources', 'app.asar');
-const packagedRenderer = join(root, 'release', 'win-unpacked', 'resources', 'renderer', 'index.html');
-check('packaged executable exists', existsSync(exe),
-  existsSync(exe) ? `${Math.round(statSync(exe).size / 1024 / 1024)} MB` : 'run `pnpm run dist:dir`');
-check('app.asar exists', existsSync(asar),
-  existsSync(asar) ? `${Math.round(statSync(asar).size / 1024)} KB` : '');
-check('renderer shipped beside the asar', existsSync(packagedRenderer));
+const packagedDir = join(root, 'release', 'win-unpacked');
+const exe = join(packagedDir, 'Looma Desk.exe');
+const asar = join(packagedDir, 'resources', 'app.asar');
+const packagedRenderer = join(packagedDir, 'resources', 'renderer', 'index.html');
+
+if (!existsSync(packagedDir) && !requireDistributables) {
+  // Same policy as the distributables below: an unrun `dist:dir` is not a defect.
+  console.log('SKIP  packaged executable — not built (run `pnpm run dist:dir`)');
+  console.log('SKIP  app.asar — packaged tree not present');
+  console.log('SKIP  renderer shipped beside the asar — packaged tree not present');
+} else {
+  check('packaged executable exists', existsSync(exe),
+    existsSync(exe) ? `${Math.round(statSync(exe).size / 1024 / 1024)} MB` : 'run `pnpm run dist:dir`');
+  check('app.asar exists', existsSync(asar),
+    existsSync(asar) ? `${Math.round(statSync(asar).size / 1024)} KB` : '');
+  check('renderer shipped beside the asar', existsSync(packagedRenderer));
+}
 
 // --- 4. asar payload --------------------------------------------------------
 if (existsSync(asar)) {
@@ -85,7 +98,6 @@ if (existsSync(asar)) {
 // is between "not built" (SKIP) and "built but wrong" (FAIL). Set
 // LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1 on a release machine to demand they exist.
 const releaseDir = join(root, 'release');
-const requireDistributables = process.env['LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES'] === '1';
 const listRelease = async () => {
   if (!existsSync(releaseDir)) return [];
   const { readdirSync } = await import('node:fs');

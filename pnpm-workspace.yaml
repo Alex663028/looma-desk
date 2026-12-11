@@ -1,3 +1,9 @@
+# pnpm 10+ reads settings from this file, not from a "pnpm" field in package.json.
+# Two dependencies legitimately need to run their install script:
+#   esbuild              — places the platform binary Vite uses
+#   electron-winstaller  — prepares the Squirrel tooling used by the NSIS target
+# While either is "false"/unset, `pnpm install` exits 1 with ERR_PNPM_IGNORED_BUILDS
+# and every `pnpm run <script>` fails during its dependency-status check.
 allowBuilds:
-  electron-winstaller: set this to true or false
-  esbuild: set this to true or false
+  electron-winstaller: true
+  esbuild: true
