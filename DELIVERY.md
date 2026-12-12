@@ -3,10 +3,11 @@
 What this is, how to run it, what has been verified, and what is honestly not done.
 
 - **Product:** Looma Desk — a local-first desktop control plane for a team of AI agents.
-- **Repository:** repair pass on branch `main`, currently at `93a50ee` (the sequential repair
-  `5e826dd`, the local-API fix `9e46c98`, and the UI probe fixes `93a50ee`); 229 tracked
-  files. The working tree is clean at that commit, so the artifact rebuild below belongs to a
-  commit rather than to a scratch tree. Tag `pre-fix-snapshot` is the tree as received.
+- **Repository:** repair pass on branch `main`, currently at `e751855` (the UI probe fixes
+  `93a50ee`, the local-API fix `9e46c98`, the sequential repair `5e826dd`, and the evidence
+  update `e751855`); 229 tracked files. The working tree is clean at that commit, so the
+  artifact rebuild below belongs to a commit rather than to a scratch tree. Tag
+  `pre-fix-snapshot` is the tree as received.
 - **Code:** 128 source files / 20,325 non-blank lines · 45 test files / 10,662 non-blank lines.
 - **Tests:** 635 run, 635 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-12) ·
   five TypeScript projects typecheck clean (`base`, `renderer`, `desktop`, `electron`/host,
@@ -15,11 +16,12 @@ What this is, how to run it, what has been verified, and what is honestly not do
   (Node 24.22.3) for the desktop app; `node scripts/verify-runtime.mjs` proves both.
 - **Compliance:** `docs/compliance/EVIDENCE.md` maps every claim to the command that
   reproduces it; the legal items that remain are listed there too.
-- **Artifacts:** `release/` holds a build of the committed tree — `dist:release` was re-run on
-  2026-12-12 after the UI probe fixes (commit `93a50ee`) and `SHA256SUMS.txt` was regenerated
-  from those bytes. All three Windows distributables exist by exact name, the strict bundle
-  gate, the strict checksum gate and the full clean-checkout `pnpm run verify:release` pass.
-  They are still **unsigned**, and `verify:live` is still unrun (paid keys, physical phone).
+- **Artifacts:** `release/` holds a build of the committed code — `dist:release` was re-run on
+  2026-12-12 from `93a50ee` (source identical to `e751855`) and `SHA256SUMS.txt` was
+  regenerated from those bytes. All three Windows distributables exist by exact name, the
+  strict bundle gate, the strict checksum gate and the full clean-checkout
+  `pnpm run verify:release` pass. They are still **unsigned**, and `verify:live` is still
+  unrun (paid keys, physical phone).
 
 ---
 
@@ -40,10 +42,10 @@ clear inherited `ELECTRON_RUN_AS_NODE=1` and stale certificate variables first.
 
 The distributables in `release/` — `Looma Desk-0.5.0-portable.exe` (106 MB),
 `Looma Desk-0.5.0-x64.zip` (147 MB) and `Looma Desk-0.5.0-x64.exe` (116 MB) — were rebuilt
-from commit `93a50ee` on 2026-12-12 and pass the strict gate in §4; the ZIP and portable
-executables were booted and smoke-passed in earlier rounds of this tree's ancestry, and the
-freshly built unpacked tree re-passed the smoke probe. The final installer/portable/ZIP boot
-probes for these exact bytes are listed in `VERIFICATION.md`.
+from commit `93a50ee` on 2026-12-12 and pass the strict gate in §4; the freshly built
+unpacked tree re-passed the smoke probe. The ZIP and portable executables were booted and
+smoke-passed in earlier rounds of this tree's ancestry; the boot probes for these exact
+bytes are listed in `VERIFICATION.md`.
 `release/win-unpacked/` is intermediate, git-ignored build output, not a deliverable.
 
 Their SHA-256 values (`release/SHA256SUMS.txt`):
