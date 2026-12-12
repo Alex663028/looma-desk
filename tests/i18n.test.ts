@@ -115,7 +115,7 @@ test('i18n: every key used in the interface exists in both dictionaries', () => 
 test('i18n: dynamic key families are complete', () => {
   const known = new Set(allKeys());
   // These are built with a template literal, so a plain scan cannot see them.
-  for (const pane of ['conversations', 'agents', 'models', 'skills', 'memory', 'remote', 'usage', 'settings']) {
+  for (const pane of ['conversations', 'agents', 'store', 'models', 'skills', 'memory', 'remote', 'usage', 'settings']) {
     assert.ok(known.has(`app.pane.${pane}`), `app.pane.${pane}`);
   }
   for (const group of ['go', 'conversation', 'agent', 'model', 'remote', 'app']) {
@@ -123,6 +123,37 @@ test('i18n: dynamic key families are complete', () => {
   }
   for (const scope of ['session', 'long-term', 'persona', 'shared']) {
     assert.ok(known.has(`memory.scope.${scope}`), `memory.scope.${scope}`);
+  }
+  for (const state of ['idle', 'running', 'awaiting-input', 'blocked', 'paused', 'archived', 'unknown']) {
+    assert.ok(known.has(`state.${state}`), `state.${state}`);
+  }
+  for (const state of ['idle', 'running', 'awaiting-input', 'blocked', 'paused', 'archived']) {
+    assert.ok(known.has(`format.agentState.${state}`), `format.agentState.${state}`);
+  }
+  for (const reason of ['no-speaker', 'turn-limit', 'budget', 'timeout', 'cancelled', 'completed', 'adapter-blocked']) {
+    assert.ok(known.has(`format.stop.${reason}`), `format.stop.${reason}`);
+  }
+  for (const action of ['installed', 'updated', 'removed']) {
+    assert.ok(known.has(`store.notice.${action}`), `store.notice.${action}`);
+  }
+  for (const phase of ['pairing', 'handshake']) {
+    assert.ok(known.has(`mobile.phase.${phase}`), `mobile.phase.${phase}`);
+  }
+  for (const code of [
+    'identityRead', 'identityKey', 'identityMissing', 'identityFingerprint', 'identityChanged',
+    'pairingRefused', 'handshakeRefused', 'identityChangedMid', 'identityProof', 'phoneRejected',
+    'deviceMismatch', 'sessionLifetime',
+  ]) {
+    assert.ok(known.has(`mobile.error.${code}`), `mobile.error.${code}`);
+  }
+  for (const capability of [
+    'roster.read', 'group.read', 'group.send', 'approval.resolve', 'artifact.read',
+    'screen.view', 'input.control', 'device.pair', 'device.revoke', 'session.handshake',
+  ]) {
+    assert.ok(known.has(`remote.capability.${capability}`), `remote.capability.${capability}`);
+  }
+  for (const outcome of ['allowed', 'denied']) {
+    assert.ok(known.has(`remote.outcome.${outcome}`), `remote.outcome.${outcome}`);
   }
 });
 

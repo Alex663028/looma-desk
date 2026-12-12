@@ -64,6 +64,14 @@ export class AuditLog {
     return [...this.records];
   }
 
+  /** Correct an authorization row when the authorized dispatch itself fails. */
+  update(id: Identifier, changes: Partial<Pick<AuditRecord, 'outcome' | 'detail'>>): void {
+    const record = this.records.find((r) => r.id === id);
+    if (!record) return;
+    if (changes.outcome !== undefined) record.outcome = changes.outcome;
+    if (changes.detail !== undefined) record.detail = changes.detail;
+  }
+
   restore(records: AuditRecord[]): void {
     this.records = records.slice(-MAX_AUDIT_RECORDS);
   }

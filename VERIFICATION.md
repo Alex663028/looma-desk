@@ -1,24 +1,112 @@
 # Verification evidence
 
-Runtime: Node v24.23.0 on Windows. TypeScript 5.9.3, React 19.3.1, Vite 7.3.8.
+Runtime for the current repair pass: Node v26.12.1 on Windows, pnpm 11.22.0,
+TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3).
 
 > **How to read this file.** Every row is a command that was actually run, and the
 > numbers are copied from its output. A row is only true of the tree it was run
-> against, so each section records the date it was measured. If a command's output
-> disagrees with this file, the command wins — re-run it.
+> against. If a command's output disagrees with this file, the command wins — re-run it.
 >
-> Distributable artifacts (`zip`, `portable`, `nsis`) are produced by `pnpm run dist`,
-> which is a separate step from `pnpm run dist:dir`. Their absence on a working tree
-> is reported as **SKIP**, not FAIL, unless `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1` is
-> set — that is what a release machine should set.
+> Source verification deliberately does **not** inspect `release/`. Artifact checks run
+> after packaging and use `--require-distributables` (or
+> `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
+> post-build step, not part of `pnpm run verify`.
 
-## 2026-12-12 — hardening pass (current tree)
+## 2026-12-12 — sequential repair pass (current tree)
 
-> This is the authoritative section. Every section below it is a record of the tree as
-> it stood on that date; where a number disagrees with this one, this one is current.
+This is the authoritative section for the uncommitted repair tree at HEAD `53b61af`.
+The working tree is dirty; the existing `release/` artifacts predate these changes.
 
-Environment: Windows, Node v24.18.0, Electron 45.4.1 (bundled Node 24.22.3, pinned by
-the lockfile), TypeScript 5.9.3.
+| Check | Command | Result |
+|---|---|---|
+| Compliance | `node scripts/compliance-check.mjs` | **PASS** — 220 files scanned, 15 declared dependencies attested, 2 built-in catalogue entries |
+| Storage runtime | `node scripts/verify-runtime.mjs` | **PASS** — host Node v26.12.1 and Electron 45.4.1 / Node 24.22.3 expose `node:sqlite`; Electron version lockfile-pinned |
+| Complete source gate | `pnpm run verify` | **PASS**, exit 0 — compliance, runtime, tests, five typechecks and icon |
+| Isolated behaviour suite | `node --test tests/*.test.ts` | **PASS — 633 tests, 633 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo**, 1531.9112 ms |
+| Typechecks | five `tsc --noEmit` projects in `verify` | **PASS** — `base`, `renderer`, `desktop`, `electron` (CJS host) and `node` (ESM entry points) |
+| Icon | `node scripts/make-icon.mjs && node scripts/verify-icon.mjs` | **PASS** — 512×512 PNG, 7 ICO entries, 74 sampled colours |
+| Source + compiled bundles | `pnpm run verify:source` | **PASS**, exit 0 — compliance, runtime, 633 tests, five typechecks, icon, `vite build` (477 ms), `build:main` (1196 KB) and the bundle gate |
+| Fresh release artifacts + checksums | `pnpm run dist:release`, `node scripts/checksum-release.mjs --require-all`, `node scripts/verify-checksums.mjs --require-distributables`, `node scripts/verify-desktop-bundle.mjs --require-distributables` | **PASS** — all three artifacts rebuilt from the verified tree; manifest is LF/no-BOM and matches all three hashes (see below) |
+| Artifact boot probes | extracted ZIP + portable `.exe` + silent installer | **PASS** — `SMOKE PASS` on all three; extracted ZIP answers `GET /` → 200, JS asset → 200, `/api/health` → 200 `{"ok":true}` |
+| Clean-checkout release gate | `pnpm run verify:release` | **PENDING** — the tree is still uncommitted and the gate refuses a dirty checkout by design. `node scripts/verify-release.mjs --artifacts-only` **PASS** |
+
+The suite uses Node's default per-file isolation. The old
+`--test-isolation=none` flag is neither required nor used: locale tests mutate a module
+preference, so sharing one process let one file contaminate another.
+
+### What this pass added to the evidence
+
+- **Release ordering:** tag/version preflight and source verification happen before
+  packaging; asar, ZIP, exact-name, runtime-leftover and checksum checks happen afterward.
+- **Persistence:** injected SQLite commit failures leave changed rows and deletions
+  pending; seen/live state and adopted deletion baselines advance only after a successful
+  commit. Restart recovery is covered.
+- **Remote security:** canonical Ed25519 SPKI keys on both sides, duplicate-key and
+  revoked-key refusal, session/device/public-key binding, strict signed-request shape and
+  timestamp validation, replay rejection, proof throttling, capability default-deny,
+  dispatch-failure audit correction and single oversized-body audit events.
+- **Interface feedback:** store-level asynchronous error capture, panel and global error
+  channels, no stale success notice after failed follow-up work, and drafts cleared only
+  after confirmed success without erasing newly typed text.
+- **Reachability:** rail/keyboard/command-palette navigation shares one implementation;
+  pane-entry loads are guarded; locale initializes before first render; diagnostic
+  copying uses an allow-list and redaction; mobile refresh surfaces partial failures and
+  uses stable error codes instead of parsing translated prose.
+- **Navigation and startup:** desktop navigation compares URL origins and paths, external
+  schemes are allow-listed, and smoke mode proves only main/CommonJS loading, host/HTTP
+  startup and renderer serving — not a BrowserWindow or agent process.
+
+Historical sections below remain for traceability. Their counts, artifact hashes and
+packaged observations apply only to the trees named there.
+
+### Release artifacts rebuilt from this tree (2026-12-12, 14:52–14:55)
+
+Built only after the source gate above returned exit 0, so the packaged bytes belong to the
+verified code rather than to an earlier tree.
+
+| Step | Command | Result |
+|---|---|---|
+| Packaging | `pnpm run dist:release` | **PASS**, exit 0 — `Looma Desk-0.5.0-x64.zip` 153,732,767 B, `Looma Desk-0.5.0-x64.exe` (NSIS) 121,729,794 B, `Looma Desk-0.5.0-portable.exe` 110,715,061 B |
+| Manifest | `node scripts/checksum-release.mjs --require-all` | **PASS** — three entries, LF, no BOM |
+| Strict bundle gate | `node scripts/verify-desktop-bundle.mjs --require-distributables` | **PASS** — 22/22 checks, no SKIPs (asar 1620 KB, no `node_modules`, no runtime state, ZIP carries renderer + asar) |
+| Checksum gate | `node scripts/verify-checksums.mjs --require-distributables` | **PASS** — 13/13, hashes match the bytes on disk |
+| Release gate | `node scripts/verify-release.mjs --artifacts-only` | **PASS** — bundle, asar, zip layout and SHA-256 manifest |
+| Checksums, read the way a stranger reads them | `cd release && sha256sum -c SHA256SUMS.txt` | **PASS** — 3/3 `OK` |
+| Packaged app, from the extracted ZIP | launched `Looma Desk.exe --no-sandbox --disable-gpu` with the smoke environment | **PASS** — `SMOKE PASS`, `packaged true`, host + web server started, renderer served from `resources/renderer` |
+| Renderer actually served | same launch, `GET` on its loopback port | **PASS** — `/` → `200 text/html` (397 B), `./assets/index-*.js` → `200` (378,817 B), `/api/health` → `200 {"ok":true}` |
+| Portable executable | `Looma Desk-0.5.0-portable.exe` with the smoke environment | **PASS** — extracts to `%TEMP%`, `SMOKE PASS` |
+| NSIS installer, end to end | `...x64.exe /S /currentuser /D=<dir>` → installed `Looma Desk.exe` smoke → `Uninstall Looma Desk.exe /S` | **PASS** — installed tree boots (`SMOKE PASS`); uninstall removed the directory, the desktop shortcut, the start-menu shortcut and the `HKCU` uninstall entry |
+
+`release/SHA256SUMS.txt` for this build:
+
+```
+7ad932cb096fae19a5ea174413154cdd5fcb5feeab6f6e924e46bc0710f48452  Looma Desk-0.5.0-x64.exe
+c095f03fa964527460441e93ab230527d3d6830e887cfd825af93c546136d47c  Looma Desk-0.5.0-x64.zip
+1920d1db2d1edb631af2fe6e79f437ecf8fb247f1a1923b081aa15b6120ea4a9  Looma Desk-0.5.0-portable.exe
+```
+
+Three things cost time here and are worth writing down:
+
+- **A second launch hangs on the single-instance lock.** Running the smoke probe while another
+  copy of the app was still alive produced no report and a 120 s timeout; the same command
+  passes instantly once no `Looma Desk.exe` process remains. Kill leftovers between probes.
+- **`ELECTRON_RUN_AS_NODE=1` in the shell breaks a direct launch** with
+  `bad option: --no-sandbox` — the same trap already recorded below for the packaged window.
+  Every probe therefore spawns the exe from Node with that variable and `NODE_EXTRA_CA_CERTS`
+  deleted.
+- **NSIS `/D=` needs a native path with backslashes.** `--no-sandbox` is passed through the
+  installer's own argument parser, and a forward-slash `/D` path concatenated its last
+  segments (`...\looma-install` + `app2` → `...\looma-installapp2`), which looks exactly like
+  “the installer ignored `/D`”. It had not.
+
+**Not run:** `pnpm run verify:release` without `--artifacts-only`. It refuses the uncommitted
+tree on purpose; that refusal is the gate working, not a defect to route around. The live
+smokes (`verify:live`) also remain unrun, as stated above.
+
+## 2026-12-12 — earlier release-gate and hardening evidence (historical)
+
+> These rows predate the persistence, remote-security, UI and reachability repairs above.
+> They are not final-tree acceptance evidence.
 
 | # | Check | Command | Result |
 |---|---|---|---|
@@ -90,17 +178,15 @@ Fixes:
    `[System.IO.File]::WriteAllText(..., UTF8Encoding($false))` with `` `n `` line
    endings, so the next release cannot regress. A `node scripts/verify-checksums.mjs`
    step follows it in the workflow.
-3. `scripts/verify-checksums.mjs` is now part of `pnpm run verify`: it fails on a BOM,
-   on CRLF, on an unparseable line, on a missing file and on a hash mismatch — the
-   five ways this file can be wrong while looking right.
+3. The earlier gate made `scripts/verify-checksums.mjs` part of `pnpm run verify`.
+   The sequential repair moved it back to a **post-build** release step: a source-only
+   checkout has no artifacts. It still fails on a BOM, on CRLF, on an unparseable line,
+   on a missing file and on a hash mismatch — the five ways this file can be wrong
+   while looking right.
 
-One more, not a defect but worth knowing before cutting a release: the artifacts in
-`release/` correspond to `73e75ed`. Everything added after it (`scripts/`, the CI
-workflow, `package.json`'s script list) does not change runtime behaviour — `scripts/`
-never enters the package — but `package.json` does ship inside `app.asar`, so a release
-should be re-packaged from the tag rather than reused.
-
-## 2026-12-12 — packaging, window and runtime closure (pre-hardening)
+One more historical note: the artifacts then in `release/` corresponded to `73e75ed`.
+They predate the sequential repair tree. Later changes include runtime code, so those
+artifacts must be rebuilt rather than reused.
 
 ## 2026-12-12 — packaging, window and runtime closure (pre-hardening)
 
@@ -119,7 +205,7 @@ as unverified: reaching a real packaged window, the storage runtime question, an
 | 8 | Icon | `node scripts/verify-icon.mjs` | **PASS** — 512×512, 74 colours, 7 ICO entries |
 | 9 | Desktop packaging | `pnpm run dist:dir` | **PASS** — `release/win-unpacked/Looma Desk.exe` **238 MB**, `app.asar` **1567 KB**, 7 s |
 | 10 | Bundle integrity, strict | `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1 node scripts/verify-desktop-bundle.mjs` | **PASS** — 12/12 checks, no SKIPs |
-| 11 | Packaged app boots its backend | `LOOMA_VERIFY_RUN_PACKAGED=1 …` | **PASS** — `packaged true`, host + web server + lifecycle started, remote gateway off |
+| 11 | Packaged app boots its backend | `LOOMA_VERIFY_RUN_PACKAGED=1 …` | **PASS (historical smoke scope)** — `packaged true`, host + web server started, remote gateway off. The old output said “lifecycle started”; the pure lifecycle state machine was not an agent-process supervisor, and the current smoke path does not instantiate one |
 | 12 | **Packaged window observed** | launched `Looma Desk.exe --no-sandbox`, read `%APPDATA%\looma-desk\startup.log` | **PASS** — pid alive, `MainWindowTitle = Looma Desk`, `Responding = True`; log: `window created` → `dom ready` → `did-finish-load http://127.0.0.1:52868/#looma-token=redacted` → `window shown` |
 | 13 | Packaged backend answers | `GET http://127.0.0.1:<port>/api/health` | **PASS** — `200 {"ok":true}` on the ephemeral port the window loaded |
 | 14 | Remote access, live | `node scripts/smoke-remote-live.mjs` | **PASS** — pairing, signed requests, revoke → `401 device was revoked` on the next call, audit 6 allowed / 1 denied |
@@ -327,7 +413,8 @@ PASS  renderer bundle is substantial — 249 KB
 PASS  packaged executable exists — 238 MB
 PASS  app.asar exists — 1314 KB
 PASS  renderer shipped beside the asar
-PASS  packaged app boots its backend — host + web server + lifecycle started
+PASS  packaged app boots its backend — host + web server started
+      (the historical output also said "lifecycle started"; no agent process was started)
       packaged        true
       remote gateway  off (correct: requires an explicit action)
 
@@ -501,7 +588,7 @@ Cost was re-derived by hand and matches exactly:
 | **round controls** | `round-controls.test.ts` | 12 | the reply's own question is the retry trigger, second-press stop with an expiring window, `groupStop` payload, **retry uses a fresh event id**, concurrent timeline reads, and the three export sentences (written / ready / empty) |
 | **backup** | `backup.test.ts` | 12 | provider headers and in-URL credentials removed by construction, counts, sortable filenames, **same-second exports do not overwrite**, empty workspace refused, stored key absent from the archive, channel absent from both gateways |
 
-Total: **82 tests, 82 passing** — a historical count from the first three milestones. The current number is 538 and is recorded in the section at the top of this file; the table above is kept as history, not as the present state.
+Total: **82 tests, 82 passing** — a historical count from the first three milestones. The current repair-tree result is **633/633**, recorded in the section at the top of this file; the table above is kept as history, not as the present state.
 
 ## What M3 added over M2
 

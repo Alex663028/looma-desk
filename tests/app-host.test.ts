@@ -7,6 +7,8 @@ import { AppHost, HostError } from '../src/host/app-host.ts';
 import { AgentInstaller, type CommandRunner } from '../src/core/agents/agent-installer.ts';
 import { runHeadlessSmoke } from '../src/host/main.ts';
 import { IPC_CHANNELS } from '../src/contracts/ipc.ts';
+import { generateIdentity } from '../src/core/remote/device-identity.ts';
+import type { TrustedDevice } from '../src/contracts/domain.ts';
 
 function tempDb(): string {
   return join(mkdtempSync(join(tmpdir(), 'looma-host-')), 'state.sqlite');
@@ -80,6 +82,45 @@ test('M2: save → close → reopen → restore keeps state', async () => {
   assert.equal(replay.reason, 'completed');
   h2.close();
   rmSync(path, { force: true });
+});
+
+test('host: restore adopts every device row so the first save prunes invalid and duplicate records', async () => {
+  const path = tempDb();
+  const h = new AppHost({ dbPath: path, clock: () => 1_000_000 });
+  try {
+    const keyA = generateIdentity(() => 0).publicKey;
+    const keyB = generateIdentity(() => 0).publicKey;
+    const base: Omit<TrustedDevice, 'id' | 'publicKey'> = {
+      label: 'legacy phone', pairedAt: 10, lastSeenAt: 10, revoked: false, grants: ['roster.read'],
+    };
+    // Legacy row ids and the device id inside data could differ. Keep them
+    // distinct so restore must adopt every on-disk row id, not just logical ids.
+    const rows: { rowId: string; data: TrustedDevice }[] = [
+      { rowId: 'row-shared-old', data: { ...base, id: 'dev-shared', publicKey: keyA } },
+      // This row collides with the older key-A record in restore's id pass.
+      { rowId: 'row-shared-new', data: { ...base, id: 'dev-shared', publicKey: keyB, pairedAt: 20, lastSeenAt: 20 } },
+      { rowId: 'row-key-a', data: { ...base, id: 'dev-key-a', publicKey: keyA } },
+      { rowId: 'row-invalid', data: { ...base, id: 'dev-invalid', publicKey: `${keyA}=` } },
+      // A legacy revoked duplicate is not exposed by trustedDevices(), but its
+      // row id must still be adopted so the first save removes it.
+      { rowId: 'row-revoked', data: { ...base, id: 'dev-revoked', publicKey: keyB, pairedAt: 5, lastSeenAt: 5, revoked: true } },
+    ];
+    for (const row of rows) h.db.put('paired_devices', row.rowId, row.data);
+
+    h.restore();
+    assert.deepEqual(h.remote.trustedDevices().map((d) => d.id), ['dev-shared', 'dev-key-a']);
+    assert.equal(h.db.count('paired_devices'), rows.length, 'restore validates in memory before changing disk');
+    h.save();
+    assert.equal(h.db.count('paired_devices'), 2, 'the first save removes every discarded legacy row');
+    assert.deepEqual(
+      h.db.list<TrustedDevice>('paired_devices').map((d) => d.id).sort(),
+      ['dev-key-a', 'dev-shared'],
+      'the first save deletes discarded rows without deleting the surviving devices',
+    );
+  } finally {
+    h.close();
+    rmSync(path, { force: true });
+  }
 });
 
 test('budget: usage summary exposes group usage and hard stops across restart', async () => {
@@ -274,7 +315,7 @@ test('M2: pairing is an explicit desktop action and produces an auditable device
   const challenge = h.beginPairing();
   assert.ok(challenge);
   const paired = await h.dispatch(IPC_CHANNELS.remotePair, {
-    code: 'PAIR1234', label: 'phone', publicKey: 'A'.repeat(43),
+    code: 'PAIR1234', label: 'phone', publicKey: generateIdentity(() => 0).publicKey,
   }) as { deviceId: string };
   assert.ok(paired.deviceId);
   assert.equal((await h.dispatch(IPC_CHANNELS.remoteStatus, undefined) as { devices: number }).devices, 1);

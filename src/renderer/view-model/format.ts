@@ -1,5 +1,6 @@
 // Pure formatting helpers. Machine values must look machine-made and be formatted
 // consistently everywhere, so every pane routes through these functions.
+import { t } from './i18n.ts';
 
 export function formatCost(usd: number): string {
   if (!Number.isFinite(usd)) return '—';
@@ -19,28 +20,29 @@ export function formatTokens(n: number): string {
 export function formatRelativeTime(at: number, now: number): string {
   const delta = Math.max(0, now - at);
   const s = Math.floor(delta / 1000);
-  if (s < 5) return 'just now';
-  if (s < 60) return `${s}s ago`;
+  if (s < 5) return t('time.justNow');
+  if (s < 60) return t('time.secondsAgo', { n: s });
   const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ago`;
+  if (m < 60) return t('time.minutesAgo', { n: m });
   const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ago`;
+  if (h < 24) return t('time.hoursAgo', { n: h });
   const d = Math.floor(h / 24);
-  if (d < 30) return `${d}d ago`;
+  if (d < 30) return t('time.daysAgo', { n: d });
   return new Date(at).toISOString().slice(0, 10);
 }
 
-const STATE_LABEL: Record<string, string> = {
-  idle: 'Idle',
-  running: 'Running',
-  'awaiting-input': 'Awaiting input',
-  blocked: 'Blocked',
-  paused: 'Paused',
-  archived: 'Archived',
+const STATE_KEYS: Record<string, string> = {
+  idle: 'format.agentState.idle',
+  running: 'format.agentState.running',
+  'awaiting-input': 'format.agentState.awaiting-input',
+  blocked: 'format.agentState.blocked',
+  paused: 'format.agentState.paused',
+  archived: 'format.agentState.archived',
 };
 
 export function formatAgentState(state: string): string {
-  return STATE_LABEL[state] ?? state;
+  const key = STATE_KEYS[state];
+  return key ? t(key) : state;
 }
 
 // Semantic status vocabulary: one mapping used by badges, rows, charts and logs.
@@ -57,17 +59,19 @@ export function toneForAgentState(state: string): 'neutral' | 'active' | 'attent
   return STATE_TONE[state] ?? 'neutral';
 }
 
+const STOP_REASON_KEYS: Record<string, string> = {
+  'no-speaker': 'format.stop.no-speaker',
+  'turn-limit': 'format.stop.turn-limit',
+  budget: 'format.stop.budget',
+  timeout: 'format.stop.timeout',
+  cancelled: 'format.stop.cancelled',
+  completed: 'format.stop.completed',
+  'adapter-blocked': 'format.stop.adapter-blocked',
+};
+
 export function formatStopReason(reason: string): string {
-  const map: Record<string, string> = {
-    'no-speaker': 'No eligible speaker',
-    'turn-limit': 'Turn limit reached',
-    budget: 'Budget reached',
-    timeout: 'Timed out',
-    cancelled: 'Cancelled',
-    completed: 'Completed',
-    'adapter-blocked': 'Runtime blocked',
-  };
-  return map[reason] ?? reason;
+  const key = STOP_REASON_KEYS[reason];
+  return key ? t(key) : reason;
 }
 
 export function truncate(text: string, max: number): string {
@@ -76,8 +80,8 @@ export function truncate(text: string, max: number): string {
 }
 
 export function authorLabel(author: { kind: string; agentId?: string }, agentNames: Record<string, string>): string {
-  if (author.kind === 'human') return 'You';
-  if (author.kind === 'system') return 'System';
+  if (author.kind === 'human') return t('groups.you');
+  if (author.kind === 'system') return t('groups.system');
   if (author.agentId) return agentNames[author.agentId] ?? author.agentId;
-  return 'Agent';
+  return t('mobile.agentFallback');
 }

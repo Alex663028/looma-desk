@@ -3,6 +3,7 @@ import type { MemoryRecord, MemoryScope, Identifier } from '../../contracts/doma
 import { Badge, Button, Card, EmptyState, Field } from '../components/primitives.tsx';
 import { formatRelativeTime, truncate } from '../view-model/format.ts';
 import { t } from '../view-model/i18n.ts';
+import { performAction } from '../view-model/action-feedback.ts';
 
 const SCOPES: MemoryScope[] = ['session', 'long-term', 'persona', 'shared'];
 
@@ -21,14 +22,34 @@ export function MemoryPanel({
 }: {
   memories: MemoryRecord[];
   now: number;
-  onWrite: (text: string, scope: string) => void;
+  onWrite: (text: string, scope: string) => void | Promise<unknown>;
   onForget: (recordId: Identifier) => void;
 }): React.ReactElement {
   const [text, setText] = React.useState('');
   const [scope, setScope] = React.useState<MemoryScope>('long-term');
   const [filter, setFilter] = React.useState<'all' | MemoryScope>('all');
+  const [saving, setSaving] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
 
   const visible = filter === 'all' ? memories : memories.filter((m) => m.scope === filter);
+
+  async function save(): Promise<void> {
+    const value = text.trim();
+    if (!value || saving) return;
+    setError(null);
+    setSaving(true);
+    try {
+      await performAction(
+        () => onWrite(value, scope),
+        // Only discard the draft after the host has persisted it. Text typed while
+        // the request was in flight belongs to the next draft and is not cleared.
+        () => setText((current) => current.trim() === value ? '' : current),
+        setError,
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
     <div className="panel">
@@ -95,12 +116,13 @@ export function MemoryPanel({
             rows={3}
           />
         </Field>
+        {error && <p className="hint hint--danger" role="alert">{error}</p>}
         <Button
           variant="primary"
-          disabled={text.trim().length === 0}
-          onClick={() => { onWrite(text.trim(), scope); setText(''); }}
+          disabled={saving || text.trim().length === 0}
+          onClick={() => { void save(); }}
         >
-          {t('memory.save')}
+          {saving ? t('common.saving') : t('memory.save')}
         </Button>
       </Card>
     </div>

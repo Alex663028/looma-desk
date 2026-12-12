@@ -20,7 +20,19 @@
 
 ```sh
 pnpm install
-pnpm run verify      # compliance + tests + typecheck
+pnpm run verify        # source gate: compliance + runtime + tests + five typechecks + icon
+pnpm run verify:source # also build UI/main and check the compiled bundles
+```
+
+`verify` never requires `dist/` or `release/`, so it works on a clean checkout.
+Packaging runs its own strict post-build checks (`asar` payload, ZIP contents, runtime
+leftovers and all three Windows artifacts). For a release from a clean, committed tree:
+
+```sh
+pnpm run verify:source
+pnpm run dist:release
+node scripts/checksum-release.mjs --require-all
+pnpm run verify:release
 ```
 
 For a focused run:

@@ -33,6 +33,16 @@ function fromBase64Url(text: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+const ED25519_SPKI_PREFIX = [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
+
+/** Exact wire form accepted by the desktop: canonical base64url of Ed25519 SPKI DER. */
+export function isEd25519PublicKey(encoded: string): boolean {
+  if (typeof encoded !== 'string' || !/^[A-Za-z0-9_-]{59}$/.test(encoded)) return false;
+  const der = fromBase64Url(encoded);
+  if (der.length !== 44 || toBase64Url(der) !== encoded) return false;
+  return ED25519_SPKI_PREFIX.every((byte, index) => der[index] === byte);
+}
+
 export function isEd25519Available(): boolean {
   return typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.subtle !== 'undefined';
 }
@@ -54,6 +64,7 @@ export async function createIdentity(): Promise<BrowserIdentity> {
 
 /** Matches the desktop's fingerprint format: 4 groups of 4 hex chars. */
 export async function fingerprintOf(publicKeyB64Url: string): Promise<string> {
+  if (!isEd25519PublicKey(publicKeyB64Url)) throw new PhoneCryptoError('public key must be a canonical Ed25519 SPKI key');
   const der = fromBase64Url(publicKeyB64Url);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', der));
   const hex = [...digest.subarray(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
@@ -68,6 +79,7 @@ export async function signBytes(identity: BrowserIdentity, message: string): Pro
 
 export async function verifyBytes(publicKeyB64Url: string, message: string, signatureB64Url: string): Promise<boolean> {
   try {
+    if (!isEd25519PublicKey(publicKeyB64Url)) return false;
     const key = await crypto.subtle.importKey(
       'spki',
       fromBase64Url(publicKeyB64Url),

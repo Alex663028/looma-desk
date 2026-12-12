@@ -60,6 +60,7 @@
     "@types/react": "MIT",
     "@types/react-dom": "MIT",
     "vite": "MIT",
+    "esbuild": "MIT",
     "@vitejs/plugin-react": "MIT",
     "rollup": "MIT",
     "electron": "MIT",

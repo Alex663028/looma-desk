@@ -2,6 +2,7 @@
 // collapsing reply references and marking the active round. No React here, so it
 // is fully unit-testable and shared by desktop and phone clients.
 import type { Message, Identifier, Agent, Group } from '../../contracts/domain.ts';
+import { t } from './i18n.ts';
 
 export interface TimelineRow {
   id: Identifier;
@@ -47,15 +48,17 @@ export function projectTimeline(
     else if (m.author.kind === 'agent') kind = 'agent';
     if (m.kind === 'tool-call' || m.kind === 'tool-result') kind = 'tool';
 
-    let author = 'System';
-    if (m.author.kind === 'human') author = 'You';
+    let author = t('groups.system');
+    if (m.author.kind === 'human') author = t('groups.you');
     else if (m.author.kind === 'agent') author = names[m.author.agentId] ?? m.author.agentId;
 
     let usageLabel: string | null = null;
     if (m.usage) {
       const parts: string[] = [];
       if (options.formatTokens) {
-        parts.push(`${options.formatTokens(m.usage.tokensIn)}→${options.formatTokens(m.usage.tokensOut)} tok`);
+        parts.push(t('thread.usageTokens', {
+          tokens: `${options.formatTokens(m.usage.tokensIn)}→${options.formatTokens(m.usage.tokensOut)}`,
+        }));
       }
       if (options.formatCost) parts.push(options.formatCost(m.usage.cost));
       usageLabel = parts.length ? parts.join(' · ') : null;
@@ -83,17 +86,17 @@ export function summarizeGroup(
 ): GroupSummary {
   const last = messages.length > 0 ? messages[messages.length - 1] : undefined;
   const parts: string[] = [];
-  if (group.budget.maxTokens !== null) parts.push(`${group.budget.maxTokens} tok cap`);
-  if (group.budget.maxCost !== null) parts.push(`${formatCost(group.budget.maxCost)} cap`);
-  if (group.budget.maxTurns !== null) parts.push(`${group.budget.maxTurns} turns`);
+  if (group.budget.maxTokens !== null) parts.push(t('thread.tokenCap', { n: group.budget.maxTokens }));
+  if (group.budget.maxCost !== null) parts.push(t('thread.costCap', { cost: formatCost(group.budget.maxCost) }));
+  if (group.budget.maxTurns !== null) parts.push(t('thread.turnCap', { n: group.budget.maxTurns }));
   return {
     id: group.id,
     title: group.title,
     memberCount: group.members.length,
     messageCount: messages.length,
     lastActivityAt: last ? last.createdAt : null,
-    lastPreview: last ? last.body.slice(0, 100) : 'No messages yet',
-    budgetLabel: parts.length > 0 ? parts.join(' · ') : 'No budget cap',
+    lastPreview: last ? last.body.slice(0, 100) : t('groups.noMessages'),
+    budgetLabel: parts.length > 0 ? parts.join(' · ') : t('thread.noBudgetCap'),
   };
 }
 

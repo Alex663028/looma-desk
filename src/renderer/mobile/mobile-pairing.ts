@@ -1,5 +1,6 @@
 import type { RemoteCapability } from '../../contracts/domain.ts';
 import { parseRemoteCapabilities } from '../../core/remote/remote-capabilities.ts';
+import { t } from '../view-model/i18n.ts';
 import {
   clientChallengeTranscript,
   clientProofTranscript,
@@ -71,12 +72,75 @@ interface HelloBody {
   error?: string;
 }
 
-interface ProofBody {
+export interface ProofBody {
   deviceId?: string;
   sessionToken?: string;
   expiresInMs?: number;
   capabilities?: unknown;
   error?: string;
+}
+
+/**
+ * Stable classification for recovery decisions. The UI must not parse translated
+ * prose (or an English-only regex) to decide whether a pinned identity is unsafe.
+ */
+export type MobileProtocolErrorCode =
+  | 'identity-read'
+  | 'identity-key'
+  | 'identity-missing'
+  | 'identity-fingerprint'
+  | 'identity-changed'
+  | 'pairing-refused'
+  | 'handshake-refused'
+  | 'identity-changed-mid'
+  | 'identity-proof'
+  | 'phone-rejected'
+  | 'device-mismatch'
+  | 'session-lifetime';
+
+const ERROR_KEYS: Record<MobileProtocolErrorCode, string> = {
+  'identity-read': 'mobile.error.identityRead',
+  'identity-key': 'mobile.error.identityKey',
+  'identity-missing': 'mobile.error.identityMissing',
+  'identity-fingerprint': 'mobile.error.identityFingerprint',
+  'identity-changed': 'mobile.error.identityChanged',
+  'pairing-refused': 'mobile.error.pairingRefused',
+  'handshake-refused': 'mobile.error.handshakeRefused',
+  'identity-changed-mid': 'mobile.error.identityChangedMid',
+  'identity-proof': 'mobile.error.identityProof',
+  'phone-rejected': 'mobile.error.phoneRejected',
+  'device-mismatch': 'mobile.error.deviceMismatch',
+  'session-lifetime': 'mobile.error.sessionLifetime',
+};
+
+export class MobileProtocolError extends Error {
+  readonly code: MobileProtocolErrorCode;
+  readonly phase: 'pairing' | 'handshake';
+
+  constructor(
+    code: MobileProtocolErrorCode,
+    phase: 'pairing' | 'handshake' = 'pairing',
+    detail?: string,
+  ) {
+    super(detail ?? t(ERROR_KEYS[code], {
+      phase: t(phase === 'pairing' ? 'mobile.phase.pairing' : 'mobile.phase.handshake'),
+    }));
+    this.name = 'MobileProtocolError';
+    this.code = code;
+    this.phase = phase;
+  }
+}
+
+/** Only these failures invalidate the displayed pin; network/refusal errors do not. */
+export function isMobileIdentityError(error: unknown): boolean {
+  return error instanceof MobileProtocolError && (
+    error.code === 'identity-key'
+    || error.code === 'identity-missing'
+    || error.code === 'identity-fingerprint'
+    || error.code === 'identity-changed'
+    || error.code === 'identity-changed-mid'
+    || error.code === 'identity-proof'
+  );
 }
 
 /**
@@ -91,22 +155,32 @@ export async function fetchServerIdentity(options: {
   baseUrl?: string;
   fetchImpl?: typeof fetch;
   expectedServerKey?: string;
+  phase?: 'pairing' | 'handshake';
 } = {}): Promise<ServerIdentity> {
+  const phase = options.phase ?? 'pairing';
   const fetchImpl = options.fetchImpl ?? fetch;
   const baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '');
   const res = await fetchImpl(`${baseUrl}/identity`, { cache: 'no-store' });
-  const body = await readJson<IdentityBody>(res, 'cannot read the computer identity');
+  const body = await readJson<IdentityBody>(res, 'identity-read', phase);
   const publicKey = body.identity?.publicKey;
   const fingerprint = body.identity?.fingerprint;
   if (!res.ok || typeof publicKey !== 'string' || publicKey.length === 0
     || typeof fingerprint !== 'string' || fingerprint.length === 0) {
-    throw new Error(body.error ?? 'the computer did not present an identity');
+    throw new MobileProtocolError('identity-missing', phase, body.error || undefined);
   }
-  if (await fingerprintOf(publicKey) !== fingerprint) {
-    throw new Error('the computer identity fingerprint does not match its key');
+  let actualFingerprint: string;
+  try {
+    actualFingerprint = await fingerprintOf(publicKey);
+  } catch {
+    // A malformed key is an identity failure too. Leaving it as a raw crypto error
+    // would bypass the typed recovery decision in the UI.
+    throw new MobileProtocolError('identity-key', phase);
+  }
+  if (actualFingerprint !== fingerprint) {
+    throw new MobileProtocolError('identity-fingerprint', phase);
   }
   if (options.expectedServerKey && publicKey !== options.expectedServerKey) {
-    throw new Error('the computer identity changed since pairing');
+    throw new MobileProtocolError('identity-changed', phase);
   }
   return { publicKey, fingerprint };
 }
@@ -122,6 +196,7 @@ export async function handshakeMobile(options: HandshakeOptions): Promise<Mobile
     baseUrl: options.baseUrl,
     fetchImpl: options.fetchImpl,
     expectedServerKey: options.serverPublicKey,
+    phase: 'handshake',
   });
   return completeHandshake({
     identity: options.identity,
@@ -159,9 +234,9 @@ export async function pairMobile(options: PairMobileOptions): Promise<MobileSess
       publicKey: options.identity.publicKey,
     }),
   });
-  const pairBody = await readJson<PairBody>(pairRes, 'pairing was refused');
+  const pairBody = await readJson<PairBody>(pairRes, 'pairing-refused');
   if (!pairRes.ok || !pairBody.deviceId) {
-    throw new Error(pairBody.error ?? 'pairing was refused');
+    throw new MobileProtocolError('pairing-refused', 'pairing', pairBody.error || undefined);
   }
 
   return completeHandshake({
@@ -195,13 +270,13 @@ async function completeHandshake(input: {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ clientPublicKey: input.identity.publicKey, clientNonce }),
   });
-  const helloBody = await readJson<HelloBody>(helloRes, 'handshake refused');
+  const helloBody = await readJson<HelloBody>(helloRes, 'handshake-refused');
   const challenge = helloBody.challenge;
   if (!helloRes.ok || !helloBody.handle || !challenge) {
-    throw new Error(helloBody.error ?? 'handshake refused');
+    throw new MobileProtocolError('handshake-refused', input.phase, helloBody.error || undefined);
   }
   if (challenge.serverPublicKey !== input.server.publicKey) {
-    throw new Error(`the computer identity changed mid-${input.phase}`);
+    throw new MobileProtocolError('identity-changed-mid', input.phase);
   }
   const challengeTranscript = clientChallengeTranscript(
     clientNonce,
@@ -210,7 +285,7 @@ async function completeHandshake(input: {
     challenge.serverPublicKey,
   );
   if (!await verifyBytes(challenge.serverPublicKey, challengeTranscript, challenge.serverSignature)) {
-    throw new Error('the computer failed to prove its identity');
+    throw new MobileProtocolError('identity-proof', input.phase);
   }
 
   const proofTranscript = clientProofTranscript(
@@ -225,34 +300,45 @@ async function completeHandshake(input: {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ handle: helloBody.handle, clientSignature: proof }),
   });
-  const proofBody = await readJson<ProofBody>(proofRes, 'the computer rejected this phone');
+  const proofBody = await readJson<ProofBody>(proofRes, 'phone-rejected');
   if (!proofRes.ok || typeof proofBody.sessionToken !== 'string' || proofBody.sessionToken.length === 0
     || typeof proofBody.deviceId !== 'string' || proofBody.deviceId.length === 0) {
-    throw new Error(proofBody.error ?? 'the computer rejected this phone');
+    throw new MobileProtocolError('phone-rejected', input.phase, proofBody.error || undefined);
   }
   if (proofBody.deviceId !== input.expectedDeviceId) {
-    throw new Error('the computer proved a different device identity');
+    throw new MobileProtocolError('device-mismatch', input.phase);
   }
 
   const expiresInMs = proofBody.expiresInMs;
-  if (expiresInMs !== undefined && (!Number.isSafeInteger(expiresInMs) || expiresInMs <= 0)) {
-    throw new Error('the computer returned an invalid session lifetime');
+  const issuedAt = now();
+  if (typeof expiresInMs !== 'number' || !Number.isSafeInteger(expiresInMs) || expiresInMs <= 0
+    || !Number.isSafeInteger(issuedAt) || issuedAt < 0 || !Number.isSafeInteger(issuedAt + expiresInMs)) {
+    throw new MobileProtocolError('session-lifetime', input.phase);
   }
 
   return {
     deviceId: proofBody.deviceId,
     token: proofBody.sessionToken,
-    expiresAt: now() + (expiresInMs ?? 0),
+    expiresAt: issuedAt + expiresInMs,
     capabilities: parseRemoteCapabilities(proofBody.capabilities),
     serverPublicKey: input.server.publicKey,
     serverFingerprint: input.server.fingerprint,
   };
 }
 
-async function readJson<T>(res: Response, fallback: string): Promise<T> {
+async function readJson<T>(
+  res: Response,
+  fallback: MobileProtocolErrorCode,
+  phase: 'pairing' | 'handshake' = 'pairing',
+): Promise<T> {
   try {
-    return await res.json() as T;
-  } catch {
-    throw new Error(fallback);
+    const body = await res.json() as unknown;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new MobileProtocolError(fallback, phase);
+    }
+    return body as T;
+  } catch (error) {
+    if (error instanceof MobileProtocolError) throw error;
+    throw new MobileProtocolError(fallback, phase);
   }
 }

@@ -139,8 +139,14 @@ attack. Mitigations, all in `src/host/local-auth.ts`:
 - The unauthenticated `/handshake/hello` endpoint is limited separately and its pending
   table is capped: it has to be reachable before any session exists, which makes it the
   one place an anonymous peer can make the server sign and remember.
-- Counters are pruned so the maps do not grow with every address ever seen.
-- Verified live: five `403`s, then `429` with `retryAfterMs`.
+- Every valid hello consumes handshake budget, whether it later succeeds or fails.
+  Successful hello handling no longer clears the counter. `/handshake/proof` checks and
+  consumes the same per-peer handshake bucket.
+- Expired attempts and lockouts in both limiters are pruned together at most once per
+  minute, so addresses seen only once do not leave permanent map entries.
+- Throttled pairing and handshake attempts are audited. Hello failure is audited, and
+  successful challenge issuance is audited as allowed.
+- Historical live check: five pairing `403`s, then `429` with `retryAfterMs`.
 
 ## Remote requests
 
@@ -149,9 +155,15 @@ attack. Mitigations, all in `src/host/local-auth.ts`:
   handshake must present the same key, so a substituted application identity is
   rejected. The browser still depends on its own TLS warning for transport trust;
   the fingerprint comparison is what binds that transport to the intended computer.
-- Mutual challenge-response on Ed25519 keys before any data moves.
-- Every request is signed over the channel plus a payload digest, with a nonce and
-  timestamp, and replayed nonces are refused.
+- Mutual challenge-response on canonical Ed25519 SPKI public keys before any data moves.
+  Desktop and browser validate the same encoding; duplicate live keys and re-pairing a
+  revoked key are refused.
+- A session is bound to both the device id and its public key. Every request must name
+  that same signing device.
+- Every request is signed over the channel plus a payload digest. The verifier checks
+  that the envelope is an object, string fields are nonempty and bounded, and the
+  timestamp is a nonnegative safe integer inside the allowed skew in both directions.
+  Replayed nonces are refused and burned only after every other check succeeds.
 - A paired device is **read-only** (`roster.read`, `group.read`, `artifact.read`).
   Sending requires `group.send`, which only the computer can grant, for a bounded time
   (15 minutes by default, one hour maximum), through the `remote.grant` channel that
@@ -163,10 +175,31 @@ attack. Mitigations, all in `src/host/local-auth.ts`:
   token is a bearer credential, so a page without a policy would hand it to any
   injected script.
 - Revocation takes effect on the next request, not at the next reconnect.
+- The remote channel map is default-deny. Persistent-memory mutation is not exposed;
+  the mobile audit read requires `roster.read`. Budget changes and emergency revoke
+  require `approval.resolve`, not merely permission to send.
+- A capability refusal returns the stable `capability-not-granted` code. The phone uses
+  that code for one capability-snapshot refresh/retry instead of parsing translated
+  prose. Any `401` invalidates its session; a partial refresh keeps stale rows but
+  surfaces the failure.
 - Every allowed *and* denied action is written to the audit log, including failed
-  pairing attempts; the log itself is capped at 5 000 rows.
-- The gateway serves the phone shell only on `/` and `/m…`; a path that merely starts
-  with `/m` (a real asset such as `/models.js`) is not rewritten into the shell.
+  pairing/proof attempts, throttling, missing or mismatched sessions, unsigned or
+  malformed requests, and probes of unexposed channels. Successful challenge issuance is
+  audited. If dispatch fails after authorization, the earlier row is corrected to
+  denied. Oversized bodies are audited once by the outer handler. Audit details use
+  sanitized failure text rather than host filesystem or SQL detail; the log is capped
+  at 5 000 rows.
+- API-looking paths never fall through to the app shell. Static routing rewrites only
+  `/`, `/m` and paths below `/m/`, using path-segment boundaries: `/models.js` is an
+  asset, while `/pairing.js` is not the `/pair` endpoint. Missing assets remain `404`.
+
+### Desktop navigation
+
+The Electron shell accepts same-origin app navigation only after comparing parsed URL
+origins and path segments; a string-prefix match is not enough. Popup windows are denied.
+External navigation and popup URLs open outside the app only for `https:`, `http:` and
+`mailto:`; the last is required because rendered Markdown deliberately supports email
+links. Other schemes are blocked and logged with userinfo and query values redacted.
 
 ## Context budget
 
@@ -274,7 +307,9 @@ around instead of crashing Chromium's singleton lock.
 | Credential lifetime follows the provider | Removing the last provider that references a key now deletes that key from the persistent store (`AppHost.releaseCredentialIfUnused`, tested). A key is still only collected when its provider goes away; there is no separate expiry or rotation schedule |
 | No TLS certificate pinning on the *local* API | It is loopback with a bearer token; pinning adds nothing there |
 | Browser phone identity is session-only | The WebCrypto key and session live in memory, so refreshing the tab requires re-pairing. Persisting a signing key in IndexedDB is possible but adds an XSS-lifetime decision; memory-only stays the safer default until that is designed explicitly |
-| Rate limit is per address, not per account | There are no accounts; a device is the identity |
+| Rate limit is per address, not per account | There are no accounts; a device is the identity. Peers behind one proxy or NAT share a bucket, which fails in the safe direction |
+| The optional agent runtime is not supervised or shipped | `src/shell/lifecycle.ts` is a pure state machine, not a process supervisor. `BUNDLED_RUNTIME` deliberately rejects its placeholder version/checksum. A real artifact, build-time checksum, and start/readiness/stop probes are required before claiming runtime readiness |
+| No final packaged-window, installer, portable or physical-phone verification for the repair tree | The existing artifacts predate the source repairs. Smoke mode exits before creating a BrowserWindow and does not start or probe an agent process |
 | Audit retention is a row cap, not a policy | The log keeps the newest 5 000 rows (enough for the UI's latest-50 view) and drops older ones. A signed, exportable, time-based retention policy is still open |
 | A remote plain-http provider is refused by design | Only loopback endpoints may use `http://`; a LAN or internet provider must present TLS. That is deliberate, not a missing feature |
 

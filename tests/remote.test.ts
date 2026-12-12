@@ -2,9 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { RemoteAccess } from '../src/core/remote/remote-access.ts';
 import { CollectingEventSink } from '../src/core/events.ts';
+import { generateIdentity } from '../src/core/remote/device-identity.ts';
 
-/** A plausible base64url device key; the real one is an Ed25519 SPKI. */
-const deviceKey = (n: number): string => 'A'.repeat(42) + String(n);
+// Stable per-fixture identities keep repeated calls within a test on the same key.
+const deviceKeys = Array.from({ length: 4 }, () => generateIdentity(() => 0).publicKey);
+const deviceKey = (n: number): string => deviceKeys[n]!;
 
 function harness() {
   let t = 1_000_000;

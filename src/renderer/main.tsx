@@ -4,6 +4,10 @@ import { App } from './App.tsx';
 import { MobileApp } from './mobile/MobileApp.tsx';
 import './styles.css';
 import './mobile/mobile.css';
+import { initializeLocale } from './view-model/use-locale.ts';
+import { browserStorage } from './view-model/browser-storage.ts';
+
+initializeLocale(browserStorage());
 
 const container = document.getElementById('root');
 if (!container) throw new Error('Root container missing');

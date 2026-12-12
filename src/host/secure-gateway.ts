@@ -13,7 +13,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { createHash } from 'node:crypto';
-import type { AuditCapability, RemoteCapability, Identifier } from '../contracts/domain.ts';
+import type { AuditCapability, AuditRecord, RemoteCapability, Identifier } from '../contracts/domain.ts';
 import { IPC_CHANNELS, type IpcChannel } from '../contracts/ipc.ts';
 import type { AppHost } from './app-host.ts';
 import { PersistenceError } from './persistence-error.ts';
@@ -31,6 +31,13 @@ export class SecureGatewayError extends Error {}
 const MAX_SESSIONS = 64;
 /** Unauthenticated handshake attempts allowed per peer per window. */
 const HANDSHAKE_LIMIT = { maxAttempts: 30, windowMs: 60_000, lockoutMs: 60_000 };
+/** API paths must never fall through to the static app shell. */
+const API_PATH_ROOTS = ['/invoke', '/pair', '/handshake', '/identity'];
+
+function isApiPath(url: string): boolean {
+  // Segment boundaries matter: an asset such as `/pairing.js` is not `/pair`.
+  return API_PATH_ROOTS.some((root) => url === root || url.startsWith(`${root}/`));
+}
 
 // Which capability a channel requires when reached remotely.
 export const CHANNEL_CAPABILITY: Partial<Record<IpcChannel, RemoteCapability>> = {
@@ -52,9 +59,16 @@ export const CHANNEL_CAPABILITY: Partial<Record<IpcChannel, RemoteCapability>> =
   // Raising a cap changes what the computer owner is willing to spend. Talking
   // permission alone must never grant that authority.
   [IPC_CHANNELS.groupUpdateBudget]: 'approval.resolve',
-  [IPC_CHANNELS.memoryWrite]: 'group.send',
+  // Persistent memory is deliberately local-only. A time-limited permission to
+  // send messages must not silently become permission to rewrite long-term facts.
   [IPC_CHANNELS.remoteRevoke]: 'approval.resolve',
 };
+
+interface AuditContext {
+  deviceId: Identifier;
+  capability: AuditCapability;
+  target: string;
+}
 
 export interface SecureSession {
   deviceId: Identifier;
@@ -99,6 +113,7 @@ export class SecureGateway {
   pairLimiter: PairRateLimiter;
   /** The same idea for the unauthenticated handshake endpoints. */
   handshakeLimiter: PairRateLimiter;
+  private lastLimiterPruneAt = Number.NEGATIVE_INFINITY;
 
   constructor(
     host: AppHost,
@@ -201,19 +216,54 @@ export class SecureGateway {
   }
 
   private async readJson(req: IncomingMessage, limit = 256 * 1024): Promise<Record<string, unknown>> {
-    return readJsonBody(req, limit);
+    let value: Record<string, unknown>;
+    try {
+      value = await readJsonBody(req, limit);
+    } catch (e) {
+      if (e instanceof SyntaxError) throw new SecureGatewayError('request body must be valid JSON');
+      throw e;
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new SecureGatewayError('request body must be a JSON object');
+    }
+    return value;
+  }
+
+  /** Bound per-peer bookkeeping even when traffic never touches the same peer twice. */
+  private pruneRateLimits(): void {
+    const now = this.clock();
+    if (now - this.lastLimiterPruneAt < 60_000) return;
+    this.pairLimiter.pruneAll();
+    this.handshakeLimiter.pruneAll();
+    this.lastLimiterPruneAt = now;
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    // The session header is available before reading any body, so an absent bearer
+    // credential can be recorded against a stable audit target.
+    const invokeSession = this.sessions.get(String(req.headers['x-session-token'] ?? ''));
+    let lastAuditContext: AuditContext | null = invokeSession ? {
+      deviceId: invokeSession.deviceId,
+      capability: 'session.handshake',
+      target: 'session',
+    } : null;
     try {
       if (!this.remote.enabled) { this.send(res, 503, { error: 'remote disabled' }); return; }
       this.pruneSessions();
+      this.pruneRateLimits();
       let url = (req.url ?? '/').split('?')[0] ?? '/';
       try {
         url = decodeURIComponent(url);
       } catch {
         this.send(res, 400, { error: 'invalid URL encoding' });
         return;
+      }
+      if (req.method === 'POST' && url === '/invoke') {
+        lastAuditContext = {
+          deviceId: invokeSession?.deviceId ?? 'unpaired',
+          capability: 'session.handshake',
+          target: 'session',
+        };
       }
 
       if (req.method === 'GET' && url === '/identity') {
@@ -232,27 +282,40 @@ export class SecureGateway {
         // Identify the caller for limiting; a peer behind a proxy still shares one
         // bucket, which is the safe direction to err.
         const clientKey = req.socket.remoteAddress ?? 'unknown';
+        const context: AuditContext = { deviceId: 'unpaired', capability: 'device.pair', target: 'pairing' };
+        lastAuditContext = context;
         const verdict = this.pairLimiter.check(clientKey);
         if (!verdict.allowed) {
+          this.audit(context, 'denied', verdict.reason);
           this.send(res, 429, { error: verdict.reason, retryAfterMs: verdict.retryAfterMs });
           return;
         }
-        const body = (await this.readJson(req)) as { code?: string; label?: string; publicKey?: string };
-        const result = this.remote.completePairing(
-          String(body.code ?? ''),
-          String(body.label ?? 'phone'),
-          String(body.publicKey ?? ''),
-        );
+        let result: ReturnType<RemoteAccess['completePairing']>;
+        try {
+          const body = await this.readJson(req) as { code?: unknown; label?: unknown; publicKey?: unknown };
+          result = this.remote.completePairing(
+            typeof body.code === 'string' ? body.code : '',
+            typeof body.label === 'string' ? body.label : 'phone',
+            typeof body.publicKey === 'string' ? body.publicKey : '',
+          );
+        } catch (e) {
+          this.pairLimiter.recordFailure(clientKey);
+          // The outer handler owns oversized-body auditing, including its 413
+          // response. Recording it here as well would duplicate the security event.
+          if (!(e instanceof BodyTooLargeError)) this.audit(context, 'denied', requestErrorDetail(e));
+          throw e;
+        }
         if (!result.ok || !result.deviceId) {
           // Every failed attempt counts against the bucket, and a denied pairing is
           // security-relevant: the audit trail claimed to record every allowed and
           // denied action, but failures here were only counted in memory.
           this.pairLimiter.recordFailure(clientKey);
-          this.audit('unpaired', 'device.pair', 'pairing', 'denied', result.reason);
+          this.audit(context, 'denied', result.reason);
           this.send(res, 403, { error: result.reason });
           return;
         }
         this.pairLimiter.recordSuccess(clientKey);
+        // RemoteAccess records the successful pairing against the new device id.
         this.send(res, 200, { deviceId: result.deviceId });
         return;
       }
@@ -260,38 +323,65 @@ export class SecureGateway {
       if (req.method === 'POST' && url === '/handshake/hello') {
         // This endpoint must be reachable before any session exists, so it is the
         // one place an unauthenticated peer can make the server sign and remember.
-        // Rate limit it per peer, and cap the pending table separately in the core.
+        // Every hello consumes budget even when it succeeds: valid, freshly generated
+        // client keys are free to an attacker and must not reset the limiter.
         const clientKey = req.socket.remoteAddress ?? 'unknown';
+        const context: AuditContext = { deviceId: 'unpaired', capability: 'session.handshake', target: 'hello' };
+        lastAuditContext = context;
         const verdict = this.handshakeLimiter.check(clientKey);
         if (!verdict.allowed) {
+          this.audit(context, 'denied', verdict.reason);
           this.send(res, 429, { error: verdict.reason, retryAfterMs: verdict.retryAfterMs });
           return;
         }
-        this.handshakeLimiter.recordFailure(clientKey);
-        const body = (await this.readJson(req)) as { clientPublicKey?: string; clientNonce?: string };
-        const { challenge, handle: hsHandle } = this.handshake.acceptHello({
-          clientPublicKey: String(body.clientPublicKey ?? ''),
-          clientNonce: String(body.clientNonce ?? ''),
-        });
+        this.handshakeLimiter.recordAttempt(clientKey);
+        let challenge: ReturnType<ServerHandshake['acceptHello']>['challenge'];
+        let hsHandle: string;
+        try {
+          const body = await this.readJson(req) as { clientPublicKey?: unknown; clientNonce?: unknown };
+          if (typeof body.clientPublicKey !== 'string' || typeof body.clientNonce !== 'string') {
+            throw new HandshakeError('hello requires clientPublicKey and clientNonce');
+          }
+          ({ challenge, handle: hsHandle } = this.handshake.acceptHello({
+            clientPublicKey: body.clientPublicKey,
+            clientNonce: body.clientNonce,
+          }));
+        } catch (e) {
+          if (!(e instanceof BodyTooLargeError)) this.audit(context, 'denied', requestErrorDetail(e));
+          throw e;
+        }
+        this.audit(context, 'allowed', 'challenge issued');
         this.send(res, 200, { handle: hsHandle, challenge });
         return;
       }
 
       if (req.method === 'POST' && url === '/handshake/proof') {
-        const body = (await this.readJson(req)) as { handle?: string; clientSignature?: string };
-        const verified = this.handshake.verifyProof(String(body.handle ?? ''), {
-          clientSignature: String(body.clientSignature ?? ''),
-        });
+        const clientKey = req.socket.remoteAddress ?? 'unknown';
+        const context: AuditContext = { deviceId: 'unpaired', capability: 'session.handshake', target: 'proof' };
+        lastAuditContext = context;
+        const verdict = this.handshakeLimiter.check(clientKey);
+        if (!verdict.allowed) {
+          this.audit(context, 'denied', verdict.reason);
+          this.send(res, 429, { error: verdict.reason, retryAfterMs: verdict.retryAfterMs });
+          return;
+        }
+        this.handshakeLimiter.recordAttempt(clientKey);
+        let verified: ReturnType<ServerHandshake['verifyProof']>;
+        try {
+          const body = await this.readJson(req) as { handle?: unknown; clientSignature?: unknown };
+          if (typeof body.handle !== 'string' || typeof body.clientSignature !== 'string') {
+            throw new HandshakeError('proof requires handle and clientSignature');
+          }
+          verified = this.handshake.verifyProof(body.handle, { clientSignature: body.clientSignature });
+        } catch (e) {
+          if (!(e instanceof BodyTooLargeError)) this.audit(context, 'denied', requestErrorDetail(e));
+          throw e;
+        }
         // The proven key must belong to a paired, non-revoked device.
         const device = this.remote.devices.findByPublicKey(verified.clientPublicKey);
         if (!device || device.revoked) {
-          this.audit(
-            device?.id ?? 'unpaired',
-            'group.read',
-            'handshake',
-            'denied',
-            device ? 'device was revoked' : 'device is not paired',
-          );
+          const deviceContext: AuditContext = { ...context, deviceId: device?.id ?? 'unpaired' };
+          this.audit(deviceContext, 'denied', device ? 'device was revoked' : 'device is not paired');
           this.send(res, 403, { error: device ? 'device was revoked' : 'device is not paired' });
           return;
         }
@@ -316,6 +406,8 @@ export class SecureGateway {
           lastUsedAt: this.clock(),
         });
         this.remote.devices.touch(device.id);
+        this.audit({ ...context, deviceId: device.id }, 'allowed', 'session established');
+        lastAuditContext = { deviceId: device.id, capability: 'session.handshake', target: 'proof' };
         this.send(res, 200, {
           deviceId: device.id,
           sessionToken: token,
@@ -328,57 +420,113 @@ export class SecureGateway {
       if (req.method === 'POST' && url === '/invoke') {
         const token = String(req.headers['x-session-token'] ?? '');
         const session = this.sessions.get(token);
-        if (!session) { this.send(res, 401, { error: 'no valid session; complete the handshake first' }); return; }
+        const sessionContext: AuditContext = {
+          deviceId: session?.deviceId ?? 'unpaired',
+          capability: 'session.handshake',
+          target: 'session',
+        };
+        if (!session) {
+          this.audit(sessionContext, 'denied', 'missing or invalid session');
+          this.send(res, 401, { error: 'no valid session; complete the handshake first' });
+          return;
+        }
         if (!this.remote.devices.isTrusted(session.deviceId)) {
           this.sessions.delete(token);
+          this.audit(sessionContext, 'denied', 'device was revoked');
           this.send(res, 401, { error: 'device was revoked' });
           return;
         }
 
-        const body = (await this.readJson(req)) as {
-          channel?: string; payload?: unknown; request?: SignedRequest;
-        };
-        const channel = String(body.channel ?? '');
+        let body: Record<string, unknown>;
+        try {
+          body = await this.readJson(req);
+        } catch (e) {
+          lastAuditContext = { ...sessionContext, target: 'invoke' };
+          if (!(e instanceof BodyTooLargeError)) this.audit(lastAuditContext, 'denied', requestErrorDetail(e));
+          throw e;
+        }
+        const channel = typeof body.channel === 'string' ? body.channel : '';
         const signature = body.request;
-        if (!signature) { this.send(res, 401, { error: 'request is not signed' }); return; }
+        if (!signature || typeof signature !== 'object' || Array.isArray(signature)) {
+          this.audit(
+            { ...sessionContext, target: channel || 'invoke' },
+            'denied',
+            'request is not signed',
+          );
+          this.send(res, 401, { error: 'request is not signed' });
+          return;
+        }
 
         const capability = CHANNEL_CAPABILITY[channel as IpcChannel];
         if (!capability) {
           // The remote surface is deliberately narrower than the local one. Still
           // record the attempt: a device probing unexposed channels is signal.
-          this.audit(session.deviceId, 'group.read', channel, 'denied', 'channel is not remotely exposed');
+          this.audit(
+            { deviceId: session.deviceId, capability: 'group.read', target: channel },
+            'denied',
+            'channel is not remotely exposed',
+          );
           this.send(res, 400, { error: 'channel not remotely exposed' });
+          return;
+        }
+
+        const requestContext: AuditContext = { deviceId: session.deviceId, capability, target: channel };
+        lastAuditContext = requestContext;
+        // The session is a capability issued to one device. A second paired device
+        // must not be able to borrow it merely by signing its own requests.
+        if ((signature as SignedRequest).deviceId !== session.deviceId) {
+          this.audit(requestContext, 'denied', 'request signer does not match session device');
+          this.send(res, 401, { error: 'request signer does not match session device' });
           return;
         }
 
         const expectedDigest = digestOf(channel, body.payload);
         try {
-          this.verifier.verify(signature, channel, expectedDigest, (deviceId) => {
+          this.verifier.verify(signature as SignedRequest, channel, expectedDigest, (deviceId) => {
             const device = this.remote.devices.get(deviceId);
             return device && !device.revoked ? device.publicKey : null;
           });
         } catch (e) {
           const reason = e instanceof SignatureError ? e.message : 'signature verification failed';
-          this.audit(session.deviceId, capability, channel, 'denied', reason);
+          this.audit(requestContext, 'denied', reason);
           this.send(res, 401, { error: reason });
           return;
         }
 
         const gate = this.remote.authorize(session.deviceId, capability, channel);
         if (!gate.decision.allowed) {
-          this.send(res, 403, { error: gate.decision.reason, auditId: gate.audit.id });
+          this.send(res, 403, {
+            error: gate.decision.reason,
+            code: 'capability-not-granted',
+            auditId: gate.audit.id,
+          });
           return;
         }
 
         session.lastUsedAt = this.clock();
-        const result = await this.host.dispatch(channel as IpcChannel, body.payload);
-        this.send(res, 200, { result, auditId: gate.audit.id });
+        try {
+          const result = await this.host.dispatch(channel as IpcChannel, body.payload);
+          this.send(res, 200, { result, auditId: gate.audit.id });
+        } catch (e) {
+          // Authorization succeeded, but the action did not. Do not leave an
+          // "allowed" row that a later audit would read as a completed operation.
+          this.remote.audit.update(gate.audit.id, {
+            outcome: 'denied',
+            detail: requestErrorDetail(e),
+          });
+          throw e;
+        }
         return;
       }
 
       this.send(res, 404, { error: 'not found' });
     } catch (e) {
       if (e instanceof BodyTooLargeError) {
+        this.audit(
+          lastAuditContext ?? { deviceId: 'unpaired', capability: 'session.handshake', target: 'request' },
+          'denied',
+          'request body too large',
+        );
         // Answer first, then drop the socket: an oversized client must not keep
         // trickling bytes into a request the gateway has already refused.
         res.on('finish', () => req.socket.end(() => req.destroy()));
@@ -406,22 +554,26 @@ export class SecureGateway {
   }
 
   private audit(
-    deviceId: Identifier,
-    capability: AuditCapability,
-    target: string,
+    context: AuditContext,
     outcome: 'allowed' | 'denied',
     detail: string,
-  ): void {
-    this.remote.audit.append({ deviceId, capability, target, outcome, detail });
+  ): AuditRecord {
+    return this.remote.audit.append({
+      deviceId: context.deviceId,
+      capability: context.capability,
+      target: context.target,
+      outcome,
+      detail,
+    });
   }
 
   /**
-   * Serves the built renderer for any non-API path, always selecting the phone
-   * surface. Returns false when the path belongs to the API.
+   * Serves the built renderer's real files and the phone shell on `/` and `/m…`.
+   * Returns false when the path belongs to the API. Missing paths are not rewritten
+   * to the shell: unknown routes (including API typos) stay unknown.
    */
   private async serveStatic(url: string, res: ServerResponse, headOnly: boolean): Promise<boolean> {
-    const apiPrefixes = ['/invoke', '/pair', '/handshake', '/identity'];
-    if (apiPrefixes.some((p) => url.startsWith(p))) return false;
+    if (isApiPath(url)) return false;
 
     const root = normalize(this.config.staticDir!);
     const requested = url.replace(/^\/+/, '');
@@ -436,19 +588,13 @@ export class SecureGateway {
     //
     // The prefix is `/m` or `/m/…`, not `startsWith('/m')`: the latter also rewrote
     // a real asset such as `/models.js` (or any future one) into the shell.
-    let filePath = url === '/' || url === '/m' || url.startsWith('/m/') ? join(root, 'index.html') : target;
+    const filePath = url === '/' || url === '/m' || url.startsWith('/m/') ? join(root, 'index.html') : target;
     let data: Buffer;
     try {
       data = await readFile(filePath);
     } catch {
-      // Unknown path: hand back the app shell so client routing can take over.
-      filePath = join(root, 'index.html');
-      try {
-        data = await readFile(filePath);
-      } catch {
-        this.send(res, 404, { error: 'UI bundle not installed' });
-        return true;
-      }
+      this.send(res, 404, { error: 'not found' });
+      return true;
     }
     res.writeHead(200, {
       'content-type': MIME[extname(filePath).toLowerCase()] ?? 'application/octet-stream',
@@ -534,4 +680,13 @@ export function parsePairingOffer(raw: string): PairingOffer {
     throw new SecureGatewayError('pairing offer is incomplete');
   }
   return parsed as PairingOffer;
+}
+
+/** Keep host error details out of audit rows; the fixed response owns that data. */
+function requestErrorDetail(error: unknown): string {
+  if (error instanceof BodyTooLargeError) return 'request body too large';
+  if (error instanceof HandshakeError || error instanceof SecureGatewayError || error instanceof SyntaxError) {
+    return error.message;
+  }
+  return 'request failed';
 }

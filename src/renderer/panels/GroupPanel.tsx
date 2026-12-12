@@ -391,7 +391,7 @@ export function GroupPanel({
                         </span>
                       )}
                       {m.inert && <Badge tone="attention">{t('remote.readOnly')}</Badge>}
-                      {m.kind === 'tool-call' && <Badge tone="muted">tool</Badge>}
+                      {m.kind === 'tool-call' && <Badge tone="muted">{t('thread.tool')}</Badge>}
                       <span className="msg__actions">
                         {actions.map((a) => (
                           <button

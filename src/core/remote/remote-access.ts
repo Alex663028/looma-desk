@@ -5,6 +5,8 @@ import { PairingService, type PairingChallenge } from './pairing.ts';
 import { DeviceRegistry } from './device-registry.ts';
 import { PermissionGate, type PermissionDecision } from './permission-gate.ts';
 import { AuditLog } from './audit-log.ts';
+import { DeviceRegistryError } from './device-registry.ts';
+import { isEd25519PublicKey } from './device-identity.ts';
 
 export interface RemoteStatus {
   enabled: boolean;
@@ -80,13 +82,19 @@ export class RemoteAccess {
     // A pairing that stores a placeholder instead of the device key creates a
     // trusted record that can never complete a handshake, while burning the code.
     // The key is the identity the handshake proves; refuse anything that is not one.
-    const key = publicKey.trim();
+    const key = typeof publicKey === 'string' ? publicKey.trim() : '';
     if (!isPlausiblePublicKey(key)) {
-      return { ok: false, reason: 'device public key is required' };
+      return { ok: false, reason: 'device public key must be a canonical Ed25519 SPKI key' };
     }
     const check = this.pairing.verify(code);
     if (!check.ok || !check.challenge) return { ok: false, reason: check.reason };
-    const device = this.devices.pair(label, key);
+    let device;
+    try {
+      device = this.devices.pair(label, key);
+    } catch (e) {
+      if (e instanceof DeviceRegistryError) return { ok: false, reason: e.message };
+      throw e;
+    }
     this.pairing.consume(check.challenge);
     this.audit.append({
       deviceId: device.id,
@@ -167,13 +175,10 @@ export class RemoteAccess {
 }
 
 /**
- * A device public key is base64url-encoded Ed25519 SPKI, which is 44 characters for
- * the DER prefix or 60+ for a full envelope depending on the implementation. This
- * accepts anything long enough to be a real key and refuses the placeholder shape
- * (`key-…`) the old local pairing path wrote.
+ * Backwards-compatible name for the strict wire-format check. The historical
+ * "plausible" check accepted placeholders and non-Ed25519 keys; identity boundaries
+ * now require the exact canonical base64url Ed25519 SPKI representation.
  */
 export function isPlausiblePublicKey(value: string): boolean {
-  if (value.length < 32 || value.length > 200) return false;
-  if (!/^[A-Za-z0-9+/=_-]+$/.test(value)) return false;
-  return !value.startsWith('key-');
+  return isEd25519PublicKey(value);
 }

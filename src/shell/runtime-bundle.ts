@@ -17,8 +17,10 @@ export interface BundleValidation {
 
 const PERMISSIVE = new Set(['MIT', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'MPL-2.0', 'Zlib']);
 
-// The bundled runtime is a separately launched, permissively licensed component.
-// Its license notice must be retained in THIRD_PARTY_NOTICES.md.
+// Reserved descriptor for the optional, separately launched agent runtime.
+// Its license notice must be retained in THIRD_PARTY_NOTICES.md. This descriptor is
+// deliberately invalid until a real runtime is packaged; production startup must not
+// substitute a version/checksum or claim readiness without a process to supervise.
 export const BUNDLED_RUNTIME: RuntimeBundleDescriptor = {
   name: 'bundled-agent-runtime',
   version: '0.0.0-pinned',

@@ -77,7 +77,7 @@ export function authorizeLocalRequest(
   path: string,
   exempt: string[] = [],
 ): AuthDecision {
-  if (exempt.some((prefix) => path.startsWith(prefix))) {
+  if (exempt.includes(path)) {
     return { allowed: true, reason: 'exempt endpoint', status: 200 };
   }
   if (!expected) {
@@ -177,6 +177,16 @@ export class PairRateLimiter {
 
   /** Records a failed attempt and returns the verdict for the *next* one. */
   recordFailure(key: string): RateVerdict {
+    return this.recordAttempt(key);
+  }
+
+  /**
+   * Consumes one unit of an endpoint's work budget, whether it later succeeds or
+   * fails. Unauthenticated endpoints must use this rather than clearing the counter
+   * on success: otherwise anyone able to generate a fresh valid key can reset their
+   * own allowance and make the server sign challenges without limit.
+   */
+  recordAttempt(key: string): RateVerdict {
     const now = this.clock();
     const recent = this.prune(key, now);
     recent.push(now);

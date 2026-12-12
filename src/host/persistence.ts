@@ -9,6 +9,8 @@
 export interface SnapshotStore {
   put(table: string, id: string, data: unknown, extra: Record<string, string | number | null>): void;
   delete?(table: string, id: string): boolean;
+  /** Commits the whole save atomically when the store supports transactions. */
+  transaction?<T>(work: () => T): T;
 }
 
 export interface SaveStats {
@@ -20,10 +22,14 @@ export interface SaveStats {
 
 export class IncrementalWriter {
   store: SnapshotStore;
-  /** `${table}::${id}` -> the JSON last handed to the store */
+  /** `${table}::${id}` -> the JSON last committed to the store */
   seen = new Map<string, string>();
-  /** per-table set of live row ids, used to notice deletions */
+  /** per-table set of committed live row ids, used to notice deletions */
   live = new Map<string, Set<string>>();
+  /** staged copies of the committed snapshot; swapped in only after success */
+  private nextSeen = new Map<string, string>();
+  private nextLive = new Map<string, Set<string>>();
+  private transactionActive = false;
   /** counters for the most recent save() */
   last: SaveStats = { written: 0, skipped: 0 };
 
@@ -31,11 +37,13 @@ export class IncrementalWriter {
     this.store = store;
   }
 
-  /**
-   * Writes `rows` for `table`, skipping any row whose serialised form is unchanged.
-   * Rows that disappeared since the previous call are deleted.
-   */
-  write(
+  /** Clones the committed snapshot so a failed cycle cannot advance it. */
+  private stage(): void {
+    this.nextSeen = new Map(this.seen);
+    this.nextLive = new Map([...this.live].map(([name, ids]) => [name, new Set(ids)]));
+  }
+
+  private writeRows(
     table: string,
     rows: { id: string; data: unknown }[],
     extra?: (data: unknown) => Record<string, string | number | null>,
@@ -47,27 +55,79 @@ export class IncrementalWriter {
       current.add(row.id);
       const key = `${table}::${row.id}`;
       const json = JSON.stringify(row.data);
-      if (this.seen.get(key) === json) {
+      if (this.nextSeen.get(key) === json) {
         this.last.skipped += 1;
         continue;
       }
       this.store.put(table, row.id, row.data, extra ? extra(row.data) : {});
-      this.seen.set(key, json);
+      this.nextSeen.set(key, json);
       written += 1;
     }
 
     // A row that is no longer present must not linger in the database.
-    const previous = this.live.get(table);
+    const previous = this.nextLive.get(table);
     if (previous && this.store.delete) {
       for (const id of previous) {
         if (current.has(id)) continue;
         this.store.delete(table, id);
-        this.seen.delete(`${table}::${id}`);
+        this.nextSeen.delete(`${table}::${id}`);
       }
     }
-    this.live.set(table, current);
+    this.nextLive.set(table, current);
     this.last.written += written;
     return written;
+  }
+
+  /**
+   * Writes `rows` for `table`, skipping any row whose serialised form is unchanged.
+   * Rows that disappeared since the previous committed call are deleted.
+   *
+   * Outside save(), each call is its own atomic cycle and publishes immediately,
+   * preserving the original standalone API. Inside save(), all tables share the
+   * caller's transaction and nothing is published until it commits.
+   */
+  write(
+    table: string,
+    rows: { id: string; data: unknown }[],
+    extra?: (data: unknown) => Record<string, string | number | null>,
+  ): number {
+    if (this.transactionActive) {
+      return this.writeRows(table, rows, extra);
+    }
+
+    this.stage();
+    this.transactionActive = true;
+    let written = 0;
+    try {
+      const work = () => { written = this.writeRows(table, rows, extra); };
+      if (this.store.transaction) this.store.transaction(work);
+      else work();
+      this.commit();
+      return written;
+    } catch (error) {
+      this.rollback();
+      throw error;
+    } finally {
+      this.transactionActive = false;
+    }
+  }
+
+  /**
+   * Publishes a successful save cycle. Call only after every store write and COMMIT
+   * has succeeded; failure paths must call rollback() (or discard a whole new writer).
+   */
+  commit(): void {
+    this.seen = this.nextSeen;
+    this.live = this.nextLive;
+    this.nextSeen = new Map();
+    this.nextLive = new Map();
+  }
+
+  /** Discards staged changes after a failed store transaction. */
+  rollback(): void {
+    this.nextSeen = new Map();
+    this.nextLive = new Map();
+    this.last = { written: 0, skipped: 0 };
   }
 
   /**
@@ -87,10 +147,37 @@ export class IncrementalWriter {
     this.last = { written: 0, skipped: 0 };
   }
 
-  /** Forgets the snapshot, e.g. after the database was replaced. */
+  /**
+   * Runs one save cycle atomically and publishes its snapshot only after COMMIT.
+   * A store without transaction support still works; its `write()` calls are the
+   * compatibility path used by tests and simple in-memory stores.
+   */
+  save(work: () => void): SaveStats {
+    this.begin();
+    // Seed from the last committed snapshot, including any rows adopted on restore.
+    // write() deliberately does not clone while this transaction is active: every
+    // table in this cycle must build on the same pending puts and deletions.
+    this.stage();
+    this.transactionActive = true;
+    try {
+      if (this.store.transaction) this.store.transaction(work);
+      else work();
+      this.commit();
+      return { ...this.last };
+    } catch (error) {
+      this.rollback();
+      throw error;
+    } finally {
+      this.transactionActive = false;
+    }
+  }
+
+  /** Forgets the committed snapshot, e.g. after the database was replaced. */
   reset(): void {
     this.seen.clear();
     this.live.clear();
+    this.nextSeen.clear();
+    this.nextLive.clear();
     this.last = { written: 0, skipped: 0 };
   }
 }

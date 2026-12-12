@@ -221,8 +221,9 @@ export const REMOTE_CAPABILITIES = [
 
 export type RemoteCapability = (typeof REMOTE_CAPABILITIES)[number];
 
-// Pairing and revocation are security-relevant remote actions, not capabilities.
-export type AuditCapability = RemoteCapability | 'device.pair' | 'device.revoke';
+// Pairing, revocation and session establishment are security-relevant remote
+// actions, not permissions a device can be granted.
+export type AuditCapability = RemoteCapability | 'device.pair' | 'device.revoke' | 'session.handshake';
 
 export interface AuditRecord {
   id: Identifier;

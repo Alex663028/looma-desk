@@ -8,6 +8,7 @@ import { makeEventId } from '../view-model/composer.ts';
 import { describeExport, type ExportView } from '../view-model/export-view.ts';
 import { t } from '../view-model/i18n.ts';
 import type { BudgetUpdateResult } from '../view-model/budget.ts';
+import { errorMessage, failureDetail, type ActionResult } from '../view-model/action-feedback.ts';
 
 export interface RoundOutcome {
   /** Stable stop-reason identifier, kept separate so translation still works. */
@@ -75,9 +76,13 @@ export interface AppState {
   catalogResult: CatalogActionOutcome | null;
   /** the private Node.js runtime, when the platform supports one */
   runtime: { kind: string; version: string | null; path: string | null; detail: string; latestLts: string | null } | null;
+  /** Runtime reads have their own error: a catalog failure must not mislabel them. */
+  runtimeError: string | null;
   runtimeBusy: boolean;
   /** where node/npm were found when PATH does not reach them */
   toolchain: ToolchainStatus | null;
+  /** Toolchain reads/writes fail independently of the catalog and private runtime. */
+  toolchainError: string | null;
   /** the toolchain card's directory input, so an edit never silently drops saved dirs */
   dirsInput: string;
   toolchainBusy: boolean;
@@ -122,8 +127,10 @@ export const INITIAL_STATE: AppState = {
   catalogBusyId: null,
   catalogResult: null,
   runtime: null,
+  runtimeError: null,
   runtimeBusy: false,
   toolchain: null,
+  toolchainError: null,
   dirsInput: '',
   toolchainBusy: false,
   credentials: null,
@@ -179,15 +186,15 @@ export class AppStore {
   }
 
   async catalogInstall(id: string): Promise<void> {
-    await this.runCatalogAction(IPC_CHANNELS.agentCatalogInstall, id, '已安装');
+    await this.runCatalogAction(IPC_CHANNELS.agentCatalogInstall, id, 'store.notice.installed');
   }
 
   async catalogUpdate(id: string): Promise<void> {
-    await this.runCatalogAction(IPC_CHANNELS.agentCatalogUpdate, id, '已更新');
+    await this.runCatalogAction(IPC_CHANNELS.agentCatalogUpdate, id, 'store.notice.updated');
   }
 
   async catalogRemove(id: string): Promise<void> {
-    await this.runCatalogAction(IPC_CHANNELS.agentCatalogRemove, id, '已卸载');
+    await this.runCatalogAction(IPC_CHANNELS.agentCatalogRemove, id, 'store.notice.removed');
   }
 
   private async runCatalogAction(
@@ -196,11 +203,11 @@ export class AppStore {
       | typeof IPC_CHANNELS.agentCatalogUpdate
       | typeof IPC_CHANNELS.agentCatalogRemove,
     id: string,
-    successLabel: string,
+    successKey: string,
   ): Promise<void> {
     // The previous result is cleared first so a stale message cannot be mistaken for
     // the outcome of this attempt.
-    this.set({ busy: true, catalogBusyId: id, catalogError: null, catalogResult: null });
+    this.set({ busy: true, catalogBusyId: id, catalogError: null, catalogResult: null, notice: null });
     try {
       // The interface already asked the person to confirm, and shows the exact
       // command; the host cannot see that dialog. Sending the confirmation token is
@@ -221,7 +228,9 @@ export class AppStore {
         busy: false,
         catalogBusyId: null,
         catalogResult: outcome,
-        notice: `${successLabel}：${result.detail}`,
+        // A false host result is still a failure. Never let it produce a success
+        // toast merely because the command returned normally.
+        notice: result.ok ? `${t(successKey)}：${result.detail}` : null,
         catalogError: result.ok ? this.state.catalogError : result.detail,
       });
     } catch (e) {
@@ -235,19 +244,24 @@ export class AppStore {
     }
   }
 
+  /** Reloads every independent data source shown by the Store pane. */
+  async loadStore(): Promise<void> {
+    await Promise.all([this.loadRuntime(), this.loadCatalog(), this.loadToolchain()]);
+  }
+
   /** Reads the private runtime's state. */
   async loadRuntime(): Promise<void> {
     try {
       const runtime = await this.invoke(IPC_CHANNELS.runtimeStatus, undefined) as AppState['runtime'];
-      this.set({ runtime });
+      this.set({ runtime, runtimeError: null });
     } catch (e) {
-      this.set({ catalogError: e instanceof Error ? e.message : String(e) });
+      this.set({ runtimeError: e instanceof Error ? e.message : String(e) });
     }
   }
 
   /** Downloads the private runtime and refreshes everything that depends on it. */
   async installRuntime(): Promise<void> {
-    this.set({ runtimeBusy: true, catalogResult: null, catalogError: null });
+    this.set({ runtimeBusy: true, catalogResult: null, runtimeError: null });
     try {
       const result = await this.invoke(IPC_CHANNELS.runtimeInstall, {}) as {
         ok: boolean; detail: string; version: string | null;
@@ -258,11 +272,14 @@ export class AppStore {
       });
       await this.loadRuntime();
       await this.loadCatalog();
+      // A successful status read must not erase the install failure the person just
+      // needs to see. Reapply it only after the follow-up reads have settled.
+      if (!result.ok) this.set({ runtimeError: result.detail });
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       this.set({
         runtimeBusy: false,
-        catalogError: message,
+        runtimeError: message,
         catalogResult: { id: 'runtime', ok: false, detail: message, command: '' },
       });
     }
@@ -277,9 +294,9 @@ export class AppStore {
   async loadToolchain(): Promise<void> {
     try {
       const toolchain = (await this.invoke(IPC_CHANNELS.toolchainStatus, undefined)) as AppState['toolchain'] | null;
-      this.set({ toolchain, dirsInput: toolchain ? toolchain.dirs.join(';') : '' });
+      this.set({ toolchain, toolchainError: null, dirsInput: toolchain ? toolchain.dirs.join(';') : '' });
     } catch (e) {
-      this.set({ catalogError: e instanceof Error ? e.message : String(e) });
+      this.set({ toolchainError: errorMessage(e) });
     }
   }
 
@@ -288,7 +305,7 @@ export class AppStore {
    * An empty list clears them, so the app goes back to searching PATH only.
    */
   async setToolchainDirs(dirs: string[]): Promise<void> {
-    this.set({ toolchainBusy: true });
+    this.set({ toolchainBusy: true, toolchainError: null });
     try {
       const result = await this.invoke(IPC_CHANNELS.toolchainSetDirs, { dirs }) as ToolchainStatus & { ok: boolean };
       // Report the state the host answered with, so the person sees the effect
@@ -301,16 +318,20 @@ export class AppStore {
         catalogResult: {
           id: 'toolchain',
           ok: writeOk,
-          detail: result.node && result.npm ? '已找到 Node 与 npm' : '仍未找到，请检查目录',
+          detail: writeOk
+            ? (result.node && result.npm ? t('store.toolchainFound') : t('store.toolchainMissing'))
+            : t('store.toolchainNotSaved'),
           command: '',
         },
+        // Host refusals are failures too, even if a later read succeeds.
+        toolchainError: writeOk ? this.state.toolchainError : t('store.toolchainNotSaved'),
       });
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
+      const message = errorMessage(e);
       this.set({
         toolchainBusy: false,
-        catalogError: message,
-        catalogResult: { id: 'toolchain', ok: false, detail: message, command: '' },
+        toolchainError: message,
+        catalogResult: { id: 'toolchain', ok: false, detail: t('store.toolchainNotSaved'), command: '' },
       });
     }
   }
@@ -401,7 +422,7 @@ export class AppStore {
     try {
       await this.invoke(IPC_CHANNELS.providerAdd, input);
       await this.refresh();
-      this.set({ notice: `Provider "${input.label}" added` });
+      this.set({ notice: t('notice.providerAdded', { name: input.label }) });
     } catch (e) {
       this.set({ error: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -409,29 +430,51 @@ export class AppStore {
     }
   }
 
-  async removeProvider(providerId: Identifier): Promise<void> {
-    await this.invoke(IPC_CHANNELS.providerRemove, { providerId });
-    await this.refresh();
+  async removeProvider(providerId: Identifier): Promise<ActionResult> {
+    try {
+      const result = await this.invoke(IPC_CHANNELS.providerRemove, { providerId }) as { removed?: boolean };
+      const failure = failureDetail(result);
+      if (failure) {
+        this.set({ error: failure });
+        return { ok: false, detail: failure };
+      }
+      await this.refresh();
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return this.actionFailure(e);
+    }
   }
 
-  async addModel(providerId: Identifier, model: string): Promise<void> {
-    this.set({ busy: true });
+  async addModel(providerId: Identifier, model: string): Promise<ActionResult> {
+    this.set({ busy: true, error: null });
     try {
       await this.invoke(IPC_CHANNELS.modelAdd, { providerId, model });
       await this.refresh();
+      return { ok: true, detail: '' };
     } catch (e) {
-      this.set({ error: e instanceof Error ? e.message : String(e) });
+      return this.actionFailure(e);
     } finally {
       this.set({ busy: false });
     }
   }
 
-  async removeModel(providerId: Identifier, model: string): Promise<void> {
-    await this.invoke(IPC_CHANNELS.modelRemove, { providerId, model });
-    await this.refresh();
+  async removeModel(providerId: Identifier, model: string): Promise<ActionResult> {
+    try {
+      const result = await this.invoke(IPC_CHANNELS.modelRemove, { providerId, model }) as { removed?: boolean };
+      const failure = failureDetail(result);
+      if (failure) {
+        this.set({ error: failure });
+        return { ok: false, detail: failure };
+      }
+      await this.refresh();
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return this.actionFailure(e);
+    }
   }
 
-  async setKey(ref: string, secret: string): Promise<void> {
+  async setKey(ref: string, secret: string): Promise<ActionResult> {
+    this.set({ error: null });
     try {
       const r = await this.invoke(IPC_CHANNELS.credentialSet, { ref, secret }) as { persistent: boolean };
       await this.loadCredentials();
@@ -443,8 +486,9 @@ export class AppStore {
           ? t('models.keySavedPersistent')
           : t('models.keySavedSession'),
       });
+      return { ok: true, detail: '' };
     } catch (e) {
-      this.set({ error: e instanceof Error ? e.message : String(e) });
+      return this.actionFailure(e);
     }
   }
 
@@ -475,7 +519,9 @@ export class AppStore {
     try {
       await this.invoke(IPC_CHANNELS.agentBindModel, { agentId, providerId, model });
       await this.refresh();
-      this.set({ notice: providerId ? `Bound to ${model}` : 'Switched to offline mock' });
+      this.set({
+        notice: providerId ? t('models.boundNotice', { model: model ?? '' }) : t('models.offlineNotice'),
+      });
     } catch (e) {
       this.set({ error: e instanceof Error ? e.message : String(e) });
     }
@@ -495,7 +541,7 @@ export class AppStore {
     try {
       await this.invoke(IPC_CHANNELS.agentCreate, { displayName, persona });
       await this.refresh();
-      this.set({ notice: `Agent "${displayName}" created` });
+      this.set({ notice: t('notice.agentCreated', { name: displayName }) });
     } catch (e) {
       this.set({ error: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -508,7 +554,7 @@ export class AppStore {
     try {
       const g = (await this.invoke(IPC_CHANNELS.groupCreate, { title, agentIds })) as Group;
       await this.refresh();
-      this.set({ selectedGroupId: g.id, notice: `Conversation "${title}" created` });
+      this.set({ selectedGroupId: g.id, notice: t('notice.groupCreated', { name: title }) });
     } catch (e) {
       this.set({ error: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -633,14 +679,29 @@ export class AppStore {
     }
   }
 
-  async writeMemory(text: string, scope: string): Promise<void> {
-    await this.invoke(IPC_CHANNELS.memoryWrite, { text, scope });
-    await this.refresh();
+  async writeMemory(text: string, scope: string): Promise<ActionResult> {
+    try {
+      await this.invoke(IPC_CHANNELS.memoryWrite, { text, scope });
+      await this.refresh();
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return this.actionFailure(e);
+    }
   }
 
-  async forgetMemory(recordId: Identifier): Promise<void> {
-    await this.invoke(IPC_CHANNELS.memoryForget, { recordId });
-    await this.refresh();
+  async forgetMemory(recordId: Identifier): Promise<ActionResult> {
+    try {
+      const result = await this.invoke(IPC_CHANNELS.memoryForget, { recordId }) as { removed?: boolean };
+      const failure = failureDetail(result);
+      if (failure) {
+        this.set({ error: failure });
+        return { ok: false, detail: failure };
+      }
+      await this.refresh();
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return this.actionFailure(e);
+    }
   }
 
   async startRemote(): Promise<void> {
@@ -648,7 +709,7 @@ export class AppStore {
     try {
       const r = await this.invoke(IPC_CHANNELS.remoteStart, undefined) as { ok: boolean; reason?: string };
       if (!r.ok) {
-        this.set({ remoteError: r.reason ?? 'remote access could not start' });
+        this.set({ remoteError: r.reason ?? t('remote.startFailed') });
         return;
       }
       await this.refresh();
@@ -668,14 +729,24 @@ export class AppStore {
     }
   }
 
-  async loadAudit(): Promise<void> {
-    const audit = (await this.invoke(IPC_CHANNELS.remoteAudit, undefined)) as AuditRecord[];
-    this.set({ audit });
+  async loadAudit(): Promise<ActionResult> {
+    try {
+      const audit = (await this.invoke(IPC_CHANNELS.remoteAudit, undefined)) as AuditRecord[];
+      this.set({ audit, remoteError: null });
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return this.remoteFailure(e);
+    }
   }
 
-  async loadDevices(): Promise<void> {
-    const r = (await this.invoke(IPC_CHANNELS.remoteDevices, undefined)) as { devices?: TrustedDevice[] };
-    this.set({ devices: r.devices ?? [] });
+  async loadDevices(): Promise<ActionResult> {
+    try {
+      const r = (await this.invoke(IPC_CHANNELS.remoteDevices, undefined)) as { devices?: TrustedDevice[] };
+      this.set({ devices: r.devices ?? [], remoteError: null });
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return this.remoteFailure(e);
+    }
   }
 
   /**
@@ -686,6 +757,9 @@ export class AppStore {
    * and no button called it, so "ask on the computer" pointed at nothing.
    */
   async grantSend(deviceId: Identifier, ttlMs = 15 * 60_000): Promise<void> {
+    // Clear the previous outcome first: a failed grant or follow-up read must not
+    // leave an older success toast presented as the result of this action.
+    this.set({ notice: null, remoteError: null });
     try {
       const r = await this.invoke(IPC_CHANNELS.remoteGrant, {
         deviceId, capability: 'group.send', ttlMs,
@@ -694,22 +768,61 @@ export class AppStore {
         this.set({ remoteError: r.reason });
         return;
       }
-      await this.loadDevices();
-      await this.loadAudit();
+      const devices = await this.loadDevices();
+      if (!devices.ok) return;
+      const audit = await this.loadAudit();
+      if (!audit.ok) return;
       this.set({ notice: t('remote.granted'), remoteError: null });
     } catch (e) {
       this.set({ remoteError: e instanceof Error ? e.message : String(e) });
     }
   }
 
-  async revokeDevice(deviceId: Identifier): Promise<void> {
-    await this.invoke(IPC_CHANNELS.remoteRevoke, { deviceId });
-    await this.refresh();
-    await this.loadAudit();
+  async revokeDevice(deviceId: Identifier): Promise<ActionResult> {
+    this.set({ remoteError: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.remoteRevoke, { deviceId }) as { revoked?: boolean };
+      const failure = failureDetail(result);
+      if (failure) {
+        this.set({ remoteError: failure });
+        return { ok: false, detail: failure };
+      }
+      await this.refresh();
+      const audit = await this.loadAudit();
+      if (!audit.ok) return audit;
+      this.set({ notice: t('remote.revokedNotice') });
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return this.remoteFailure(e);
+    }
   }
 
-  async installSkill(document: string, source: string): Promise<void> {
-    await this.invoke(IPC_CHANNELS.skillInstall, { document, source });
-    await this.refresh();
+  async installSkill(document: string, source: string): Promise<ActionResult> {
+    this.set({ error: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.skillInstall, { document, source }) as { ok?: boolean; detail?: string };
+      const failure = failureDetail(result);
+      if (failure) {
+        this.set({ error: failure });
+        return { ok: false, detail: failure };
+      }
+      await this.refresh();
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return this.actionFailure(e);
+    }
+  }
+
+  /** Records a failed action and resolves, so `void store.*` cannot reject unobserved. */
+  private actionFailure(error: unknown): ActionResult {
+    const message = errorMessage(error);
+    this.set({ error: message });
+    return { ok: false, detail: message };
+  }
+
+  private remoteFailure(error: unknown): ActionResult {
+    const message = errorMessage(error);
+    this.set({ remoteError: message });
+    return { ok: false, detail: message };
   }
 }

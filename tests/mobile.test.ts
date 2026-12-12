@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import type { Agent, Group, Message } from '../src/contracts/domain.ts';
@@ -8,8 +8,12 @@ import {
 import {
   clientChallengeTranscript, clientProofTranscript, signingPayload,
   toBase64Url, fromBase64Url, requestDigest, createIdentity, signBytes, verifyBytes, fingerprintOf,
+  isEd25519PublicKey,
 } from '../src/renderer/mobile/phone-crypto.ts';
-import { MobileRequestError, isSessionFailure } from '../src/renderer/mobile/mobile-session.ts';
+import {
+  MobileRequestError, classifyMobileRefreshFailure, isCapabilityRefusal, isSessionFailure,
+} from '../src/renderer/mobile/mobile-session.ts';
+import { getLocale, setLocale, t } from '../src/renderer/view-model/i18n.ts';
 
 // The browser modules use the global WebCrypto; Node exposes the same API.
 if (!globalThis.crypto) {
@@ -40,6 +44,10 @@ const group = (id: string, title: string, at = 1000): Group => ({
 const rel = (at: number, now: number): string => `${Math.max(0, Math.round((now - at) / 1000))}s`;
 const fmtCost = (n: number): string => `$${n.toFixed(2)}`;
 const fmtTokens = (n: number): string => String(n);
+
+const previousLocale = getLocale();
+beforeEach(() => setLocale('en'));
+afterEach(() => setLocale(previousLocale));
 
 test('mobile: tab list is stable regardless of write permission', () => {
   const readOnly = mobileTabs(false);
@@ -143,18 +151,63 @@ test('mobile: only 401 and 403 trigger the session recovery path', () => {
   assert.equal(isSessionFailure(new Error('network down')), false);
 });
 
+test('mobile: a capability refusal requires the stable code, not translated text', () => {
+  for (const locale of ['en', 'zh'] as const) {
+    setLocale(locale);
+    const translated = t('remote.capability.group.send');
+    assert.equal(
+      isCapabilityRefusal(new MobileRequestError(403, translated, 'capability-not-granted')),
+      true,
+    );
+    assert.equal(isCapabilityRefusal(new MobileRequestError(403, translated)), false);
+    assert.equal(isCapabilityRefusal(new MobileRequestError(401, translated, 'capability-not-granted')), false);
+  }
+});
+
+test('mobile: a clean refresh clears an older failure without parsing prose', () => {
+  assert.equal(classifyMobileRefreshFailure([], 5), null);
+});
+
+test('mobile: partial refresh failures remain visible while successful reads survive', () => {
+  const network = new Error('network down');
+  const refusal = new MobileRequestError(403, '局部错误', 'capability-not-granted');
+  for (const failures of [[network], [refusal], [network, refusal]]) {
+    assert.deepEqual(classifyMobileRefreshFailure(failures, 5), { kind: 'error', message: failures[0] === network ? 'network down' : '局部错误' });
+  }
+});
+
+test('mobile: only an all-read 403 or any 401 invalidates the session', () => {
+  const expired = new MobileRequestError(401, '会话已失效');
+  assert.deepEqual(classifyMobileRefreshFailure([new Error('offline'), expired], 5), { kind: 'session-invalid' });
+
+  const forbidden = new MobileRequestError(403, '权限不足');
+  assert.deepEqual(classifyMobileRefreshFailure([forbidden], 5), { kind: 'error', message: '权限不足' });
+  assert.deepEqual(
+    classifyMobileRefreshFailure(Array.from({ length: 5 }, () => forbidden), 5),
+    { kind: 'session-invalid' },
+  );
+  assert.deepEqual(
+    classifyMobileRefreshFailure([forbidden, new Error('offline')], 2),
+    { kind: 'session-invalid' },
+    'the 403 proves invalidity when every attempted read failed',
+  );
+
+  const failure = new MobileRequestError(500, '主机错误');
+  assert.deepEqual(classifyMobileRefreshFailure([failure], 1), { kind: 'error', message: '主机错误' });
+});
+
 test('mobile: settings states the trust posture in plain words', () => {
   const readOnly = buildSettings({
     serverLabel: 'desk.lan', deviceLabel: 'Pixel 9',
     capabilities: ['roster.read'], canWrite: false, sessionExpiresInMs: 60_000,
   }, { formatRelative: rel, now: 0 });
-  assert.equal(readOnly.cards[1]?.badge, 'read only');
+  assert.equal(readOnly.cards[1]?.badge, 'Read only');
 
   const writable = buildSettings({
     serverLabel: 'desk.lan', deviceLabel: 'Pixel 9',
     capabilities: ['roster.read', 'group.send'], canWrite: true, sessionExpiresInMs: 60_000,
   }, { formatRelative: rel, now: 0 });
-  assert.equal(writable.cards[1]?.badge, 'can act');
+  assert.equal(writable.cards[1]?.badge, 'Can act');
   assert.match(writable.cards[1]?.meta ?? '', /group\.send/);
 
   const expired = buildSettings({
@@ -163,6 +216,42 @@ test('mobile: settings states the trust posture in plain words', () => {
   }, { formatRelative: rel, now: 0 });
   assert.equal(expired.cards[2]?.subtitle, 'no session');
   assert.equal(expired.cards[2]?.tone, 'danger');
+});
+
+test('mobile: the view-model follows the selected language', () => {
+  setLocale('zh');
+  assert.deepEqual(mobileTabs(false).map((item) => item.label), ['收件箱', '智能体', '用量', '设置']);
+  const inbox = buildInbox(
+    [group('g1', 'Alpha')],
+    { g1: [message('m1', 'g1', '你好', 100, { kind: 'human' })] },
+    [],
+    { canWrite: false, formatRelative: rel, now: 200 },
+  );
+  assert.equal(inbox.title, '会话');
+  assert.equal(inbox.cards[0]?.subtitle, '你: 你好');
+
+  const emptyInbox = buildInbox([], {}, [], { canWrite: false, formatRelative: rel, now: 0 });
+  assert.equal(emptyInbox.emptyHint, '请先在电脑上创建一个会话。');
+  const agents = buildAgents([agent('a1', 'Writer', 'running')], { canWrite: false, formatRelative: rel, now: 2000 });
+  assert.equal(agents.title, '智能体（1）');
+  assert.equal(agents.cards[0]?.badge, '运行中');
+  assert.equal(agents.cards[0]?.subtitle, '未设置角色描述');
+
+  const usage = buildUsage(
+    { tokensIn: 900, tokensOut: 300, cost: 1.5 },
+    { g1: { tokensIn: 500, tokensOut: 200, cost: 1 } },
+    [group('g1', 'Alpha')],
+    { canWrite: false, formatCost: fmtCost, formatTokens: fmtTokens },
+  );
+  assert.equal(usage.title, '花费 $1.50');
+  assert.equal(usage.cards[0]?.subtitle, '输入 500 · 输出 200');
+
+  const settings = buildSettings({
+    serverLabel: 'desk.lan', deviceLabel: 'Pixel',
+    capabilities: ['roster.read'], canWrite: false, sessionExpiresInMs: 0,
+  }, { formatRelative: rel, now: 0 });
+  assert.equal(settings.cards[1]?.badge, '只读');
+  assert.equal(settings.cards[2]?.subtitle, '无会话');
 });
 
 // --- cross-implementation compatibility -------------------------------------
@@ -229,4 +318,26 @@ test('phone crypto: fingerprint matches the desktop implementation', async () =>
   const identity = await createIdentity();
   const { fingerprintOf: nodeFingerprint } = await import('../src/core/remote/device-identity.ts');
   assert.equal(await fingerprintOf(identity.publicKey), nodeFingerprint(identity.publicKey));
+});
+
+test('phone crypto: canonical Ed25519 validation agrees with the desktop', async () => {
+  const { isEd25519PublicKey: nodeAccepts } = await import('../src/core/remote/device-identity.ts');
+  const identity = await createIdentity();
+  const canonical = identity.publicKey;
+  assert.equal(isEd25519PublicKey(canonical), true);
+  assert.equal(isEd25519PublicKey(`${canonical}=`), false);
+  const standardBase64 = Buffer.from(canonical, 'base64url').toString('base64');
+  assert.notEqual(standardBase64, canonical, 'standard base64 contains a different wire form');
+  assert.equal(isEd25519PublicKey(standardBase64), false);
+  assert.equal(isEd25519PublicKey('key-placeholder'), false);
+  await assert.rejects(() => fingerprintOf(`${canonical}=`), /canonical Ed25519 SPKI/);
+  assert.equal(await verifyBytes(`${canonical}=`, 'message', 'signature'), false);
+
+  const { generateKeyPairSync } = await import('node:crypto');
+  const ec = generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey;
+  const ecSpki = Buffer.from(ec.export({ type: 'spki', format: 'der' })).toString('base64url');
+  assert.equal(isEd25519PublicKey(ecSpki), false);
+  for (const key of [canonical, `${canonical}=`, ecSpki, 'key-placeholder']) {
+    assert.equal(isEd25519PublicKey(key), nodeAccepts(key), `both implementations agree for ${key.slice(0, 12)}…`);
+  }
 });

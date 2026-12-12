@@ -7,7 +7,9 @@
 //   client -> server  proof    { clientSignature over (serverNonce|clientNonce|serverKey|clientKey) }
 //
 // The server verifies the client signature before minting a session token.
-import { randomToken, safeEqual, signBytes, verifyBytes, type PrivateIdentity } from './device-identity.ts';
+import {
+  isEd25519PublicKey, randomToken, safeEqual, signBytes, verifyBytes, type PrivateIdentity,
+} from './device-identity.ts';
 
 export class HandshakeError extends Error {}
 
@@ -80,10 +82,15 @@ export class ServerHandshake {
 
   /** Step 1: accept the client hello, answer with our own challenge. */
   acceptHello(hello: HelloMessage): { challenge: ChallengeMessage; handle: string } {
-    if (!hello.clientPublicKey || !hello.clientNonce) {
+    if (!hello || typeof hello.clientPublicKey !== 'string' || typeof hello.clientNonce !== 'string') {
       throw new HandshakeError('hello requires clientPublicKey and clientNonce');
     }
-    if (hello.clientNonce.length < 16) throw new HandshakeError('clientNonce is too short');
+    if (!isEd25519PublicKey(hello.clientPublicKey)) {
+      throw new HandshakeError('clientPublicKey must be a canonical Ed25519 SPKI key');
+    }
+    if (hello.clientNonce.length < 16 || hello.clientNonce.length > 256) {
+      throw new HandshakeError('clientNonce must be between 16 and 256 characters');
+    }
 
     // Drop expired entries first, so a burst of legitimate retries is not punished
     // for state that was already dead.
@@ -121,10 +128,16 @@ export class ServerHandshake {
   verifyProof(handle: string, proof: ProofMessage): { clientPublicKey: string } {
     const state = this.pending.get(handle);
     if (!state) throw new HandshakeError('unknown or expired handshake');
+    // A proof is a one-shot capability. Consume it before validation so a failed
+    // attempt cannot be retried with different signatures until the challenge expires.
+    this.pending.delete(handle);
     if (state.completed) throw new HandshakeError('handshake already completed');
     if (this.clock() - state.createdAt > this.issuesTtlMs) {
-      this.pending.delete(handle);
       throw new HandshakeError('handshake expired');
+    }
+    if (!proof || typeof proof.clientSignature !== 'string'
+      || proof.clientSignature.length === 0 || proof.clientSignature.length > 256) {
+      throw new HandshakeError('client proof signature is invalid');
     }
     const transcript = clientProofTranscript(
       state.serverNonce, state.clientNonce, this.identity.publicKey, state.clientPublicKey,
@@ -133,7 +146,6 @@ export class ServerHandshake {
       throw new HandshakeError('client proof signature is invalid');
     }
     state.completed = true;
-    this.pending.delete(handle);
     return { clientPublicKey: state.clientPublicKey };
   }
 

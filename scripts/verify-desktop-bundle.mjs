@@ -4,20 +4,20 @@
 // self-check, which proves the installed app boots its backend. That run passes
 // --no-sandbox because a confined session cannot start Chromium's sandbox; a normal
 // desktop does not need the flag.
-import { readFileSync, existsSync, statSync, mkdirSync } from 'node:fs';
+import { readFileSync, existsSync, statSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const root = resolve(here, '..');
-const require_ = createRequire(import.meta.url);
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const require_ = createRequire(join(root, 'package.json'));
 
 let failures = 0;
-// "not built" must never be reported as "broken": `dist:dir` and `dist` are separate
-// steps, so a checkout without packaging output is a SKIP unless a release machine
-// demands the artifacts exist.
-const requireDistributables = process.env['LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES'] === '1';
+// `dist:dir` produces only win-unpacked. Its absence is a SKIP for a source run, but
+// a release run must demand the full tree as well as all three distributables.
+const requireDistributables = process.env['LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES'] === '1'
+  || process.argv.includes('--require-distributables');
+const requirePackagedTree = requireDistributables;
 const check = (label, ok, detail = '') => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail ? ` — ${detail}` : ''}`);
   if (!ok) failures += 1;
@@ -58,7 +58,7 @@ const exe = join(packagedDir, 'Looma Desk.exe');
 const asar = join(packagedDir, 'resources', 'app.asar');
 const packagedRenderer = join(packagedDir, 'resources', 'renderer', 'index.html');
 
-if (!existsSync(packagedDir) && !requireDistributables) {
+if (!existsSync(packagedDir) && !requirePackagedTree) {
   // Same policy as the distributables below: an unrun `dist:dir` is not a defect.
   console.log('SKIP  packaged executable — not built (run `pnpm run dist:dir`)');
   console.log('SKIP  app.asar — packaged tree not present');
@@ -73,20 +73,28 @@ if (!existsSync(packagedDir) && !requireDistributables) {
   // A run performed inside win-unpacked leaves the Chromium profile and the startup
   // log behind, and electron-builder zips the directory as it finds it. The published
   // v0.5.0 archive carried exactly these, including a developer's local paths.
-  const strays = ['startup.log', 'data'].filter((name) => existsSync(join(packagedDir, name)));
+  const strays = ['startup.log', 'data', 'renderer-sandbox-unavailable', 'startup-in-progress']
+    .filter((name) => existsSync(join(packagedDir, name)));
   check('packaged tree carries no runtime state', strays.length === 0,
     strays.length ? `stray: ${strays.join(', ')} — run \`pnpm run clean:release\` before packaging` : '');
 }
 
 // --- 4. asar payload --------------------------------------------------------
 if (existsSync(asar)) {
+  // An unreadable or empty asar is a failure, not a reason to skip every payload
+  // check. Otherwise a corrupt archive can still produce a green bundle gate.
   let entries = [];
+  let asarError = '';
   try {
-    entries = require_('@electron/asar').listPackage(asar).map((f) => f.split('\\').filter(Boolean).join('/'));
-  } catch {
-    // The asar library is only used for this inspection.
+    // Resolve through electron-builder, the package that actually creates the
+    // archive, instead of relying on an undeclared top-level hoisted dependency.
+    const electronBuilderRequire = createRequire(require_.resolve('electron-builder/package.json'));
+    const asarReader = electronBuilderRequire('@electron/asar');
+    entries = asarReader.listPackage(asar).map((f) => f.split('\\').filter(Boolean).join('/'));
+  } catch (error) {
+    asarError = error instanceof Error ? error.message : String(error);
   }
-  if (entries.length > 0) {
+  if (!asarError) {
     check('asar contains the main bundle', entries.includes('dist/electron/main.cjs'));
     check('asar contains the renderer', entries.includes('dist/renderer/index.html'));
     check('asar carries the notices',
@@ -94,6 +102,8 @@ if (existsSync(asar)) {
     check('asar ships no node_modules', !entries.some((f) => f.startsWith('node_modules')));
     check('asar stays small (everything bundled)', statSync(asar).size < 5 * 1024 * 1024,
       `${Math.round(statSync(asar).size / 1024)} KB`);
+  } else {
+    check('asar archive is readable', false, asarError);
   }
 }
 
@@ -105,19 +115,37 @@ if (existsSync(asar)) {
 // is between "not built" (SKIP) and "built but wrong" (FAIL). Set
 // LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1 on a release machine to demand they exist.
 const releaseDir = join(root, 'release');
-const listRelease = async () => {
-  if (!existsSync(releaseDir)) return [];
-  const { readdirSync } = await import('node:fs');
-  return readdirSync(releaseDir);
-};
-const releaseFiles = await listRelease();
-const zipArtifact = releaseFiles.find((f) => f.endsWith('.zip') && f.startsWith('Looma Desk'));
-const portableArtifact = releaseFiles.find((f) => f.endsWith('-portable.exe'));
-const nsisArtifact = releaseFiles.find((f) => /^Looma Desk-[\d.]+-x64\.exe$/.test(f));
+const releaseFiles = existsSync(releaseDir) ? readdirSync(releaseDir) : [];
+const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
+const zipArtifact = releaseFiles.find((f) => f === `Looma Desk-${version}-x64.zip`);
+const portableArtifact = releaseFiles.find((f) => f === `Looma Desk-${version}-portable.exe`);
+const nsisArtifact = releaseFiles.find((f) => f === `Looma Desk-${version}-x64.exe`);
 
 if (zipArtifact) {
   const size = statSync(join(releaseDir, zipArtifact)).size;
   check('zip distributable', size > 20 * 1024 * 1024, `${zipArtifact} — ${Math.round(size / 1024 / 1024)} MB`);
+  // electron-builder zips the unpacked tree as it finds it. Inspect the actual
+  // archive as well as the directory: an old or contaminated zip is not evidence
+  // that this build packaged the renderer and notices.
+  let entries = [];
+  let zipError = '';
+  try {
+    const { readZipEntryNames } = await import('./zip-entries.mjs');
+    entries = readZipEntryNames(join(releaseDir, zipArtifact));
+  } catch (error) {
+    zipError = error instanceof Error ? error.message : String(error);
+  }
+  if (!zipError) {
+    check('zip contains the renderer', entries.includes('resources/renderer/index.html'));
+    // electron-builder places package notices inside app.asar, not beside it in the
+    // archive root. The asar payload checks above are the source of truth for them;
+    // the zip must carry that same archive rather than duplicating the files.
+    check('zip contains the packaged app', entries.includes('resources/app.asar'));
+    check('zip carries no runtime state',
+      !entries.some((name) => /^(data\/|startup\.log$|renderer-sandbox-unavailable|startup-in-progress)/.test(name)));
+  } else {
+    check('zip archive is readable', false, zipError);
+  }
 } else if (requireDistributables) {
   check('zip distributable', false, 'required, but missing — run `pnpm run dist`');
 } else {

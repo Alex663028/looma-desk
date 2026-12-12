@@ -19,6 +19,9 @@ import { formatCost } from './view-model/format.ts';
 import { makeToast, pushToast, type Toast } from './view-model/toasts.ts';
 import { readBootstrap } from './view-model/bootstrap.ts';
 import { t } from './view-model/i18n.ts';
+import { paneEntryLoads } from './view-model/pane-navigation.ts';
+import { changeLocale, useLocale } from './view-model/use-locale.ts';
+import { browserStorage } from './view-model/browser-storage.ts';
 import { matchesChord, detectPlatform, shortcutLabel, type Command } from './view-model/command-palette.ts';
 import {
   nextPreference, resolveTheme, readStoredPreference, storePreference,
@@ -50,14 +53,16 @@ const store = new AppStore(resolveInvoker());
 
 export function App(): React.ReactElement {
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const locale = useLocale();
   const [pane, setPane] = React.useState<PaneId>('conversations');
+  const paneRef = React.useRef<PaneId>('conversations');
   const [now, setNow] = React.useState(() => Date.now());
   const [paletteOpen, setPaletteOpen] = React.useState(false);
   const [toasts, setToasts] = React.useState<Toast[]>([]);
   const [railCollapsed, setRailCollapsed] = React.useState(false);
   const [inspectorOpen, setInspectorOpen] = React.useState(true);
   const [theme, setTheme] = React.useState<ThemePreference>(() =>
-    typeof window === 'undefined' ? 'system' : readStoredPreference(window.localStorage),
+    readStoredPreference(browserStorage()),
   );
   const [systemDark, setSystemDark] = React.useState(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -73,7 +78,7 @@ export function App(): React.ReactElement {
   React.useEffect(() => {
     const resolved = resolveTheme(theme, systemDark);
     document.documentElement.dataset['theme'] = theme === 'system' ? undefined as unknown as string : resolved;
-    storePreference(window.localStorage, theme);
+    storePreference(browserStorage(), theme);
   }, [theme, systemDark]);
 
   React.useEffect(() => {
@@ -93,7 +98,6 @@ export function App(): React.ReactElement {
 
   React.useEffect(() => {
     void store.refresh();
-    void store.loadToolchain();
     void store.loadCredentials();
   }, []);
 
@@ -102,12 +106,24 @@ export function App(): React.ReactElement {
     return () => clearInterval(t);
   }, []);
 
-  React.useEffect(() => {
-    if (pane === 'remote') void store.loadAudit();
-  }, [pane]);
+  // All entry paths use this one navigation boundary. Side effects live outside the
+  // state updater because React StrictMode may invoke an updater more than once.
+  const navigate = React.useCallback((next: PaneId): void => {
+    const loads = paneEntryLoads(paneRef.current, next);
+    if (loads === null) return;
+    paneRef.current = next;
+    setPane(next);
+    for (const load of loads) {
+      if (load === 'runtime') void store.loadRuntime();
+      else if (load === 'catalog') void store.loadCatalog();
+      else if (load === 'toolchain') void store.loadToolchain();
+      else void store.loadAudit();
+    }
+  }, []);
 
   // Surface store errors as toasts instead of a permanent banner.
   const lastError = React.useRef<string | null>(null);
+  const lastRemoteError = React.useRef<string | null>(null);
   // A completed action reports through the store; surface it as a toast so the
   // result is visible wherever the person is looking.
   const lastNotice = React.useRef<string | null>(null);
@@ -125,6 +141,13 @@ export function App(): React.ReactElement {
     }
   }, [state.error, notify]);
 
+  React.useEffect(() => {
+    if (state.remoteError && state.remoteError !== lastRemoteError.current) {
+      lastRemoteError.current = state.remoteError;
+      notify('error', state.remoteError);
+    }
+  }, [state.remoteError, notify]);
+
   const commands = React.useMemo<Command[]>(() => {
     const go: Command[] = PANES.map((p) => ({
       id: `go-${p.id}`,
@@ -132,29 +155,26 @@ export function App(): React.ReactElement {
       keywords: [p.id, 'open', 'pane'],
       shortcut: shortcutLabel({ key: p.key, ctrl: true }, platform),
       group: 'Go' as const,
-      run: () => {
-        setPane(p.id);
-        if (p.id === 'remote') void store.loadAudit();
-      },
+      run: () => navigate(p.id),
     }));
     const actions: Command[] = [
       {
         id: 'new-agent',
-        title: 'New agent',
+        title: t('palette.newAgent'),
         keywords: ['create', 'hire', 'add'],
         group: 'Agent',
-        run: () => { setPane('agents'); notify('info', t('palette.newAgentHint')); },
+        run: () => { navigate('agents'); notify('info', t('palette.newAgentHint')); },
       },
       {
         id: 'new-conversation',
-        title: 'New conversation',
+        title: t('palette.newConversation'),
         keywords: ['group', 'chat', 'create'],
         group: 'Conversation',
-        run: () => { setPane('conversations'); notify('info', t('palette.newConversationHint')); },
+        run: () => { navigate('conversations'); notify('info', t('palette.newConversationHint')); },
       },
       {
         id: 'refresh',
-        title: 'Refresh everything',
+        title: t('palette.refresh'),
         keywords: ['reload', 'sync'],
         shortcut: shortcutLabel({ key: 'r', ctrl: true }, platform),
         group: 'App',
@@ -162,35 +182,35 @@ export function App(): React.ReactElement {
       },
       {
         id: 'start-remote',
-        title: 'Enable remote access',
+        title: t('palette.enableRemote'),
         keywords: ['phone', 'pair', 'tls'],
         group: 'Remote',
         run: () => { void store.startRemote(); },
       },
       {
         id: 'show-pairing',
-        title: 'Show pairing code',
+        title: t('palette.showPairing'),
         keywords: ['qr', 'phone', 'pair'],
         group: 'Remote',
-        run: () => { setPane('remote'); void store.showPairing(); },
+        run: () => { navigate('remote'); void store.showPairing(); },
       },
       {
         id: 'open-store',
         title: t('palette.openStore'),
         keywords: ['agent', 'install', 'catalog', '商店'],
         group: 'Agent',
-        run: () => { setPane('store'); void store.loadCatalog(); },
+        run: () => navigate('store'),
       },
       {
         id: 'add-provider',
-        title: 'Add a model provider',
+        title: t('palette.addProvider'),
         keywords: ['api', 'key', 'openai', 'anthropic'],
         group: 'Model',
-        run: () => setPane('models'),
+        run: () => navigate('models'),
       },
       {
         id: 'toggle-inspector',
-        title: 'Toggle inspector',
+        title: t('palette.toggleInspector'),
         keywords: ['panel', 'details', 'side'],
         shortcut: shortcutLabel({ key: 'i', ctrl: true }, platform),
         group: 'App',
@@ -198,14 +218,14 @@ export function App(): React.ReactElement {
       },
       {
         id: 'cycle-theme',
-        title: 'Cycle theme',
+        title: t('palette.cycleTheme'),
         keywords: ['dark', 'light', 'appearance'],
         group: 'App',
         run: () => setTheme((t) => nextPreference(t)),
       },
       {
         id: 'toggle-rail',
-        title: 'Toggle sidebar',
+        title: t('palette.toggleRail'),
         keywords: ['collapse', 'rail'],
         shortcut: shortcutLabel({ key: 'b', ctrl: true }, platform),
         group: 'App',
@@ -213,7 +233,7 @@ export function App(): React.ReactElement {
       },
     ];
     return [...go, ...actions];
-  }, [notify]);
+  }, [notify, navigate, locale]);
 
   // Global shortcuts: palette, pane switching, refresh, rail.
   React.useEffect(() => {
@@ -247,13 +267,13 @@ export function App(): React.ReactElement {
         const hit = PANES.find((p) => p.key === e.key);
         if (hit) {
           e.preventDefault();
-          setPane(hit.id);
+          navigate(hit.id);
         }
       }
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [notify]);
+  }, [notify, navigate, locale]);
 
   const currentPane = PANES.find((p) => p.id === pane);
   const currentLabel = currentPane ? paneLabel(currentPane.id) : '';
@@ -266,13 +286,13 @@ export function App(): React.ReactElement {
           <span className="rail__mark" aria-hidden="true" />
           {!railCollapsed && <span className="rail__name">{t('app.name')}</span>}
         </div>
-        <nav className="rail__nav" aria-label="Main">
+        <nav className="rail__nav" aria-label={t('app.mainNav')}>
           {PANES.map((p) => (
             <button
               key={p.id}
               type="button"
               className={`rail__item${pane === p.id ? ' rail__item--on' : ''}`}
-              onClick={() => { setPane(p.id); if (p.id === 'remote') void store.loadAudit(); }}
+              onClick={() => navigate(p.id)}
               title={`${paneLabel(p.id)} (${shortcutLabel({ key: p.key, ctrl: true }, platform)})`}
               aria-current={pane === p.id ? 'page' : undefined}
             >
@@ -289,7 +309,7 @@ export function App(): React.ReactElement {
             type="button"
             className="rail__item"
             onClick={() => setPaletteOpen(true)}
-            title={`Command palette (${shortcutLabel({ key: 'k', ctrl: true }, platform)})`}
+            title={`${t('settings.commandPalette')} (${shortcutLabel({ key: 'k', ctrl: true }, platform)})`}
           >
             <span className="rail__dot" aria-hidden="true" />
             {!railCollapsed && <span className="rail__label">{t('app.commands')}</span>}
@@ -311,13 +331,17 @@ export function App(): React.ReactElement {
           <h1 className="main__title">{currentLabel}</h1>
           <div className="main__meta">
             <Badge tone={state.remoteEnabled ? 'active' : 'muted'}>
-              remote {state.remoteEnabled ? 'on' : 'off'}
+              {t(state.remoteEnabled ? 'app.remoteOn' : 'app.remoteOff')}
             </Badge>
             <span className="mono main__cost">{formatCost(state.usage.cost)}</span>
             <div className="theme-toggle" role="group" aria-label={t('theme.group')}>
               <button type="button" aria-pressed={theme === 'system'} onClick={() => setTheme('system')}>{t('theme.auto')}</button>
               <button type="button" aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>{t('theme.dark')}</button>
               <button type="button" aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>{t('theme.light')}</button>
+            </div>
+            <div className="theme-toggle" role="group" aria-label={t('settings.language')}>
+              <button type="button" aria-pressed={locale === 'zh'} onClick={() => changeLocale('zh', browserStorage())}>中文</button>
+              <button type="button" aria-pressed={locale === 'en'} onClick={() => changeLocale('en', browserStorage())}>EN</button>
             </div>
             <Button variant="ghost" onClick={() => setInspectorOpen((v) => !v)}>
               {inspectorOpen ? t('app.hidePanel') : t('app.showPanel')}
@@ -343,7 +367,9 @@ export function App(): React.ReactElement {
               busyId={state.catalogBusyId}
               result={state.catalogResult}
               error={state.catalogError}
-              onRefresh={() => { void store.loadCatalog(); }}
+              runtimeError={state.runtimeError}
+              toolchainError={state.toolchainError}
+              onRefresh={() => { void store.loadStore(); }}
               onPlan={(id) => store.catalogPlan(id)}
               onInstall={(id) => { void store.catalogInstall(id); }}
               onUpdate={(id) => { void store.catalogUpdate(id); }}
@@ -387,9 +413,9 @@ export function App(): React.ReactElement {
               credentialStatus={state.credentials}
               onAddProvider={(i) => { void store.addProvider(i); }}
               onRemoveProvider={(id) => { void store.removeProvider(id); }}
-              onAddModel={(pid, m) => { void store.addModel(pid, m); }}
+              onAddModel={(pid, m) => store.addModel(pid, m)}
               onRemoveModel={(pid, m) => { void store.removeModel(pid, m); }}
-              onSetKey={(ref, secret) => { void store.setKey(ref, secret); }}
+              onSetKey={(ref, secret) => store.setKey(ref, secret)}
               onClearKey={(ref) => { void store.clearKey(ref); }}
               onTest={(pid, m) => { void store.testProvider(pid, m); }}
               onBind={(aid, pid, m) => { void store.bindModel(aid, pid, m); }}
@@ -399,13 +425,13 @@ export function App(): React.ReactElement {
               skills={state.skills}
               now={now}
               busy={state.busy}
-              onInstall={(doc, src) => { void store.installSkill(doc, src); }}
+              onInstall={(doc, src) => store.installSkill(doc, src)}
             />
           ) : pane === 'memory' ? (
             <MemoryPanel
               memories={state.memories}
               now={now}
-              onWrite={(t, s) => { void store.writeMemory(t, s); }}
+              onWrite={(t, s) => store.writeMemory(t, s)}
               onForget={(id) => { void store.forgetMemory(id); }}
             />
           ) : pane === 'remote' ? (
@@ -417,6 +443,7 @@ export function App(): React.ReactElement {
               onRevoke={(id) => { void store.revokeDevice(id); }}
               onGrant={(id) => { void store.grantSend(id); }}
               pairing={state.pairing}
+              error={state.remoteError}
               onStartRemote={() => { void store.startRemote(); }}
               onStartPairing={() => { void store.showPairing(); }}
             />

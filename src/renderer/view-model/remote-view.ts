@@ -3,6 +3,7 @@
 // action they attempted.
 import type { AuditRecord, TrustedDevice, RemoteCapability } from '../../contracts/domain.ts';
 import { REMOTE_CAPABILITIES } from '../../contracts/domain.ts';
+import { t } from './i18n.ts';
 
 export interface DeviceRow {
   id: string;
@@ -25,19 +26,21 @@ export interface AuditRow {
 }
 
 const CAPABILITY_LABEL: Record<string, string> = {
-  'roster.read': 'Read agents',
-  'group.read': 'Read conversations',
-  'group.send': 'Send messages',
-  'approval.resolve': 'Resolve approvals',
-  'artifact.read': 'Read artifacts',
-  'screen.view': 'View screen',
-  'input.control': 'Control keyboard/mouse',
-  'device.pair': 'Pair device',
-  'device.revoke': 'Revoke device',
+  'roster.read': 'remote.capability.roster.read',
+  'group.read': 'remote.capability.group.read',
+  'group.send': 'remote.capability.group.send',
+  'approval.resolve': 'remote.capability.approval.resolve',
+  'artifact.read': 'remote.capability.artifact.read',
+  'screen.view': 'remote.capability.screen.view',
+  'input.control': 'remote.capability.input.control',
+  'device.pair': 'remote.capability.device.pair',
+  'device.revoke': 'remote.capability.device.revoke',
+  'session.handshake': 'remote.capability.session.handshake',
 };
 
 export function labelCapability(capability: string): string {
-  return CAPABILITY_LABEL[capability] ?? capability;
+  const key = CAPABILITY_LABEL[capability];
+  return key ? t(key) : capability;
 }
 
 // Risk rules the UI uses to warn: input control and screen viewing are elevated.
@@ -107,13 +110,13 @@ export function buildRemoteConsole(input: {
   const risky = rows.filter((r) => r.risky && !r.revoked);
 
   let headline: string;
-  if (!input.enabled) headline = 'Remote access is off. Nothing is listening.';
-  else if (rows.length === 0) headline = 'Remote access is on but no device is paired.';
-  else headline = `Remote access is on for ${rows.length} device${rows.length === 1 ? '' : 's'}.`;
+  if (!input.enabled) headline = t('remote.headlineOff');
+  else if (rows.length === 0) headline = t('remote.headlineUnpaired');
+  else headline = t('remote.headlinePaired', { n: rows.length });
 
   let warning: string | null = null;
-  if (denied > 0) warning = `${denied} remote request${denied === 1 ? ' was' : 's were'} denied and logged.`;
-  else if (risky.length > 0) warning = `${risky.length} device can control this computer. Revoke it when finished.`;
+  if (denied > 0) warning = t('remote.deniedWarning', { n: denied });
+  else if (risky.length > 0) warning = t('remote.elevatedWarning', { n: risky.length });
 
   return {
     enabled: input.enabled,

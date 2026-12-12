@@ -313,11 +313,10 @@ export class AppHost {
    * mutation, which is what makes a force-kill lose nothing.
    */
   save(): number {
-    const w = this.writer;
-    w.begin();
-    // One transaction for the whole save: each put() would otherwise commit alone.
-    this.db.transaction(() => this.writeAll(w));
-    return w.last.written;
+    // IncrementalWriter owns the transaction and swaps in the new snapshot only after
+    // COMMIT. A rolled-back put/delete therefore remains pending for the next attempt
+    // instead of being marked as already durable.
+    return this.writer.save(() => this.writeAll(this.writer)).written;
   }
 
   private writeAll(w: IncrementalWriter): void {
@@ -696,7 +695,12 @@ export class AppHost {
     if (dropped > 0) this.log('injection log pruned', `${dropped} entries past retention`);
     n += records.length;
     this.remote.audit.restore(this.db.list<AuditRecord>('audit_records'));
-    this.remote.devices.restore(this.db.list<ReturnType<RemoteAccess['trustedDevices']>[number]>('paired_devices'));
+    const deviceRows = this.db.entries<ReturnType<RemoteAccess['trustedDevices']>[number]>('paired_devices');
+    const discardedDevices = this.remote.devices.restore(deviceRows.map((row) => row.data));
+    // Keep the on-disk ids, including invalid, duplicate and legacy revoked rows. The
+    // first save will delete exactly those the validated registry no longer exposes.
+    this.writer.adopt('paired_devices', deviceRows.map((row) => row.id));
+    if (discardedDevices > 0) this.log('paired devices pruned', `${discardedDevices} invalid or duplicate rows`);
     for (const entry of this.db.list<{ key: string; usage: UsageEntry }>('usage_entries')) {
       this.ledger.usage.set(entry.key, entry.usage); n += 1;
     }
@@ -750,10 +754,10 @@ export class AppHost {
       } catch (e) {
         const detail = e instanceof Error ? e.message : String(e);
         this.errors.push(`persist failed after ${channel}: ${detail}`);
-        // A transaction rollback undoes the rows, but the writer's "already written"
-        // snapshot is in memory and would skip them on the next attempt. Clear it so
-        // the next save rewrites everything instead of silently leaving holes.
-        this.writer.reset();
+        // IncrementalWriter.save() discarded its staged snapshot when the transaction
+        // failed. reset() would additionally forget the live row ids and make deleted
+        // rows invisible to the next save, resurrecting them after a restart. Keep the
+        // last committed snapshot intact so both puts and deletions can be retried.
         // The change is already in memory. Returning success here was a lie: the
         // caller would report "saved" and a restart would lose the work. The error
         // says exactly that, in words that are safe to show to a remote device.

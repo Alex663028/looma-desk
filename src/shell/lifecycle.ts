@@ -29,7 +29,9 @@ export interface LifecycleState {
   lastError: string | null;
 }
 
-// Pure-TS runtime lifecycle so it can be verified without Electron.
+// Pure-TS runtime lifecycle state machine so it can be verified without Electron.
+// It does not spawn a process. Wire it to a real child only when the optional agent
+// runtime is actually packaged; an always-true probe is not readiness evidence.
 // The bundled runtime is launched by the main process, never by the renderer.
 export class ShellLifecycle {
   state: LifecycleState = {

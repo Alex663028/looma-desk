@@ -35,7 +35,7 @@ pnpm run dist:nsis         # NSIS installer (needs an interactive desktop)
 ```
 
 ```sh
-pnpm run verify            # compliance + runtime + tests + 5 typechecks + icon + bundle
+pnpm run verify            # compliance + runtime + tests + 5 typechecks + icon
 ```
 
 ## What works today
@@ -53,7 +53,7 @@ pnpm run verify            # compliance + runtime + tests + 5 typechecks + icon 
 | Phone protocol client | implemented + tested |
 | Local persistence — SQLite, frozen migrations, durable per turn | implemented + tested |
 | Renderer UI — nine panes, draft-safe composer, cost panel | implemented + tested |
-| Electron desktop app — window, single instance, remote gateway | packaged and launched; window, DOM load and backend `/api/health` observed on 2026-12-12 |
+| Electron desktop app — window, single instance, remote gateway | window, DOM load and `/api/health` were observed on the earlier packaged build on 2026-12-12; the repair tree still needs a fresh packaged-window check |
 | Storage runtime | requires `node:sqlite` (Node 24, the engine the package declares); confirmed in both host Node and the pinned Electron — see `EVIDENCE.md` |
 | QR pairing payload + SVG | implemented + tested |
 | Phone UI — inbox, agents, usage, settings over TLS | implemented + tested (not yet used on a physical phone) |
@@ -121,18 +121,30 @@ when a new host name or LAN address appears). The remote path then requires:
 
 | Layer | Mechanism |
 |---|---|
-| Transport | TLS with a locally generated certificate. The certificate is **not** pinned by the browser; the identity that is pinned is the application-level Ed25519 key below, and the person compares the short fingerprint on both screens |
-| Device identity | Ed25519 keypair per device, pinned as a short fingerprint (`A8B1-3C4D-…`); every re-handshake must present the same public key |
-| Handshake | mutual challenge-response — both sides prove possession before a session exists |
-| Every request | individually signed over the channel + payload digest, with a nonce and timestamp (replay-proof) |
-| Authorisation | the same permission gate as local calls; the remote channel list is narrower than the local one |
+| Transport | TLS with a locally generated certificate. The certificate is **not** pinned by the browser; the application-level Ed25519 identity below is pinned, and the person compares the short fingerprint on both screens |
+| Device identity | Ed25519 keypair per device, pinned as a short fingerprint (`A8B1-3C4D-…`); public keys must be canonical base64url SPKI, and duplicate live or revoked keys are refused |
+| Handshake | mutual challenge-response — both sides prove possession before a session exists; sessions bind the signing device id **and** public key |
+| Every request | individually signed over the channel + payload digest, with bounded string fields, a safe-integer timestamp within the allowed skew, and a nonce burned only after all checks succeed |
+| Authorisation | the same permission gate as local calls, with a default-deny remote channel map. Persistent-memory mutation is not remotely exposed; audit reads require `roster.read` |
 | Granting | read-only by default; the computer can grant `group.send` for a bounded time (15 minutes by default, one hour maximum), and the grant auto-expires |
 | Revocation | one click; live sessions die on their very next request |
-| Audit | every allowed **and denied** action, including failed pairings and probes of unexposed channels |
+| Audit | allowed and denied actions, failed pairings/proofs, throttling, unexposed-channel probes and successful challenge issuance. A dispatch failure changes an earlier “allowed” row to denied; an oversized body produces one audit event |
 
-The unauthenticated pairing and handshake endpoints are rate limited per peer, the
-pending-handshake table is capped, and sessions are bounded, so a peer cannot grow
-server state without limit.
+The unauthenticated pairing and handshake endpoints are rate limited per peer.
+Every valid hello consumes handshake budget, including successful ones, and
+`/handshake/proof` shares that limiter. Expired peer counters and lockouts are pruned at
+most once a minute. The pending-handshake table and sessions are capped, so a peer
+cannot grow server state without limit.
+
+A capability refusal carries the stable `capability-not-granted` code; the phone uses
+that code, not translated error text, to refresh its capability snapshot once. Any `401`
+invalidates its session. A partial refresh failure keeps stale rows but is shown as an
+error instead of being hidden.
+
+Static routing rewrites only `/`, `/m` and paths below `/m/`; an API-looking path or a
+missing asset is not silently replaced by the app shell. Desktop navigation checks URL
+origin and path, denies popup windows, and opens external links only for `https:`,
+`http:` and `mailto:` (the last because rendered Markdown supports email links).
 
 Verify the whole thing end to end without a phone:
 
@@ -228,19 +240,30 @@ and the verification commands for each platform.
 ## Building and releasing
 
 ```bash
-pnpm run verify     # compliance, runtime, tests, five typechecks, icon, bundle
-pnpm run clean:release  # drop runtime leftovers from release/win-unpacked
-pnpm run dist:dir   # package without installers
-pnpm run dist       # zip + portable
-pnpm run dist:nsis  # NSIS installer
+pnpm run verify       # source gate: compliance, runtime, tests, five typechecks, icon
+pnpm run verify:source # also builds UI/main and checks dist/ (no release artifacts needed)
+pnpm run dist:dir     # unpacked app in release/win-unpacked
+pnpm run dist         # zip + portable
+pnpm run dist:nsis    # NSIS installer
+pnpm run dist:release # clean build of zip + portable + NSIS
+```
+
+Every packaging command first removes runtime leftovers from `release/win-unpacked`.
+Source verification deliberately does **not** inspect `release/`: a clean checkout has
+no artifacts, and checking them before building made the release workflow fail. The
+strict artifact gate runs after packaging instead:
+
+```bash
+node scripts/checksum-release.mjs --require-all
+pnpm run verify:release # requires a clean git checkout, all three artifacts, and checksums
 ```
 
 Two GitHub Actions workflows do this automatically:
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `.github/workflows/ci.yml` | push to `main`, pull request | runs the full verification gate, then packages |
-| `.github/workflows/release.yml` | pushing a `v*` tag | verifies, builds zip/portable/NSIS, writes `SHA256SUMS.txt`, publishes a release |
+| `.github/workflows/ci.yml` | push to `main`, pull request | runs the source gate, then builds and checks the bundle |
+| `.github/workflows/release.yml` | pushing a `v*` tag | validates tag/version, runs the source gate, builds zip/portable/NSIS, verifies asar/zip contents, writes and verifies `SHA256SUMS.txt`, then publishes exact filenames |
 
 To cut a release:
 
@@ -276,8 +299,9 @@ gate on Linux would skip exactly the coverage that guards process spawning.
   its Chromium profile and `startup.log` beside the executable, and electron-builder
   would zip those into the distributable. `pnpm run clean:release` removes them, and
   `verify:bundle` now fails when they are present.
-- Tests run on Node 24's native TypeScript stripping. `--test-isolation=none` is
-  required in sandboxes that block piped-stdio subprocess spawning.
+- Tests run on Node 24's native TypeScript stripping with Node's default per-file
+  isolation. Do not use `--test-isolation=none`: locale tests mutate module state, and
+  a shared process lets one test file contaminate another.
 - On a machine behind a TLS-inspecting proxy, electron-builder's tool download can fail
   with `unable to verify the first certificate`. Run it through the system trust store:
   `node --use-system-ca node_modules/electron-builder/cli.js --win zip portable nsis`.
@@ -300,21 +324,21 @@ reported rather than hidden.
 [docs/REVIEW.md](docs/REVIEW.md) records what a sceptical read of this codebase
 found and what was done about it, including a measured performance defect: saving
 after every mutation was quadratic (400 messages cost 6.7 s per save). The
-2026-12-12 hardening pass (§ items 45–59) is the most recent: a wiring audit that
-found capabilities with no caller — the desktop could not start the gateway, the phone
-could never be granted sending, memory was never injected — and fixed the cost,
-durability and artifact-hygiene defects found alongside them. It is worth reading
-before changing the persistence layer or the remote surface.
+2026-12-12 wiring/hardening pass (§ items 45–59) fixed dead capabilities and
+artifact hygiene. The later sequential repair pass (§ items 61 onward) closed the
+remaining release-order, persistence rollback, remote identity/audit, asynchronous UI,
+navigation, localization and reachability findings. Read both before changing the
+persistence layer or the remote surface.
 
 ## Repository state
 
 - Branch `main`; history carries the published baseline `033d4d7`
-  (`chore: baseline snapshot of the published v0.5.0 tree`) plus the hardening commits
-  of 2026-12-12. The tag `pre-fix-snapshot` names the tree exactly as it was received,
-  so every change in that pass can be diffed against it.
-- 214 tracked files; working tree clean.
-- Tag `v0.5.0` names the artifacts that were shipped before the hardening pass; the
-  files in `release/` are rebuilt from this tree and the notes say which is which.
+  (`chore: baseline snapshot of the published v0.5.0 tree`) plus the 2026-12-12
+  hardening commits. The tag `pre-fix-snapshot` names the tree as received.
+- The sequential repair tree is **uncommitted and dirty** at HEAD `53b61af`, with 215
+  tracked files. The current source gate passes 633/633 tests; final packaging is pending.
+- Tag `v0.5.0` and the existing `release/` files predate the sequential repair tree.
+  They must not be described as rebuilt from the current source.
 - `node_modules/`, `dist/`, `release/` and `data/` are build or local state and stay
   untracked by design.
 

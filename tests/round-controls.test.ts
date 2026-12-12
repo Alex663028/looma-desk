@@ -7,7 +7,7 @@ import {
 } from '../src/renderer/view-model/message-actions.ts';
 import { describeCounts, describeExport, type ExportView } from '../src/renderer/view-model/export-view.ts';
 import { makeEventId } from '../src/renderer/view-model/composer.ts';
-import { t } from '../src/renderer/view-model/i18n.ts';
+import { setLocale, t } from '../src/renderer/view-model/i18n.ts';
 import { formatStopReason } from '../src/renderer/view-model/format.ts';
 import type { Message } from '../src/contracts/domain.ts';
 
@@ -247,6 +247,9 @@ test('store: round reason and detail stay separate and switching groups cannot l
 
   const first = await store.runRound('g1', 'event-1', 'first question');
   assert.deepEqual(first, { reason: 'adapter-blocked', detail: 'bad key for g1' });
+  // This helper now delegates to the locale dictionary; select the locale whose
+  // sentence this assertion is about instead of inheriting process-global state.
+  setLocale('en');
   assert.equal(formatStopReason(first.reason), 'Runtime blocked', 'reason remains translatable');
 
   await store.selectGroup('g2');

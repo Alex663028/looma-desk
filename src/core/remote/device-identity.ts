@@ -33,13 +33,37 @@ export function exportSpki(key: KeyObject): string {
 
 export function importSpki(encoded: string): KeyObject {
   try {
-    return createPublicKey({ key: Buffer.from(encoded, 'base64url'), format: 'der', type: 'spki' });
+    // The wire format is canonical base64url of a 44-byte Ed25519 SPKI envelope.
+    // Checking the round-trip rejects ignored characters, padding and alternate
+    // encodings instead of letting Buffer's permissive decoder normalise them.
+    if (typeof encoded !== 'string' || encoded.length === 0 || encoded.length > 128) {
+      throw new IdentityError('public key must be canonical base64url');
+    }
+    const der = Buffer.from(encoded, 'base64url');
+    if (der.length !== 44 || der.toString('base64url') !== encoded) {
+      throw new IdentityError('public key must be canonical base64url Ed25519 SPKI');
+    }
+    const key = createPublicKey({ key: der, format: 'der', type: 'spki' });
+    if (key.asymmetricKeyType !== 'ed25519') throw new IdentityError('public key must be Ed25519');
+    return key;
   } catch (e) {
     throw new IdentityError(`invalid public key: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
+/** True only for the exact Ed25519 SPKI representation accepted on the wire. */
+export function isEd25519PublicKey(encoded: string): boolean {
+  try {
+    importSpki(encoded);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function fingerprintOf(spkiB64: string): string {
+  // Fingerprints are only meaningful for the same key type the protocol uses.
+  importSpki(spkiB64);
   const digest = createHash('sha256').update(Buffer.from(spkiB64, 'base64url')).digest();
   // 8 bytes -> 4 groups of 4 hex chars: readable and comparable on two screens.
   const hex = digest.subarray(0, 8).toString('hex').toUpperCase();

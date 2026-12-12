@@ -1,6 +1,8 @@
 import React from 'react';
 import type { Agent, Group, Message, Identifier, AuditRecord } from '../../contracts/domain.ts';
 import { t } from '../view-model/i18n.ts';
+import { changeLocale, useLocale } from '../view-model/use-locale.ts';
+import { browserStorage } from '../view-model/browser-storage.ts';
 import {
   buildInbox, buildAgents, buildUsage, buildSettings, mobileTabs,
   type MobileCard, type MobileTab,
@@ -12,21 +14,28 @@ import {
   type BrowserIdentity,
 } from './phone-crypto.ts';
 import {
-  fetchServerIdentity, pairMobile, handshakeMobile,
+  fetchServerIdentity, pairMobile, handshakeMobile, isMobileIdentityError,
   type MobileSession, type ServerIdentity,
 } from './mobile-pairing.ts';
-import { MobileRequestError, isSessionFailure } from './mobile-session.ts';
+import {
+  classifyMobileRefreshFailure, isCapabilityRefusal, isSessionFailure, MobileRequestError,
+} from './mobile-session.ts';
 
 type Phase = 'checking' | 'unsupported' | 'pair' | 'connecting' | 'ready' | 'error';
 
 type Credentials = Pick<MobileSession, 'deviceId' | 'token'>;
 
 export function MobileApp(): React.ReactElement {
+  // The view-model translates on every call; subscribing here makes an in-place
+  // language switch recompute the current screen as well as the shell controls.
+  useLocale();
   const [phase, setPhase] = React.useState<Phase>('checking');
   const [error, setError] = React.useState<string | null>(null);
   const [tab, setTab] = React.useState<MobileTab>('inbox');
   const [code, setCode] = React.useState('');
-  const [label, setLabel] = React.useState('My phone');
+  // Empty means "use the localized default". A name the person typed is never
+  // rewritten when they switch language.
+  const [label, setLabel] = React.useState('');
   const [identity, setIdentity] = React.useState<BrowserIdentity | null>(null);
   const [serverIdentity, setServerIdentity] = React.useState<ServerIdentity | null>(null);
   const [session, setSession] = React.useState<MobileSession | null>(null);
@@ -35,7 +44,7 @@ export function MobileApp(): React.ReactElement {
   const [groups, setGroups] = React.useState<Group[]>([]);
   const [messages, setMessages] = React.useState<Record<Identifier, Message[]>>({});
   const [usage, setUsage] = React.useState<{ total: { tokensIn: number; tokensOut: number; cost: number }; byGroup?: Record<string, { tokensIn: number; tokensOut: number; cost: number }>; byAgent?: Record<string, { tokensIn: number; tokensOut: number; cost: number }> }>({ total: { tokensIn: 0, tokensOut: 0, cost: 0 }, byGroup: {} });
-  const [audit] = React.useState<AuditRecord[]>([]);
+  const [audit, setAudit] = React.useState<AuditRecord[]>([]);
   const [selected, setSelected] = React.useState<Identifier | null>(null);
   const [draft, setDraft] = React.useState('');
   const [now, setNow] = React.useState(() => Date.now());
@@ -70,6 +79,7 @@ export function MobileApp(): React.ReactElement {
   // Do not invite a send while the session is known to be dead: the host would
   // refuse it, and the person would lose a draft for no reason.
   const canWrite = !needsReauth && (session?.capabilities.includes('group.send') ?? false);
+  const deviceLabel = label.trim() || t('mobile.defaultDeviceName');
 
   async function loadServerIdentity(): Promise<void> {
     setError(null);
@@ -93,7 +103,7 @@ export function MobileApp(): React.ReactElement {
       const paired = await pairMobile({
         identity,
         code,
-        label,
+        label: deviceLabel,
         expectedServerKey: serverIdentity.publicKey,
       });
       setSession(paired);
@@ -108,7 +118,7 @@ export function MobileApp(): React.ReactElement {
       setError(message);
       // A changed identity cannot be paired against the old display value. Drop
       // it so the screen offers a fresh read instead of looping on the same error.
-      if (/identity|fingerprint/i.test(message)) setServerIdentity(null);
+      if (isMobileIdentityError(e)) setServerIdentity(null);
       setPhase('error');
     }
   }
@@ -118,7 +128,7 @@ export function MobileApp(): React.ReactElement {
     payload: unknown,
     credentials: Credentials = session ?? { deviceId: '', token: '' },
   ): Promise<unknown> {
-    if (!identity || !credentials.deviceId || !credentials.token) throw new Error('not connected');
+    if (!identity || !credentials.deviceId || !credentials.token) throw new Error(t('mobile.notConnected'));
     const digest = await requestDigest(channel, payload);
     const issuedAt = Date.now();
     const nonce = randomToken(24);
@@ -134,9 +144,18 @@ export function MobileApp(): React.ReactElement {
         request: { deviceId: credentials.deviceId, nonce, issuedAt, digest, signature },
       }),
     });
-    const body = (await res.json().catch(() => ({}))) as { result?: unknown; error?: string };
+    const parsed: unknown = await res.json().catch(() => null);
+    const body = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as { result?: unknown; error?: unknown; code?: unknown }
+      : {};
     if (!res.ok) {
-      throw new MobileRequestError(res.status, body.error ?? `request refused (${res.status})`);
+      throw new MobileRequestError(
+        res.status,
+        typeof body.error === 'string' && body.error.length > 0
+          ? body.error
+          : t('mobile.requestRefused', { status: res.status }),
+        body.code === 'capability-not-granted' ? 'capability-not-granted' : null,
+      );
     }
     return body.result;
   }
@@ -146,21 +165,24 @@ export function MobileApp(): React.ReactElement {
     token = session?.token,
   ): Promise<void> {
     if (!deviceId || !token) return;
+    setError(null);
     const credentials = { deviceId, token };
     // A failed refresh must not blank the screen: keep whatever is on screen and
     // report the failure, so a flaky network reads as stale data, not as an
     // empty app.
     const failed: unknown[] = [];
-    const [a, g, u] = await Promise.all([
+    const [a, g, u, auditRows] = await Promise.all([
       invoke('looma:agent.list', undefined, credentials).catch((e) => { failed.push(e); return null; }),
       invoke('looma:group.list', undefined, credentials).catch((e) => { failed.push(e); return null; }),
       invoke('looma:usage.summary', undefined, credentials).catch((e) => { failed.push(e); return null; }),
+      invoke('looma:remote.audit', undefined, credentials).catch((e) => { failed.push(e); return null; }),
     ]);
     const agentList = (a ?? agents) as Agent[];
     const groupList = (g ?? groups) as Group[];
     setAgents(agentList);
     setGroups(groupList);
     if (u) setUsage(u as typeof usage);
+    if (Array.isArray(auditRows)) setAudit(auditRows as AuditRecord[]);
     const hist: Record<Identifier, Message[]> = {};
     for (const grp of groupList) {
       try {
@@ -176,17 +198,15 @@ export function MobileApp(): React.ReactElement {
     }
     setMessages(hist);
 
-    const allFailed = failed.length > 0 && failed.length === 3 + groupList.length;
-    const unauthorized = failed.find((e) => e instanceof MobileRequestError && e.status === 401);
-    const authFailure = unauthorized ?? (allFailed ? failed.find(isSessionFailure) : undefined);
-    if (authFailure) {
+    const failure = classifyMobileRefreshFailure(failed, 4 + groupList.length);
+    if (failure?.kind === 'session-invalid') {
       setSessionInvalid(true);
       setError(t('mobile.sessionInvalid'));
       return;
     }
-    if (allFailed) {
-      setError(failed[0] instanceof Error ? failed[0].message : String(failed[0]));
-    }
+    // A partial refresh is still a failure: keep the successful rows, but do not
+    // leave an older notice on screen as though the whole snapshot were current.
+    if (failure) setError(failure.message);
     // `sessionInvalid` is cleared only by a successful pair/re-handshake. A
     // successful read after a 403 does not refresh the capability snapshot, so
     // clearing it here would re-enable a send that is still refused.
@@ -221,7 +241,7 @@ export function MobileApp(): React.ReactElement {
       // The old pin cannot be used to pair again if the computer identity really
       // changed. A transient network failure keeps the pin so the next attempt can
       // still use it.
-      if (/identity|fingerprint|different computer/i.test(message)) setServerIdentity(null);
+      if (isMobileIdentityError(e)) setServerIdentity(null);
       setPhase('pair');
     }
   }
@@ -238,8 +258,8 @@ export function MobileApp(): React.ReactElement {
         return buildUsage(usage.total, usage.byGroup ?? usage.byAgent ?? {}, groups, { canWrite, formatCost, formatTokens });
       case 'settings':
         return buildSettings({
-          serverLabel: typeof location !== 'undefined' ? location.host : 'this computer',
-          deviceLabel: label,
+          serverLabel: typeof location !== 'undefined' ? location.host : t('mobile.thisComputer'),
+          deviceLabel,
           capabilities: session?.capabilities ?? [],
           canWrite,
           sessionExpiresInMs: session ? Math.max(0, session.expiresAt - Date.now()) : 0,
@@ -264,10 +284,7 @@ export function MobileApp(): React.ReactElement {
       await post();
       await refresh();
     } catch (e) {
-      const capabilityRefused = e instanceof MobileRequestError
-        && e.status === 403
-        && /capabilit/i.test(e.message);
-      if (capabilityRefused) {
+      if (isCapabilityRefusal(e)) {
         // A grant made on the computer is already effective on the server; what is
         // stale is this page's capability snapshot. Re-handshake and retry once,
         // so "allow sending on the computer" does not leave the phone stuck until
@@ -299,9 +316,9 @@ export function MobileApp(): React.ReactElement {
   if (phase === 'unsupported') {
     return (
       <MobileShell>
-        <Card title="此浏览器无法配对">
-          <p className="m-hint">{error}</p>
-          <p className="m-hint">请使用支持 Ed25519 的新版 Chrome、Edge 或 Safari。</p>
+        <Card title={t('mobile.unsupportedTitle')}>
+          {error && <p className="m-hint">{error}</p>}
+          <p className="m-hint">{t('mobile.unsupportedHint')}</p>
         </Card>
       </MobileShell>
     );
@@ -310,8 +327,8 @@ export function MobileApp(): React.ReactElement {
   if (phase === 'pair' || phase === 'connecting' || phase === 'error') {
     return (
       <MobileShell>
-        <Card title="与电脑配对">
-          <p className="m-hint">在电脑上打开「远程」并显示配对码，然后在这里输入。</p>
+        <Card title={t('mobile.pairTitle')}>
+          <p className="m-hint">{t('mobile.pairHint')}</p>
           {serverIdentity ? (
             <p className="m-hint">
               {t('mobile.serverFingerprint')}
@@ -332,7 +349,7 @@ export function MobileApp(): React.ReactElement {
               {t('mobile.retryIdentity')}
             </Button>
           )}
-          <Field label="配对码">
+          <Field label={t('mobile.pairingCode')}>
             <input
               className="m-input"
               value={code}
@@ -343,8 +360,13 @@ export function MobileApp(): React.ReactElement {
               inputMode="text"
             />
           </Field>
-          <Field label="设备名称">
-            <input className="m-input" value={label} onChange={(e) => setLabel(e.target.value)} />
+          <Field label={t('mobile.deviceName')}>
+            <input
+              className="m-input"
+              value={label}
+              placeholder={t('mobile.defaultDeviceName')}
+              onChange={(e) => setLabel(e.target.value)}
+            />
           </Field>
           {error && <p className="m-error">{error}</p>}
           <Button
@@ -352,7 +374,7 @@ export function MobileApp(): React.ReactElement {
             disabled={phase === 'connecting' || code.trim().length === 0 || !serverIdentity}
             onClick={() => { void pair(); }}
           >
-            {phase === 'connecting' ? '连接中…' : '配对并连接'}
+            {phase === 'connecting' ? t('mobile.connecting') : t('mobile.pairConnect')}
           </Button>
         </Card>
       </MobileShell>
@@ -388,7 +410,7 @@ export function MobileApp(): React.ReactElement {
             selectedMessages.map((m) => (
               <article key={m.id} className={`m-msg m-msg--${m.author.kind}`}>
                 <div className="m-msg__head">
-                  <span>{m.author.kind === 'human' ? t('groups.you') : m.author.kind === 'agent' ? agents.find((a) => a.id === (m.author as { agentId: string }).agentId)?.displayName ?? 'Agent' : t('groups.system')}</span>
+                  <span>{m.author.kind === 'human' ? t('groups.you') : m.author.kind === 'agent' ? agents.find((a) => a.id === (m.author as { agentId: Identifier }).agentId)?.displayName ?? t('mobile.agentFallback') : t('groups.system')}</span>
                   <time>{formatRelativeTime(m.createdAt, now)}</time>
                 </div>
                 <p>{m.body}</p>
@@ -441,22 +463,33 @@ export function MobileApp(): React.ReactElement {
       )}
 
       <nav className="m-tabs">
-        {mobileTabs(canWrite).map((t) => (
+        {mobileTabs(canWrite).map((item) => (
           <button
-            key={t.id}
+            key={item.id}
             type="button"
-            className={`m-tab${tab === t.id && !selected ? ' m-tab--on' : ''}`}
-            onClick={() => { setTab(t.id); setSelected(null); void refresh(); }}
+            className={`m-tab${tab === item.id && !selected ? ' m-tab--on' : ''}`}
+            onClick={() => { setTab(item.id); setSelected(null); void refresh(); }}
           >
-            {t.label}
+            {item.label}
           </button>
         ))}
       </nav>
-      {audit.length > 0 && <p className="m-hint">{audit.length} audited actions</p>}
+      {audit.length > 0 && <p className="m-hint">{t('mobile.auditedActions', { n: audit.length })}</p>}
     </MobileShell>
   );
 }
 
 function MobileShell({ children }: { children: React.ReactNode }): React.ReactElement {
-  return <div className="m-app">{children}</div>;
+  const locale = useLocale();
+  return (
+    <div className="m-app">
+      <div className="m-toolbar">
+        <div className="theme-toggle" role="group" aria-label={t('settings.language')}>
+          <button type="button" aria-pressed={locale === 'zh'} onClick={() => changeLocale('zh', browserStorage())}>中文</button>
+          <button type="button" aria-pressed={locale === 'en'} onClick={() => changeLocale('en', browserStorage())}>EN</button>
+        </div>
+      </div>
+      {children}
+    </div>
+  );
 }

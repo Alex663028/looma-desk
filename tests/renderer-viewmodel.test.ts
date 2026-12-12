@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   formatCost, formatTokens, formatRelativeTime, formatAgentState, toneForAgentState,
@@ -20,6 +20,13 @@ import {
 } from '../src/renderer/view-model/budget.ts';
 import { conversationUsageRows } from '../src/renderer/view-model/usage-view.ts';
 import type { Agent, Group, GroupBudget, Message, TrustedDevice, AuditRecord, UsageEntry } from '../src/contracts/domain.ts';
+import { getLocale, setLocale } from '../src/renderer/view-model/i18n.ts';
+
+// These expectations are English unless a test explicitly selects Chinese.
+// Isolation is required because the full suite runs with shared module state.
+const previousLocale = getLocale();
+beforeEach(() => setLocale('en'));
+afterEach(() => setLocale(previousLocale));
 
 const model = { provider: 'local', model: 'x', parameters: {} };
 
@@ -276,6 +283,52 @@ test('remote: revoked devices are marked but still listed', () => {
   const rows = projectDevices([device({ revoked: true })], 0, () => 'now');
   assert.equal(rows[0]?.revoked, true);
   assert.equal(rows.length, 1);
+});
+
+test('format and projections: Chinese is selected explicitly and unknowns stay raw', () => {
+  setLocale('zh');
+  assert.equal(formatRelativeTime(1_000_000, 1_000_000), '刚刚');
+  assert.equal(formatRelativeTime(970_000, 1_000_000), '30 秒前');
+  assert.equal(formatRelativeTime(700_000, 1_000_000), '5 分钟前');
+  assert.equal(formatRelativeTime(280_000, 1_000_000), '12 分钟前');
+  assert.equal(formatRelativeTime(-171_800_000, 1_000_000), '2 天前');
+  assert.equal(formatAgentState('awaiting-input'), '等待输入');
+  assert.equal(formatAgentState('future-state'), 'future-state');
+  assert.equal(formatStopReason('budget'), '已达到预算上限');
+  assert.equal(formatStopReason('future-reason'), 'future-reason');
+
+  const [row] = projectTimeline(
+    [msg('m1', 'hello', 1, { kind: 'human' }, { usage: { tokensIn: 100, tokensOut: 20, cost: 0 } })],
+    {},
+    { formatCost, formatTokens },
+  );
+  assert.equal(row?.authorLabel, '你');
+  assert.match(row?.usageLabel ?? '', /100→20 token/);
+  const [system] = projectTimeline([msg('m2', 'event', 1, { kind: 'system' })], {});
+  assert.equal(system?.authorLabel, '系统');
+
+  const group: Group = {
+    id: 'g1', title: 'Room', members: [],
+    turnPolicy: { kind: 'round-robin', hostAgentId: null, maxTurnsPerRound: 2, maxRelayDepth: 3 },
+    budget: { maxTokens: 10_000, maxCost: 1.5, maxTurns: null, timeoutMs: null },
+    contextWindow: 'all', recentLimit: 20, createdAt: 0, updatedAt: 0,
+  };
+  const summary = summarizeGroup(group, [], formatCost);
+  assert.equal(summary.lastPreview, '还没有消息');
+  assert.match(summary.budgetLabel, /10000 token 上限/);
+  assert.match(summary.budgetLabel, /\$1\.50 上限/);
+
+  assert.equal(labelCapability('group.send'), '发送消息');
+  assert.equal(labelCapability('future.capability'), 'future.capability');
+  const relative = () => 'now';
+  const off = buildRemoteConsole({ enabled: false, devices: [], audit: [], now: 0, formatRelative: relative });
+  assert.equal(off.headline, '远程访问已关闭，没有服务在监听。');
+  const risky = buildRemoteConsole({
+    enabled: true, devices: [device({ grants: ['input.control'] })], audit: [], now: 0, formatRelative: relative,
+  });
+  assert.match(risky.warning ?? '', /可以控制这台电脑/);
+
+  setLocale('en');
 });
 
 // --- budget editing and per-conversation usage ---------------------------------

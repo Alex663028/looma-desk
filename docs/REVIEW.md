@@ -1284,3 +1284,132 @@ writes it with an explicit UTF-8 encoder that emits no byte-order mark, so the n
 cannot reintroduce it; and `scripts/verify-checksums.mjs` is part of `pnpm run verify`,
 failing on a BOM, on CRLF, on an unparseable line, on a missing file or on a hash
 mismatch.
+
+The sequential repair below moved checksum verification back to the post-build release
+path: `pnpm run verify` must work on a source-only checkout with no `release/` directory.
+
+## 2026-12-12 — sequential repair pass
+
+This pass repaired the remaining findings in the requested order: release gates,
+persistence, remote security, UI error/draft handling, reachability, then evidence and
+full verification. It is recorded as items 61 onward; no commit or release publication
+was made during the repair.
+
+### 61. Source verification depended on artifacts that did not exist yet
+
+The release workflow needed the artifact checks, but putting them in the source gate
+made a clean checkout fail before it could build. Checksum verification also depended
+on files produced only after packaging. The repaired order is: checkout and dependency
+install → tag/version preflight → source gate → packaging → strict asar/ZIP/name/runtime
+leftover checks → checksum generation → checksum verification → publication.
+
+`scripts/verify-release.mjs` requires a clean checkout unless explicitly running a
+source-only or artifact-only check. `scripts/checksum-release.mjs` writes deterministic
+LF/no-BOM output for exactly the current-version artifacts, and the strict readers reject
+unsafe names, duplicate entries, missing files and mismatches. Publication uses exact
+filenames rather than broad globs. `tests/release-gate.test.ts` covers clean/dirty
+preflight, corrupt asar payloads, contaminated and truncated ZIPs, and checksum
+format/path attacks. Signing remains inert and unsigned.
+
+### 62. A failed SQLite transaction advanced the writer's idea of reality
+
+The incremental writer updated per-row snapshots and live-ID tracking before the
+transaction committed. If SQLite threw, memory said the rows were already written and
+live while disk still held the old values; a later save skipped the rows that had
+failed, and deleted rows could reappear after restart. Seen/live state and adopted
+deletion baselines now advance only after a successful commit. Failed changes and
+deletions stay pending, while standalone `write()` keeps its compatibility commit.
+`tests/persistence.test.ts` uses trigger-based fault injection to prove rollback,
+unchanged-row skipping, deletion retry and restart recovery.
+
+### 63. The remote boundary checked types that JSON could not guarantee
+
+Ed25519 public keys were not validated as canonical base64url SPKI on every path, so
+desktop and browser could disagree about which encoding was acceptable. Key validation
+is now shared by import/fingerprint, pairing, hello, registry pairing/restore and browser
+crypto. Duplicate live keys and revoked-key re-pairing are refused, failed proof handles
+are consumed, restore is defensive, and sessions bind both device id and public key.
+
+`RequestVerifier.verify()` now rejects non-object envelopes, missing/oversized string
+fields, negative/non-integer/unsafe timestamps, and arithmetic comparisons that could
+bypass freshness on `NaN`. A nonce is burned only after digest, timestamp and signature
+checks succeed. `/handshake/proof` shares the handshake limiter with hello; every valid
+hello consumes budget, and expired peer state is pruned periodically.
+
+### 64. “Every denied action is audited” was not true on the failure paths
+
+Missing sessions, revocation, malformed signatures, failed proofs, throttling and
+unexposed-channel probes now produce sanitized audit rows. Successful hello challenge
+issuance is audited. When dispatch fails after an authorization success, the earlier
+row is corrected to denied. Oversized bodies are audited once by the outer handler
+instead of producing inner and outer duplicates, and audit details do not echo host
+filesystem or SQL internals.
+
+The channel map is default-deny; persistent-memory mutation is not remotely exposed,
+and audit reads require `roster.read`. Capability refusal carries a stable
+`capability-not-granted` code. API-looking paths cannot fall through to the static app
+shell; only the app root and paths below `/m/` receive the phone shell.
+
+### 65. Asynchronous UI failures were either invisible or erased a draft
+
+Several actions were fired with `void store.*` and could reject without a store-level
+error. They now resolve with explicit results and record failures in panel-local channels
+that are also surfaced globally. Failed actions clear stale success notices before
+starting. Model-name, API-key and memory drafts clear only after confirmed success, and
+functional state updates preserve text typed while a save is in flight. A failed model
+test now uses the failed state rather than leaving the card in its testing state.
+
+Mobile refresh clears the previous error, keeps stale rows for failed reads, and reports
+partial failures. Any `401` invalidates the session. A `403` invalidates only when every
+attempted refresh read failed; one partial refusal remains a visible error. Send recovery
+uses stable request codes instead of parsing translated prose.
+
+### 66. Several controls and surfaces were reachable only by accident
+
+Rail, keyboard and command-palette navigation had separate implementations. They now
+share one navigation boundary, and pane-entry loads are guarded so selecting the current
+pane cannot duplicate network work. Side effects live outside React state updaters,
+which StrictMode may invoke more than once. Locale initializes before first render,
+propagates through the external store, invalidates locale-dependent commands, and is
+available on both desktop and mobile.
+
+Diagnostic copying is built from an allow-list of non-sensitive facts and redacts URL
+credentials/query values, bearer tokens, labelled secrets, private keys and filesystem
+paths. Browser storage access is guarded because access itself can throw. Tests read the
+navigation wiring and smoke/startup boundaries so a future refactor cannot silently
+revert them.
+
+### 67. Desktop navigation and smoke evidence claimed too much
+
+The shell compared URLs with string prefixes and accepted any external scheme. It now
+compares parsed origins and paths, denies popup windows, and opens only `https:`,
+`http:` and `mailto:` URLs externally. Logged navigation detail strips userinfo and query
+values. `tests/shell-navigation.test.ts` covers lookalike origins, path prefixes,
+credentials and disallowed schemes.
+
+The production smoke path does not instantiate the optional lifecycle as though an agent
+process were running. It proves Electron main/CommonJS loading, database/host startup,
+HTTP startup and renderer serving; it does not create a BrowserWindow or start/probe an
+agent runtime. `BUNDLED_RUNTIME` deliberately rejects its placeholder version/checksum.
+A real runtime artifact and probes remain a delivery gap, not a completed feature.
+
+### Verification of this repair
+
+- `pnpm run verify`: **PASS**, exit 0 — compliance over 220 files / 15 declared
+  dependencies, runtime, **633/633 tests**, five TypeScript projects and icon.
+- The suite uses Node's default per-file isolation. Locale tests interfere under
+  `--test-isolation=none`; the package script and documentation now use isolation.
+- An earlier run failed one assertion because a test expected English without selecting
+  English. Production correctly defaults to Chinese; the test now selects its locale.
+- Compliance initially rejected `esbuild` because the main-process build imports it
+  directly. Its installed MIT licence was verified, attested in the gate rules, and added
+  to `THIRD_PARTY_NOTICES.md`; the gate then passed.
+- `verify:source`, fresh packaging, strict artifact/checksum verification and the
+  installer/portable boot probes are now **done** for this tree (see
+  [VERIFICATION.md](../VERIFICATION.md) § "Release artifacts rebuilt from this tree"): the
+  three artifacts were rebuilt after the source gate, the strict bundle/checksum gates and
+  `sha256sum -c` pass, and the extracted ZIP, the portable executable and a silent
+  install → smoke → silent uninstall all work.
+- Still pending for this tree: `pnpm run verify:release` in clean-checkout mode (the tree is
+  uncommitted), a visually confirmed BrowserWindow, the live smokes (`verify:live`), API keys
+  against a real paid provider, and a physical phone.

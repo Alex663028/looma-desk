@@ -44,21 +44,33 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # The same gate as CI. Publishing an artifact that has not passed it would make
-      # the release notes' "verified" claim untrue.
-      - name: Verify
+      - name: Validate version and tag
+        id: version
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($env:RELEASE_TAG -and $env:RELEASE_TAG -ne "v$version") {
+            throw "release tag '$env:RELEASE_TAG' does not match package.json version '$version'"
+          }
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and -not $env:RELEASE_TAG) {
+            if ($env:GITHUB_REF_NAME -notmatch '^(main|v[0-9]+\.[0-9]+\.[0-9]+.*)$') {
+              throw "manual releases must run from main or a version tag, not '$env:GITHUB_REF_NAME'"
+            }
+          }
+          "value=$version" >> $env:GITHUB_OUTPUT
+
+      # The same source gate as CI. Artifact checks run only after the build: requiring
+      # dist/ or release/ here made a clean release checkout fail before it could build.
+      - name: Verify source
         run: pnpm run verify
 
       - name: Build distributables
-        # Explicit target so the job does not depend on the default in the config file
-        # staying unchanged. The output path is deliberately left at `release/` —
-        # GitHub's Windows runners use an ASCII path, so the non-ASCII path problem
-        # documented in docs/SIGNING.md does not arise here.
-        run: >
-          pnpm run build:icon &&
-          pnpm run build:ui &&
-          pnpm run build:main &&
-          node node_modules/electron-builder/cli.js --win nsis zip portable --config electron-builder.yml
+        # All three release targets are explicit. clean:release drops leftovers from
+        # win-unpacked before electron-builder zips it; GitHub's Windows runners use an
+        # ASCII output path (see docs/SIGNING.md for local non-ASCII paths).
+        run: pnpm run dist:release
 
       # --- code signing -----------------------------------------------------------
       #
@@ -90,47 +102,23 @@ jobs:
       #
       # Until one is configured, the release is unsigned and its notes say so.
 
-      - name: Generate checksums
-        # Published even when signed: a signature proves who built it, a hash proves
-        # the bytes you downloaded are the bytes that were built.
-        shell: pwsh
-        run: |
-          # `-Include` only filters when the path also has a wildcard or -Recurse;
-          # `Get-ChildItem release -Include *.exe` silently matches nothing. Filter
-          # with Where-Object on the extension instead, and fail loudly if the list is
-          # empty so a broken glob cannot publish a release with no checksums.
-          $files = Get-ChildItem release -File |
-            Where-Object { $_.Extension -in '.exe', '.zip' -and $_.Length -gt 1MB }
-          if (-not $files) { throw "no distributable artifacts found in release/" }
+      - name: Verify release artifacts
+        # Strict gate after packaging: main/renderer, asar payload, win-unpacked layout,
+        # zip contents, and all three distributables. It must run on the actual build,
+        # not on a developer's pre-existing release directory.
+        run: node scripts/verify-desktop-bundle.mjs --require-distributables
 
-          $lines = foreach ($f in $files) {
-            $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
-            "{0}  {1}" -f $h, $f.Name
-          }
-          # LF with no BOM, deliberately. PowerShell 5.1's `Set-Content -Encoding utf8`
-          # writes EF BB BF and CRLF; every `sha256sum -c` on Linux, macOS, WSL and Git
-          # Bash then refuses the file (BOM on line 1, "\r" read as part of the name).
-          # A checksum nobody can check is worse than no checksum.
-          $text = ($lines -join "`n") + "`n"
-          [System.IO.File]::WriteAllText(
-            (Join-Path (Get-Location) "release/SHA256SUMS.txt"),
-            $text,
-            (New-Object System.Text.UTF8Encoding($false))
-          )
-          Write-Host "checksums written for $($files.Count) files:"
-          Get-Content release/SHA256SUMS.txt
+      - name: Generate checksums
+        # Node writes exact names, LF and no BOM. Generate only after any signing step
+        # so the published hashes describe the bytes that are uploaded.
+        env:
+          LOOMA_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: node scripts/checksum-release.mjs --require-all
 
       - name: Verify the checksums are usable
-        # Catches the BOM/CRLF regression above, and any hash that no longer matches
-        # the bytes in release/ — the exact thing a re-packaged build can break.
-        run: node scripts/verify-checksums.mjs
-
-      - name: Read version
-        id: version
-        shell: pwsh
-        run: |
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          "value=$version" >> $env:GITHUB_OUTPUT
+        # Catches BOM/CRLF, missing or unexpected entries, and any hash that no longer
+        # matches the bytes in release/.
+        run: node scripts/verify-checksums.mjs --require-distributables
 
       - name: Publish release
         if: github.event_name == 'push' || inputs.dry_run == false
@@ -164,8 +152,10 @@ jobs:
             | `Looma Desk-${{ steps.version.outputs.value }}-x64.exe` | NSIS installer (installs per-user, no admin needed) |
             | `Looma Desk-${{ steps.version.outputs.value }}-x64.zip` | Portable folder; extract and run |
             | `Looma Desk-${{ steps.version.outputs.value }}-portable.exe` | Single-file portable |
+          # Exact names only: a wildcard would publish stale versions left in release/.
           files: |
-            release/Looma Desk-*.exe
-            release/Looma Desk-*.zip
+            release/Looma Desk-${{ steps.version.outputs.value }}-x64.exe
+            release/Looma Desk-${{ steps.version.outputs.value }}-x64.zip
+            release/Looma Desk-${{ steps.version.outputs.value }}-portable.exe
             release/SHA256SUMS.txt
           fail_on_unmatched_files: true

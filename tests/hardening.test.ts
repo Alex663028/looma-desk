@@ -24,7 +24,10 @@ import type { AgentInstaller } from '../src/core/agents/agent-installer.ts';
 import type { ProviderConfig } from '../src/core/models/types.ts';
 import type { Message } from '../src/contracts/domain.ts';
 
-const KEY = (n = 0): string => 'A'.repeat(42) + String(n);
+// Fixed timestamps make the fixture metadata reproducible; each key is a real
+// Ed25519 SPKI identity rather than a base64url-looking placeholder.
+const KEYS = Array.from({ length: MAX_PENDING_HANDSHAKES + 1 }, () => generateIdentity(() => 0).publicKey);
+const KEY = (n = 0): string => KEYS[n]!;
 
 function remoteHarness() {
   let t = 1_000_000;
@@ -131,7 +134,10 @@ test('remote: pending handshakes are capped so an anonymous peer cannot grow the
     handshake.acceptHello({ clientPublicKey: KEY(i), clientNonce: `nonce-${i}-0123456789` });
   }
   assert.throws(
-    () => handshake.acceptHello({ clientPublicKey: KEY(999), clientNonce: 'nonce-999-0123456789' }),
+    () => handshake.acceptHello({
+      clientPublicKey: KEY(MAX_PENDING_HANDSHAKES),
+      clientNonce: `nonce-${MAX_PENDING_HANDSHAKES}-0123456789`,
+    }),
     /too many pending handshakes/,
   );
 });

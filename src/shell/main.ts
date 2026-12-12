@@ -18,8 +18,7 @@ import { appendSmokeTraceLine } from './smoke-trace.ts';
 import { generateLocalToken, TOKEN_FRAGMENT_KEY } from '../host/local-auth.ts';
 import type { SecretsCodec } from '../core/models/credentials.ts';
 import type { StartupLog } from './startup-log.ts';
-import { ShellLifecycle } from './lifecycle.ts';
-import { BUNDLED_RUNTIME, validateBundle } from './runtime-bundle.ts';
+import { isAllowedExternalUrl, isLocalAppUrl, safeNavigationDetail } from './navigation.ts';
 import {
   decideSandboxRelaunch, mergeStartupNotices, resolveSandboxPolicy,
   resolveStartupSandbox, shouldRetryWithoutSandbox, writeSandboxMarkerFile,
@@ -30,7 +29,6 @@ interface AppContext {
   host: AppHost;
   server: WebServer;
   gateway: SecureGateway | null;
-  lifecycle: ShellLifecycle;
   window: BrowserWindow | null;
   tray: Tray | null;
   uiUrl: string;
@@ -200,12 +198,6 @@ async function startServices(): Promise<AppContext> {
   trace(`startServices: data dir ${dataDir}`);
   mkdirSync(dataDir, { recursive: true });
 
-  const bundleCheck = validateBundle({ ...BUNDLED_RUNTIME, version: '1.0.0', checksum: 'sha256:pinned' });
-  if (!bundleCheck.ok) {
-    throw new Error(`Bundled runtime descriptor is invalid: ${bundleCheck.problems.join('; ')}`);
-  }
-  trace('startServices: bundle descriptor valid');
-
   const host = new AppHost({
     dbPath: join(dataDir, 'state.sqlite'),
     appVersion: app.getVersion(),
@@ -244,12 +236,8 @@ async function startServices(): Promise<AppContext> {
   const uiUrlWithToken = `${uiUrl}/#${TOKEN_FRAGMENT_KEY}=${encodeURIComponent(localToken)}`;
   trace(`startServices: ui at ${uiUrl}`);
 
-  const lifecycle = new ShellLifecycle({ probe: () => true, label: BUNDLED_RUNTIME.name });
-  await lifecycle.start();
-  trace('startServices: lifecycle ready');
-
   const context: AppContext = {
-    host, server, gateway: null, lifecycle, window: null, tray: null,
+    host, server, gateway: null, window: null, tray: null,
     uiUrl, uiUrlWithToken, staticDir,
   };
   // The desktop path and the headless path now share one interface. Without this
@@ -370,14 +358,28 @@ function createWindow(context: AppContext): BrowserWindow {
   });
 
   // External links open in the user's browser, never inside the app window.
+  // A URL string prefix is not an origin check (`http://127.0.0.1:4311@evil/`
+  // passes it), so both navigation and popups use the shared URL policy.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
+    if (isAllowedExternalUrl(url)) {
+      void shell.openExternal(url).catch((e: unknown) => {
+        note('external link failed', `${safeNavigationDetail(url)}: ${e instanceof Error ? e.message : String(e)}`);
+      });
+    } else {
+      note('external link blocked', safeNavigationDetail(url));
+    }
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith(context.uiUrl)) {
+    if (!isLocalAppUrl(url, context.uiUrl)) {
       event.preventDefault();
-      void shell.openExternal(url);
+      if (isAllowedExternalUrl(url)) {
+        void shell.openExternal(url).catch((e: unknown) => {
+          note('external link failed', `${safeNavigationDetail(url)}: ${e instanceof Error ? e.message : String(e)}`);
+        });
+      } else {
+        note('navigation blocked', safeNavigationDetail(url));
+      }
     }
   });
 
@@ -714,8 +716,9 @@ export async function bootstrap(): Promise<void> {
 
   if (smoke) {
     // Scope of this check: prove the packaged Electron runtime loads our CommonJS
-    // main process and brings up the whole backend (database, host, HTTP server,
-    // lifecycle). It deliberately stops there.
+    // main process and brings up the database, host and HTTP server. It deliberately
+    // stops there. The optional agent runtime is not shipped yet, so this report must
+    // not claim that an agent process was started or probed.
     //
     // What it cannot cover here: creating a BrowserWindow needs an interactive
     // desktop, and outbound HTTP from the main process terminates the process in a
@@ -727,7 +730,7 @@ export async function bootstrap(): Promise<void> {
       `app path        ${app.getAppPath()}`,
       `packaged        ${app.isPackaged}`,
       `ui url          ${ctx.uiUrl}`,
-      `backend         host + web server + lifecycle started`,
+      `backend         host + web server started`,
       `renderer        served from ${app.isPackaged ? join(process.resourcesPath, 'renderer') : join(app.getAppPath(), 'dist', 'renderer')}`,
       `remote gateway  ${ctx.gateway ? 'running' : 'off (correct: requires an explicit action)'}`,
       'SMOKE PASS',

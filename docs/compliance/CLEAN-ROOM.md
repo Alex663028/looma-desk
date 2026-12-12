@@ -99,15 +99,15 @@ A failure exits non-zero and must be fixed before a change is accepted.
 > Figures below were recorded on the build machine before the tree was copied for
 > publication. The published copy restarts git history, so "82 commits / 170 tracked
 > files" cannot be re-verified here — the *current* tree reports its own numbers in
-> `EVIDENCE.md` (214 tracked files, 118 source files / 17,974 non-blank lines,
-> 41 test files / 8,599 lines, 538 passing tests). Where a claim is not reproducible
-> in this tree it is marked as such rather than restated.
+> `EVIDENCE.md` and the latest dated section of `VERIFICATION.md`. Counts are measured
+> again after each repair pass because uncommitted source changes change them. Where a
+> claim is not reproducible in this tree it is marked as such rather than restated.
 
 | Fact | Value |
 |---|---|
 | Repository | history recorded at implementation end: 82 commits on `main`, 170 tracked files, clean working tree |
 | Implementation size | 100 source files / 14,479 lines; 30 test files / 4,946 lines (implementation start) |
-| Verification | 538 tests passing (2026-12-12); 5 TypeScript projects typecheck; compliance gate green over 206 files / 14 dependencies |
+| Verification | Complete isolated behaviour suite passing (2026-12-12 repair: 633/633); 5 TypeScript projects typecheck; compliance gate green over the current scanned files / 15 declared dependencies |
 | Dependencies | every one MIT or Apache-2.0, listed in `THIRD_PARTY_NOTICES.md` and attested in the gate rules |
 | Upstream code used | **none** — no file, snippet, comment, string, icon or identifier from the BSL project |
 | Research material location | outside this repository (`shell-study/`) — not included, not indexed, not shipped |

@@ -1,6 +1,6 @@
 import React from 'react';
 import type { AuditRecord, TrustedDevice, Identifier } from '../../contracts/domain.ts';
-import { Badge, Button, Card, EmptyState } from '../components/primitives.tsx';
+import { Badge, Button, Card, EmptyState, ErrorBanner } from '../components/primitives.tsx';
 import { buildRemoteConsole, labelCapability } from '../view-model/remote-view.ts';
 import { formatRelativeTime } from '../view-model/format.ts';
 import { t } from '../view-model/i18n.ts';
@@ -13,6 +13,7 @@ export function RemotePanel({
   onRevoke,
   onGrant,
   pairing,
+  error,
   onStartRemote,
   onStartPairing,
 }: {
@@ -25,6 +26,7 @@ export function RemotePanel({
   onGrant?: (deviceId: Identifier) => void;
   /** QR SVG plus the short code, when a pairing window is open */
   pairing?: { svg: string | null; code: string | null; url?: string; fingerprint?: string } | null;
+  error?: string | null;
   onStartRemote?: () => void;
   onStartPairing?: () => void;
 }): React.ReactElement {
@@ -38,6 +40,7 @@ export function RemotePanel({
 
   return (
     <div className="panel">
+      {error && <ErrorBanner message={error} />}
       <Card
         title={t('remote.title')}
         meta={
@@ -142,7 +145,9 @@ export function RemotePanel({
                   </span>
                 </div>
                 <div className="row__side">
-                  <Badge tone={a.outcome === 'allowed' ? 'active' : 'danger'}>{a.outcome}</Badge>
+                  <Badge tone={a.outcome === 'allowed' ? 'active' : 'danger'}>
+                    {t(a.outcome === 'allowed' ? 'remote.outcome.allowed' : 'remote.outcome.denied')}
+                  </Badge>
                   <span className="row__meta">{a.atLabel}</span>
                 </div>
               </li>

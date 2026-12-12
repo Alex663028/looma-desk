@@ -6,6 +6,9 @@ import { t } from '../view-model/i18n.ts';
 import { describeCredentialStorage } from '../view-model/credential-view.ts';
 import { archiveUrl, describeExport, type ExportView } from '../view-model/export-view.ts';
 import type { Toast } from '../view-model/toasts.ts';
+import { errorMessage } from '../view-model/action-feedback.ts';
+import { copyDiagnostics, diagnosticsLocale } from '../view-model/diagnostics.ts';
+import { detectPlatform } from '../view-model/command-palette.ts';
 
 // Settings gathers the facts an operator needs in one place: what is configured,
 // what protects it, and where the data lives.
@@ -19,6 +22,7 @@ export function SettingsPanel({
   onExport: () => Promise<ExportView>;
 }): React.ReactElement {
   const [exporting, setExporting] = React.useState(false);
+  const [copying, setCopying] = React.useState(false);
   const [lastExport, setLastExport] = React.useState<ExportView | null>(null);
   const bound = Object.keys(state.bindings).length;
   const agents = state.agents.filter((a) => a.state !== 'archived').length;
@@ -40,6 +44,48 @@ export function SettingsPanel({
       }
     } finally {
       setExporting(false);
+    }
+  }
+
+  async function runCopyDiagnostics(): Promise<void> {
+    if (copying) return;
+    setCopying(true);
+    try {
+      if (!navigator.clipboard?.writeText) {
+        onNotify('error', t('settings.diagnosticsUnavailable'));
+        return;
+      }
+      // Build from an allow-list: never serialise AppState, pairing data or host paths.
+      await copyDiagnostics({
+        ready: state.ready,
+        locale: diagnosticsLocale(),
+        platform: detectPlatform(navigator.userAgent),
+        counts: {
+          agents,
+          groups: state.groups.length,
+          messages: Object.values(state.messagesByGroup).reduce((sum, messages) => sum + messages.length, 0),
+          memories: state.memories.length,
+          skills: state.skills.length,
+          providers,
+          models,
+          devices,
+          auditRecords: state.audit.length,
+        },
+        remoteEnabled: state.remoteEnabled,
+        credentialStorage: keyStorage.storage,
+        errors: {
+          last: state.error,
+          remote: state.remoteError,
+          catalog: state.catalogError,
+          runtime: state.runtimeError,
+          toolchain: state.toolchainError,
+        },
+      }, navigator.clipboard);
+      onNotify('success', t('settings.diagnosticsCopied'));
+    } catch (e) {
+      onNotify('error', t('settings.diagnosticsCopyFailed', { reason: errorMessage(e) }));
+    } finally {
+      setCopying(false);
     }
   }
 
@@ -110,7 +156,14 @@ export function SettingsPanel({
               <span className="row__name">{t('settings.switchPane')}</span>
               <span className="row__meta">{t('settings.switchPaneHint')}</span>
             </div>
-            <div className="row__side"><span className="mono">Ctrl/⌘ + 1…7</span></div>
+            <div className="row__side"><span className="mono">Ctrl/⌘ + 1…8</span></div>
+          </li>
+          <li className="row">
+            <div className="row__main">
+              <span className="row__name">{t('settings.openSettings')}</span>
+              <span className="row__meta">{t('settings.openSettingsHint')}</span>
+            </div>
+            <div className="row__side"><span className="mono">Ctrl/⌘ + ,</span></div>
           </li>
           <li className="row">
             <div className="row__main">
@@ -167,14 +220,15 @@ export function SettingsPanel({
       </Card>
 
       <Card title={t('settings.diagnostics')}>
+        <p className="hint">{t('settings.diagnosticsNote')}</p>
         {state.error ? (
           <p className="hint hint--danger">{t('settings.lastError', { message: state.error })}</p>
         ) : (
           <EmptyState title={t('settings.noErrors')} hint={t('settings.noErrorsHint')} />
         )}
         <div className="toolbar">
-          <Button onClick={() => onNotify('success', t('settings.diagnosticsRefreshed'))}>
-            {t('settings.copyDiagnostics')}
+          <Button disabled={copying} onClick={() => { void runCopyDiagnostics(); }}>
+            {copying ? t('common.saving') : t('settings.copyDiagnostics')}
           </Button>
         </div>
       </Card>

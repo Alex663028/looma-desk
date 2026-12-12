@@ -73,6 +73,86 @@ test('M2: the writer can delete through the database, not just through a fake', 
   db.close();
 });
 
+test('persistence: a rolled-back save keeps both changed rows and deletions pending', () => {
+  const db = new LocalDatabase(':memory:');
+  db.open();
+  try {
+    const w = new IncrementalWriter(db);
+    w.save(() => {
+      w.write('memory_records', [
+        { id: 'keep', data: { text: 'old' } },
+        { id: 'forget', data: { text: 'delete me' } },
+      ]);
+    });
+    assert.equal(db.count('memory_records'), 2);
+
+    // Fail after the changed put and the delete have both run. SQLite rolls the whole
+    // save back, so neither operation may be promoted into the committed snapshot.
+    db.db.exec(`CREATE TRIGGER fail_commit BEFORE INSERT ON memory_records
+      WHEN NEW.id = 'keep' BEGIN SELECT RAISE(ABORT, 'injected save failure'); END`);
+    assert.throws(() => w.save(() => {
+      w.write('memory_records', [{ id: 'keep', data: { text: 'new' } }]);
+    }), /injected save failure/);
+    assert.deepEqual(db.get('memory_records', 'keep'), { text: 'old' });
+    assert.deepEqual(db.get('memory_records', 'forget'), { text: 'delete me' }, 'the delete was rolled back');
+    assert.equal(w.last.written, 0, 'a failed cycle reports no committed writes');
+
+    db.db.exec('DROP TRIGGER fail_commit');
+    const stats = w.save(() => {
+      w.write('memory_records', [{ id: 'keep', data: { text: 'new' } }]);
+    });
+    assert.equal(stats.written, 1, 'the rolled-back put is retried');
+    assert.equal(stats.skipped, 0, 'it was not incorrectly treated as already saved');
+    assert.deepEqual(db.list('memory_records'), [{ text: 'new' }], 'the rolled-back delete is retried too');
+  } finally {
+    db.close();
+  }
+});
+
+test('persistence: failure during a later table does not publish earlier table snapshots', () => {
+  const db = new LocalDatabase(':memory:');
+  db.open();
+  try {
+    const w = new IncrementalWriter(db);
+    w.save(() => w.write('agents', [{ id: 'a', data: { displayName: 'before' } }]));
+    db.db.exec(`CREATE TRIGGER fail_agent BEFORE INSERT ON agents
+      WHEN NEW.id = 'a' BEGIN SELECT RAISE(ABORT, 'later table failed'); END`);
+    assert.throws(() => w.save(() => {
+      w.write('memory_records', [{ id: 'm', data: { text: 'must be retried' } }]);
+      w.write('agents', [{ id: 'a', data: { displayName: 'after' } }]);
+    }), /later table failed/);
+    assert.equal(db.count('memory_records'), 0);
+    db.db.exec('DROP TRIGGER fail_agent');
+    const stats = w.save(() => {
+      w.write('memory_records', [{ id: 'm', data: { text: 'must be retried' } }]);
+      w.write('agents', [{ id: 'a', data: { displayName: 'after' } }]);
+    });
+    assert.deepEqual(stats, { written: 2, skipped: 0 });
+    assert.equal(db.count('memory_records'), 1);
+    assert.deepEqual(db.get('agents', 'a'), { displayName: 'after' });
+  } finally {
+    db.close();
+  }
+});
+
+test('persistence: an adopted deletion survives a failed save and retry', () => {
+  const db = new LocalDatabase(':memory:');
+  db.open();
+  try {
+    const w = new IncrementalWriter(db);
+    db.put('injection_logs', 'old', { text: 'expired' });
+    w.adopt('injection_logs', ['old']);
+    db.db.exec(`CREATE TRIGGER fail_delete BEFORE DELETE ON injection_logs
+      BEGIN SELECT RAISE(ABORT, 'delete failed'); END`);
+    assert.throws(() => w.save(() => w.write('injection_logs', [])), /delete failed/);
+    db.db.exec('DROP TRIGGER fail_delete');
+    w.save(() => w.write('injection_logs', []));
+    assert.equal(db.count('injection_logs'), 0, 'adopted row ids were not lost');
+  } finally {
+    db.close();
+  }
+});
+
 test('M2: migration planner validates gaps', () => {
   assert.equal(planMigrations([], MIGRATIONS).length, 2);
   assert.deepEqual(planMigrations([1], MIGRATIONS).map((migration) => migration.version), [2]);

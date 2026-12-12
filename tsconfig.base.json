@@ -16,6 +16,7 @@
     "src/contracts/**/*",
     "src/core/**/*",
     "src/shell/lifecycle.ts",
+    "src/shell/navigation.ts",
     "src/shell/runtime-bundle.ts",
     "src/shell/preload.ts",
     "tests/**/*"

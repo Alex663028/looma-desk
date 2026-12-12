@@ -18,6 +18,7 @@ accepted; `node scripts/compliance-check.mjs` enforces the allowlist in
 |---|---|---|---|
 | TypeScript | 5.9.3 | Apache-2.0 | Type checking, renderer compile |
 | vite | 7.3.8 | MIT | Renderer bundle |
+| esbuild | 0.28.2 | MIT | Bundles the Electron main process into CommonJS |
 | rollup | 4.68.8 | MIT | Bundler used by Vite |
 | @vitejs/plugin-react | 5.2.0 | MIT | React transform for Vite |
 | @types/node | 24.19.2 | MIT | Node type declarations |

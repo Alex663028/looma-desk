@@ -214,8 +214,15 @@ export class PhoneClient {
 
 async function readPhoneJson<T>(res: Response, fallback: string): Promise<T> {
   try {
-    return await res.json() as T;
-  } catch {
+    const body = await res.json() as unknown;
+    // Valid JSON is not necessarily a protocol object. Reject primitives, arrays
+    // and null before callers access fields such as `identity` or `deviceId`.
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new PhoneClientError(fallback, res.status);
+    }
+    return body as T;
+  } catch (error) {
+    if (error instanceof PhoneClientError) throw error;
     throw new PhoneClientError(fallback, res.status);
   }
 }

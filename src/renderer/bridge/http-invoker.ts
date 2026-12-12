@@ -3,6 +3,7 @@
 import type { IpcChannel } from '../../contracts/ipc.ts';
 import type { Invoker } from '../state/app-store.ts';
 import { readLocalToken } from '../view-model/bootstrap.ts';
+import { t } from '../view-model/i18n.ts';
 
 export interface HttpInvokerOptions {
   baseUrl?: string;
@@ -35,7 +36,7 @@ export function createHttpInvoker(options: HttpInvokerOptions = {}): Invoker {
       body: JSON.stringify({ channel, payload }),
     });
     const body = (await res.json()) as { result?: unknown; error?: string };
-    if (!res.ok) throw new Error(body.error ?? `Request failed (${res.status})`);
+    if (!res.ok) throw new Error(body.error ?? t('common.requestFailed', { status: res.status }));
     return body.result;
   };
 }

@@ -3,6 +3,7 @@ import type { Agent, Identifier } from '../../contracts/domain.ts';
 import { Badge, Button, Card, EmptyState, Field, Toolbar } from '../components/primitives.tsx';
 import { t } from '../view-model/i18n.ts';
 import { describeKeyStorage } from '../view-model/credential-view.ts';
+import { performAction } from '../view-model/action-feedback.ts';
 
 export interface ProviderRow {
   id: string;
@@ -60,9 +61,9 @@ export function ModelsPanel({
   credentialStatus: { refs: string[]; persistent: boolean } | null;
   onAddProvider: (input: { label: string; protocol: string; baseUrl: string; credentialRef: string | null; local: boolean }) => void;
   onRemoveProvider: (id: Identifier) => void;
-  onAddModel: (providerId: Identifier, model: string) => void;
+  onAddModel: (providerId: Identifier, model: string) => void | Promise<unknown>;
   onRemoveModel: (providerId: Identifier, model: string) => void;
-  onSetKey: (ref: string, secret: string) => void;
+  onSetKey: (ref: string, secret: string) => void | Promise<unknown>;
   onClearKey: (ref: string) => void;
   onTest: (providerId: Identifier, model: string) => void;
   onBind: (agentId: Identifier, providerId: Identifier | null, model: string | null) => void;
@@ -73,6 +74,10 @@ export function ModelsPanel({
   const credRef = 'default';
   const [secret, setSecret] = React.useState('');
   const [modelInputs, setModelInputs] = React.useState<Record<string, string>>({});
+  const [addingProvider, setAddingProvider] = React.useState<string | null>(null);
+  const [savingKey, setSavingKey] = React.useState(false);
+  const [keyError, setKeyError] = React.useState<string | null>(null);
+  const [modelErrors, setModelErrors] = React.useState<Record<string, string | null>>({});
 
   const preset = presets.find((p) => p.id === presetId);
   const keyStorage = describeKeyStorage(credentialStatus);
@@ -89,6 +94,42 @@ export function ModelsPanel({
     const p = presets.find((x) => x.id === id);
     setPresetId(id);
     if (p) { setLabel(p.label); setBaseUrl(p.baseUrl); }
+  }
+
+  async function addModel(providerId: string): Promise<void> {
+    const model = (modelInputs[providerId] ?? '').trim();
+    if (!model || addingProvider !== null) return;
+    setModelErrors((errors) => ({ ...errors, [providerId]: null }));
+    setAddingProvider(providerId);
+    try {
+      await performAction(
+        () => onAddModel(providerId, model),
+        () => setModelInputs((inputs) => (
+          (inputs[providerId] ?? '').trim() === model
+            ? { ...inputs, [providerId]: '' }
+            : inputs
+        )),
+        (message) => setModelErrors((errors) => ({ ...errors, [providerId]: message })),
+      );
+    } finally {
+      setAddingProvider(null);
+    }
+  }
+
+  async function saveKey(): Promise<void> {
+    const value = secret;
+    if (!value.trim() || savingKey) return;
+    setKeyError(null);
+    setSavingKey(true);
+    try {
+      await performAction(
+        () => onSetKey(credRef, value),
+        () => setSecret((current) => current === value ? '' : current),
+        setKeyError,
+      );
+    } finally {
+      setSavingKey(false);
+    }
   }
 
   return (
@@ -132,15 +173,15 @@ export function ModelsPanel({
                         value={modelInputs[p.id] ?? ''}
                         onChange={(e) => setModelInputs({ ...modelInputs, [p.id]: e.target.value })}
                       />
+                      {modelErrors[p.id] && (
+                        <p className="hint hint--danger" role="alert">{modelErrors[p.id]}</p>
+                      )}
                       <Button
                         variant="secondary"
-                        disabled={busy || !(modelInputs[p.id] ?? '').trim()}
-                        onClick={() => {
-                          const m = (modelInputs[p.id] ?? '').trim();
-                          if (m) { onAddModel(p.id, m); setModelInputs({ ...modelInputs, [p.id]: '' }); }
-                        }}
+                        disabled={busy || addingProvider !== null || !(modelInputs[p.id] ?? '').trim()}
+                        onClick={() => { void addModel(p.id); }}
                       >
-                        {t('models.models')}
+                        {addingProvider === p.id ? t('common.saving') : t('models.models')}
                       </Button>
                       {providerModels[0] && (
                         <Button variant="ghost" disabled={busy} onClick={() => onTest(p.id, providerModels[0]!.model)}>
@@ -159,7 +200,7 @@ export function ModelsPanel({
         )}
         {testResult && (
           <p className={`hint ${testResult.ok ? '' : 'hint--danger'}`}>
-            {testResult.ok ? t('models.testOk') : t('models.testing')}: {testResult.detail}
+            {testResult.ok ? t('models.testOk') : t('models.testFailed')}: {testResult.detail}
           </p>
         )}
       </Card>
@@ -187,16 +228,17 @@ export function ModelsPanel({
             type="password"
             value={secret}
             onChange={(e) => setSecret(e.target.value)}
-            placeholder="粘贴密钥，然后点保存密钥"
+            placeholder={t('models.secretPlaceholder')}
           />
         </Field>
+        {keyError && <p className="hint hint--danger" role="alert">{keyError}</p>}
         <Toolbar>
           <Button
             variant="secondary"
-            disabled={!secret.trim()}
-            onClick={() => { onSetKey(credRef, secret); setSecret(''); }}
+            disabled={savingKey || !secret.trim()}
+            onClick={() => { void saveKey(); }}
           >
-            保存密钥
+            {savingKey ? t('common.saving') : t('models.saveKey')}
           </Button>
           {/* A key that is on disk needs a way off it that does not require deleting
               the provider too. */}

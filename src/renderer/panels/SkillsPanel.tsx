@@ -3,6 +3,7 @@ import type { Skill } from '../../contracts/domain.ts';
 import { Badge, Button, Card, EmptyState, Field } from '../components/primitives.tsx';
 import { formatRelativeTime, truncate } from '../view-model/format.ts';
 import { t } from '../view-model/i18n.ts';
+import { performAction } from '../view-model/action-feedback.ts';
 
 const TEMPLATE = `---
 name: meeting-notes
@@ -25,17 +26,20 @@ export function SkillsPanel({
   skills: Skill[];
   now: number;
   busy: boolean;
-  onInstall: (document: string, source: string) => void;
+  onInstall: (document: string, source: string) => void | Promise<unknown>;
 }): React.ReactElement {
   const [document, setDocument] = React.useState(TEMPLATE);
   const [error, setError] = React.useState<string | null>(null);
+  const [installing, setInstalling] = React.useState(false);
 
-  function install(): void {
+  async function install(): Promise<void> {
+    if (installing) return;
     setError(null);
+    setInstalling(true);
     try {
-      onInstall(document, 'local://paste');
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      await performAction(() => onInstall(document, 'local://paste'), () => {}, setError);
+    } finally {
+      setInstalling(false);
     }
   }
 
@@ -83,8 +87,8 @@ export function SkillsPanel({
           />
         </Field>
         {error && <p className="hint hint--danger">{error}</p>}
-        <Button variant="primary" disabled={busy || document.trim().length === 0} onClick={install}>
-          {busy ? t('common.installing') : t('skills.install')}
+        <Button variant="primary" disabled={busy || installing || document.trim().length === 0} onClick={() => { void install(); }}>
+          {busy || installing ? t('common.installing') : t('skills.install')}
         </Button>
       </Card>
     </div>

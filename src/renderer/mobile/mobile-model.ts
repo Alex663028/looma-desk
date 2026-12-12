@@ -69,15 +69,15 @@ export function buildInbox(
     const last = list.length > 0 ? list[list.length - 1] : undefined;
     const lastAuthor = last
       ? last.author.kind === 'human'
-        ? 'You'
+        ? t('groups.you')
         : last.author.kind === 'agent'
-          ? names.get(last.author.agentId) ?? 'Agent'
-          : 'System'
+          ? names.get(last.author.agentId) ?? t('mobile.agentFallback')
+          : t('groups.system')
       : null;
     return {
       id: g.id,
       title: g.title,
-      subtitle: last ? `${lastAuthor}: ${last.body.slice(0, 80)}` : 'No messages yet',
+      subtitle: last ? `${lastAuthor}: ${last.body.slice(0, 80)}` : t('mobile.noMessagesYet'),
       meta: last ? options.formatRelative(last.createdAt, options.now) : '',
       tone: list.length > 0 ? 'neutral' : 'muted',
       badge: list.length > 0 ? String(list.length) : null,
@@ -93,9 +93,9 @@ export function buildInbox(
   });
   return {
     tab: 'inbox',
-    title: 'Conversations',
+    title: t('mobile.conversationsTitle'),
     cards,
-    emptyHint: cards.length === 0 ? 'No conversations yet. Create one on the computer.' : null,
+    emptyHint: cards.length === 0 ? t('mobile.noConversationsHint') : null,
     canWrite: options.canWrite,
   };
 }
@@ -104,16 +104,16 @@ export function buildAgents(agents: Agent[], options: { canWrite: boolean; forma
   const active = agents.filter((a) => a.state !== 'archived');
   return {
     tab: 'agents',
-    title: `Agents (${active.length})`,
+    title: t('mobile.agentsCount', { n: active.length }),
     cards: active.map((a) => ({
       id: a.id,
       title: a.displayName,
-      subtitle: a.persona || 'No persona set',
+      subtitle: a.persona || t('mobile.noPersona'),
       meta: options.formatRelative(a.updatedAt, options.now),
       tone: TONE_BY_STATE[a.state] ?? 'neutral',
-      badge: a.state === 'idle' ? null : a.state,
+      badge: a.state === 'idle' ? null : t(`state.${a.state}`),
     })),
-    emptyHint: active.length === 0 ? 'No agents on the computer yet.' : null,
+    emptyHint: active.length === 0 ? t('mobile.noAgentsHint') : null,
     canWrite: options.canWrite,
   };
 }
@@ -129,16 +129,16 @@ export function buildUsage(
   const rows = conversationUsageRows(byGroup, groups);
   return {
     tab: 'usage',
-    title: `Spend ${options.formatCost(usage.cost)}`,
+    title: t('mobile.spendTitle', { cost: options.formatCost(usage.cost) }),
     cards: rows.map((row) => ({
       id: row.id,
       title: row.label,
-      subtitle: `${options.formatTokens(row.usage.tokensIn)} in · ${options.formatTokens(row.usage.tokensOut)} out`,
+      subtitle: t('usage.tokensPair', { in: options.formatTokens(row.usage.tokensIn), out: options.formatTokens(row.usage.tokensOut) }),
       meta: options.formatCost(row.usage.cost),
       tone: 'neutral',
       badge: null,
     })),
-    emptyHint: rows.length === 0 ? 'No spend recorded yet.' : null,
+    emptyHint: rows.length === 0 ? t('mobile.noUsage') : null,
     canWrite: options.canWrite,
   };
 }
@@ -155,26 +155,26 @@ export function buildSettings(input: MobileSettingsInput, options: { formatRelat
   const cards: MobileCard[] = [
     {
       id: 'server',
-      title: 'Computer',
+      title: t('mobile.computer'),
       subtitle: input.serverLabel,
-      meta: 'pinned',
+      meta: t('mobile.pinned'),
       tone: 'active',
       badge: null,
     },
     {
       id: 'device',
-      title: 'This phone',
+      title: t('mobile.thisPhone'),
       subtitle: input.deviceLabel,
-      meta: input.capabilities.length > 0 ? input.capabilities.join(', ') : 'read only',
+      meta: input.capabilities.length > 0 ? input.capabilities.join(', ') : t('mobile.readOnly'),
       tone: input.canWrite ? 'attention' : 'muted',
-      badge: input.canWrite ? 'can act' : 'read only',
+      badge: t(input.canWrite ? 'mobile.canAct' : 'mobile.readOnly'),
     },
     {
       id: 'session',
-      title: 'Session',
+      title: t('mobile.session'),
       subtitle: input.sessionExpiresInMs > 0
-        ? `expires ${options.formatRelative(options.now + input.sessionExpiresInMs, options.now)}`
-        : 'no session',
+        ? t('mobile.expiresAt', { time: options.formatRelative(options.now + input.sessionExpiresInMs, options.now) })
+        : t('mobile.noSession'),
       meta: '',
       tone: input.sessionExpiresInMs > 0 ? 'neutral' : 'danger',
       badge: null,

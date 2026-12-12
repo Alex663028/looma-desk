@@ -69,6 +69,26 @@ export class RequestVerifier {
     expectedDigest: string,
     publicKeyOf: (deviceId: string) => string | null,
   ): void {
+    // These values cross a JSON boundary. TypeScript types do not make a string,
+    // null or NaN safe: in particular, arithmetic on a nonnumeric timestamp makes
+    // both freshness comparisons false and would bypass the replay window.
+    if (!request || typeof request !== 'object') throw new SignatureError('request must be an object');
+    if (typeof request.deviceId !== 'string' || request.deviceId.length === 0 || request.deviceId.length > 256) {
+      throw new SignatureError('request deviceId is invalid');
+    }
+    if (typeof request.nonce !== 'string' || request.nonce.length === 0 || request.nonce.length > 256) {
+      throw new SignatureError('request nonce is invalid');
+    }
+    if (!Number.isSafeInteger(request.issuedAt) || request.issuedAt < 0) {
+      throw new SignatureError('request issuedAt must be a nonnegative safe integer');
+    }
+    if (typeof request.digest !== 'string' || request.digest.length === 0 || request.digest.length > 256) {
+      throw new SignatureError('request digest is invalid');
+    }
+    if (typeof request.signature !== 'string' || request.signature.length === 0 || request.signature.length > 256) {
+      throw new SignatureError('request signature is invalid');
+    }
+
     const publicKey = publicKeyOf(request.deviceId);
     if (!publicKey) throw new SignatureError('unknown device');
 

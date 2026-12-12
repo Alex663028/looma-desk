@@ -1,11 +1,16 @@
-import { test } from 'node:test';
+import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import { generateIdentity, signBytes, type PrivateIdentity } from '../src/core/remote/device-identity.ts';
 import { ServerHandshake } from '../src/core/remote/handshake.ts';
 import { createIdentity, clientChallengeTranscript } from '../src/renderer/mobile/phone-crypto.ts';
-import { pairMobile, handshakeMobile } from '../src/renderer/mobile/mobile-pairing.ts';
-import { PhoneClient, PhoneClientError } from '../src/core/remote/phone-client.ts';
+import {
+  fetchServerIdentity, pairMobile, handshakeMobile, isMobileIdentityError,
+  MobileProtocolError, type MobileProtocolErrorCode,
+} from '../src/renderer/mobile/mobile-pairing.ts';
+import { PhoneClient, PhoneClientError, requestDigest } from '../src/core/remote/phone-client.ts';
+import { isCapabilityRefusal, isSessionFailure, MobileRequestError } from '../src/renderer/mobile/mobile-session.ts';
+import { getLocale, setLocale } from '../src/renderer/view-model/i18n.ts';
 
 if (!globalThis.crypto) {
   Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
@@ -13,6 +18,7 @@ if (!globalThis.crypto) {
 
 interface FakeOptions {
   fingerprint?: string;
+  identityKey?: string;
   challengeKey?: string;
   challengeSignature?: string;
   /** Device id returned by the Nth /handshake/proof call, in order. */
@@ -20,6 +26,15 @@ interface FakeOptions {
   expiresInMs?: number;
   capabilities?: unknown;
   nonJson?: boolean;
+  identityPayload?: unknown;
+  pairPayload?: unknown;
+  helloPayload?: unknown;
+  proofPayload?: unknown;
+  pairStatus?: number;
+  helloStatus?: number;
+  proofStatus?: number;
+  pairDetail?: string;
+  helloDetail?: string;
 }
 
 async function fakeGateway(server: PrivateIdentity, options: FakeOptions = {}) {
@@ -34,22 +49,37 @@ async function fakeGateway(server: PrivateIdentity, options: FakeOptions = {}) {
     calls.push({ path, body });
     const send = (status: number, payload: unknown): Response => {
       if (options.nonJson) return new Response('not json', { status });
+      // Explicit null must remain null; only undefined selects the normal payload.
+      if (payload === null) return new Response('null', { status });
       return new Response(JSON.stringify(payload), {
         status,
         headers: { 'content-type': 'application/json' },
       });
     };
     if (path === '/identity') {
-      return send(200, {
-        identity: {
-          publicKey: server.publicKey,
-          fingerprint: options.fingerprint ?? server.fingerprint,
-        },
-      });
+      const identityKey = options.identityKey ?? server.publicKey;
+      // Keep the test internally consistent so canonical-key validation, rather
+      // than a deliberately broken fingerprint, is the only reason to reject it.
+      const { fingerprintOf: nodeFingerprint } = await import('../src/core/remote/device-identity.ts');
+      const canonicalKey = Buffer.from(identityKey, 'base64url').toString('base64url');
+      let computedFingerprint = '0000-0000-0000-0000';
+      try {
+        computedFingerprint = nodeFingerprint(canonicalKey);
+      } catch {
+        // The malformed-key case must reach the browser's validator, not throw
+        // while the fake server is constructing its response.
+      }
+      const identityFingerprint = options.fingerprint ?? computedFingerprint;
+      return send(200, options.identityPayload === undefined ? {
+        identity: { publicKey: identityKey, fingerprint: identityFingerprint },
+      } : options.identityPayload);
     }
     if (path === '/pair') {
       assert.ok([client.publicKey, protocolClient.publicKey].includes(String(body['publicKey'])));
-      return send(200, { deviceId: 'device-1' });
+      if (options.pairStatus && options.pairStatus !== 200) {
+        return send(options.pairStatus, { error: options.pairDetail ?? 'pairing refused' });
+      }
+      return send(200, options.pairPayload === undefined ? { deviceId: 'device-1' } : options.pairPayload);
     }
     if (path === '/handshake/hello') {
       const accepted = handshake.acceptHello({
@@ -67,12 +97,18 @@ async function fakeGateway(server: PrivateIdentity, options: FakeOptions = {}) {
       const signature = options.challengeKey
         ? signBytes(server, transcript)
         : options.challengeSignature ?? accepted.challenge.serverSignature;
-      return send(200, {
+      if (options.helloStatus && options.helloStatus !== 200) {
+        return send(options.helloStatus, { error: options.helloDetail ?? 'handshake refused' });
+      }
+      return send(200, options.helloPayload === undefined ? {
         handle: accepted.handle,
         challenge: { ...accepted.challenge, serverPublicKey: challengeKey, serverSignature: signature },
-      });
+      } : options.helloPayload);
     }
     if (path === '/handshake/proof') {
+      if (options.proofStatus && options.proofStatus !== 200) {
+        return send(options.proofStatus, { error: 'proof refused' });
+      }
       const verified = handshake.verifyProof(String(body['handle']), {
         clientSignature: String(body['clientSignature']),
       });
@@ -81,16 +117,36 @@ async function fakeGateway(server: PrivateIdentity, options: FakeOptions = {}) {
       // interesting on a later (re-)handshake, which is what pairMobile already
       // covers on its own. The queue is consumed in call order.
       const deviceId = proofDeviceIds.length > 0 ? proofDeviceIds.shift()! : 'device-1';
-      return send(200, {
+      return send(200, options.proofPayload === undefined ? {
         deviceId,
         sessionToken: 'session-token',
         expiresInMs: options.expiresInMs ?? 60_000,
         capabilities: options.capabilities,
-      });
+      } : options.proofPayload);
     }
     return send(404, { error: `unexpected ${path}` });
   }) as typeof fetch;
   return { client, protocolClient, calls, fetchImpl };
+}
+
+const previousLocale = getLocale();
+beforeEach(() => setLocale('en'));
+afterEach(() => setLocale(previousLocale));
+
+async function protocolFailure(
+  promise: Promise<unknown>,
+  code: MobileProtocolErrorCode,
+  phase: 'pairing' | 'handshake',
+): Promise<MobileProtocolError> {
+  try {
+    await promise;
+    assert.fail(`expected ${code}`);
+  } catch (error) {
+    assert.ok(error instanceof MobileProtocolError, 'failures must keep a stable code');
+    assert.equal(error.code, code);
+    assert.equal(error.phase, phase);
+    return error;
+  }
 }
 
 test('mobile pairing: first attempt returns fresh credentials and trusted capabilities', async () => {
@@ -186,13 +242,31 @@ test('mobile pairing: PhoneClient rejects a proof for a different paired device'
   assert.equal(phone.session, null, 'a mismatched proof cannot establish a session');
 });
 
+test('mobile pairing: refuses a noncanonical server key before pairing starts', async () => {
+  const server = generateIdentity();
+  // Standard-base64 padding decodes to the same SPKI bytes, but it is not the
+  // canonical base64url wire representation required by the desktop.
+  const { client, calls, fetchImpl } = await fakeGateway(server, { identityKey: `${server.publicKey}=` });
+  const error = await protocolFailure(
+    pairMobile({ identity: client, code: '1', label: 'p', fetchImpl }),
+    'identity-key',
+    'pairing',
+  );
+  assert.match(error.message, /invalid identity public key/);
+  assert.equal(isMobileIdentityError(error), true);
+  assert.equal(calls.length, 1, 'the pairing code is never sent with a malformed identity');
+});
+
 test('mobile pairing: refuses an identity whose fingerprint does not match its key', async () => {
   const server = generateIdentity();
   const { client, calls, fetchImpl } = await fakeGateway(server, { fingerprint: '0000-0000-0000-0000' });
-  await assert.rejects(
-    () => pairMobile({ identity: client, code: '1', label: 'p', fetchImpl }),
-    /fingerprint does not match/,
+  const error = await protocolFailure(
+    pairMobile({ identity: client, code: '1', label: 'p', fetchImpl }),
+    'identity-fingerprint',
+    'pairing',
   );
+  assert.match(error.message, /fingerprint does not match/);
+  assert.equal(isMobileIdentityError(error), true);
   assert.equal(calls.length, 1, 'pairing never starts with an unverified identity');
 });
 
@@ -200,55 +274,251 @@ test('mobile pairing: refuses a computer identity that changed since it was disp
   const server = generateIdentity();
   const other = generateIdentity();
   const { client, calls, fetchImpl } = await fakeGateway(server);
-  await assert.rejects(
-    () => pairMobile({
+  const error = await protocolFailure(
+    pairMobile({
       identity: client,
       code: '123456',
       label: 'Pixel',
       expectedServerKey: other.publicKey,
       fetchImpl,
     }),
-    /changed since pairing/,
+    'identity-changed',
+    'pairing',
   );
+  assert.match(error.message, /changed since pairing/);
+  assert.equal(isMobileIdentityError(error), true);
   assert.equal(calls.length, 1, 'pairing never starts against an unverified display value');
+
+  setLocale('zh');
+  const chinese = await protocolFailure(
+    pairMobile({
+      identity: client,
+      code: '123456',
+      label: 'Pixel',
+      expectedServerKey: other.publicKey,
+      fetchImpl,
+    }),
+    'identity-changed',
+    'pairing',
+  );
+  assert.equal(chinese.message, '配对后电脑身份发生变化');
+  setLocale('en');
 });
 
 test('mobile pairing: refuses a substituted challenge key before trusting its signature', async () => {
   const server = generateIdentity();
   const other = generateIdentity();
   const { client, calls, fetchImpl } = await fakeGateway(server, { challengeKey: other.publicKey });
-  await assert.rejects(
-    () => pairMobile({ identity: client, code: '1', label: 'p', fetchImpl }),
-    /identity changed mid-pairing/,
+  const error = await protocolFailure(
+    pairMobile({ identity: client, code: '1', label: 'p', fetchImpl }),
+    'identity-changed-mid',
+    'pairing',
   );
+  assert.match(error.message, /identity changed mid-pairing/);
+  assert.equal(isMobileIdentityError(error), true);
   assert.equal(calls.length, 3, 'proof is not sent to a substituted identity');
 });
 
 test('mobile pairing: refuses an invalid server challenge signature', async () => {
   const server = generateIdentity();
   const { client, fetchImpl } = await fakeGateway(server, { challengeSignature: 'invalid' });
-  await assert.rejects(
-    () => pairMobile({ identity: client, code: '1', label: 'p', fetchImpl }),
-    /failed to prove its identity/,
+  const error = await protocolFailure(
+    pairMobile({ identity: client, code: '1', label: 'p', fetchImpl }),
+    'identity-proof',
+    'pairing',
   );
+  assert.match(error.message, /failed to prove its identity/);
+  assert.equal(isMobileIdentityError(error), true);
 });
 
 test('mobile pairing: proof must name the device that was paired', async () => {
   const server = generateIdentity();
   const { client, fetchImpl } = await fakeGateway(server, { proofDeviceIds: ['device-2'] });
-  await assert.rejects(
-    () => pairMobile({ identity: client, code: '1', label: 'p', fetchImpl }),
-    /different device identity/,
+  const error = await protocolFailure(
+    pairMobile({ identity: client, code: '1', label: 'p', fetchImpl }),
+    'device-mismatch',
+    'pairing',
+  );
+  assert.match(error.message, /different device identity/);
+  // A wrong proof belongs to the protocol flow, not to an unpinned computer.
+  assert.equal(isMobileIdentityError(error), false);
+});
+
+test('mobile pairing: reads the display identity directly and classifies malformed keys', async () => {
+  const server = generateIdentity();
+  const { fetchImpl } = await fakeGateway(server);
+  const identity = await fetchServerIdentity({ fetchImpl });
+  assert.deepEqual(identity, { publicKey: server.publicKey, fingerprint: server.fingerprint });
+
+  const malformed = await fakeGateway(server, { identityKey: 'not-a-key' });
+  const malformedError = await protocolFailure(
+    fetchServerIdentity({ fetchImpl: malformed.fetchImpl }), 'identity-key', 'pairing',
+  );
+  assert.equal(isMobileIdentityError(malformedError), true);
+
+  const wrongFingerprint = await fakeGateway(server, { fingerprint: '0000-0000-0000-0000' });
+  await protocolFailure(
+    fetchServerIdentity({ fetchImpl: wrongFingerprint.fetchImpl }), 'identity-fingerprint', 'pairing',
   );
 });
 
-test('mobile pairing: rejects invalid session lifetimes', async () => {
-  for (const expiresInMs of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+test('mobile pairing: transient pairing and handshake refusals preserve the pin', async () => {
+  const server = generateIdentity();
+  for (const scenario of [
+    { options: { pairStatus: 503, pairDetail: 'temporarily unavailable' }, code: 'pairing-refused', path: '/pair' },
+    { options: { helloStatus: 503, helloDetail: 'temporarily unavailable' }, code: 'handshake-refused', path: '/handshake/hello' },
+    { options: { proofStatus: 503 }, code: 'phone-rejected', path: '/handshake/proof' },
+  ] as const) {
+    const { client, calls, fetchImpl } = await fakeGateway(server, scenario.options);
+    const error = await protocolFailure(
+      pairMobile({ identity: client, code: '123456', label: 'Pixel', fetchImpl }),
+      scenario.code,
+      'pairing',
+    );
+    assert.equal(isMobileIdentityError(error), false);
+    assert.equal(calls.at(-1)?.path, scenario.path);
+    if (scenario.path === '/pair') assert.match(error.message, /temporarily unavailable/);
+  }
+});
+
+test('mobile pairing: re-handshake refusal is classified in the handshake phase', async () => {
+  const server = generateIdentity();
+  const { client, fetchImpl } = await fakeGateway(server);
+  const first = await pairMobile({ identity: client, code: '123456', label: 'Pixel', fetchImpl });
+
+  const refusal = await fakeGateway(server, { helloStatus: 503 });
+  const error = await protocolFailure(handshakeMobile({
+    identity: client,
+    deviceId: first.deviceId,
+    serverPublicKey: first.serverPublicKey,
+    fetchImpl: refusal.fetchImpl,
+  }), 'handshake-refused', 'handshake');
+  assert.equal(isMobileIdentityError(error), false);
+
+  const changed = await fakeGateway(generateIdentity());
+  const identityError = await protocolFailure(handshakeMobile({
+    identity: client,
+    deviceId: first.deviceId,
+    serverPublicKey: first.serverPublicKey,
+    fetchImpl: changed.fetchImpl,
+  }), 'identity-changed', 'handshake');
+  assert.equal(isMobileIdentityError(identityError), true);
+});
+
+test('mobile pairing: every protocol response must be a JSON object', async () => {
+  for (const payload of [null, [], ['device-1'], 'text', 42, true]) {
     const server = generateIdentity();
-    const { client, fetchImpl } = await fakeGateway(server, { expiresInMs });
-    await assert.rejects(
-      () => pairMobile({ identity: client, code: '1', label: 'p', fetchImpl }),
-      /invalid session lifetime/,
+    const identityRefusal = await fakeGateway(server, { identityPayload: payload });
+    await protocolFailure(
+      pairMobile({ identity: identityRefusal.client, code: '1', label: 'p', fetchImpl: identityRefusal.fetchImpl }),
+      'identity-read',
+      'pairing',
+    );
+
+    const pairRefusal = await fakeGateway(server, { pairPayload: payload });
+    await protocolFailure(
+      pairMobile({ identity: pairRefusal.client, code: '1', label: 'p', fetchImpl: pairRefusal.fetchImpl }),
+      'pairing-refused',
+      'pairing',
+    );
+
+    const helloRefusal = await fakeGateway(server, { helloPayload: payload });
+    await protocolFailure(
+      pairMobile({ identity: helloRefusal.client, code: '1', label: 'p', fetchImpl: helloRefusal.fetchImpl }),
+      'handshake-refused',
+      'pairing',
+    );
+
+    const proofRefusal = await fakeGateway(server, { proofPayload: payload });
+    await protocolFailure(
+      pairMobile({ identity: proofRefusal.client, code: '1', label: 'p', fetchImpl: proofRefusal.fetchImpl }),
+      'phone-rejected',
+      'pairing',
+    );
+  }
+});
+
+test('mobile pairing: PhoneClient rejects non-object JSON at every protocol step', async () => {
+  for (const payload of [null, [], ['device-1'], 'text', 42, true]) {
+    for (const options of [
+      { identityPayload: payload },
+      { pairPayload: payload },
+      { helloPayload: payload },
+      { proofPayload: payload },
+    ]) {
+      const server = generateIdentity();
+      const { protocolClient, fetchImpl } = await fakeGateway(server, options);
+      const phone = new PhoneClient({ serverUrl: 'https://phone.test', identity: protocolClient, fetchImpl });
+      await assert.rejects(async () => {
+        await phone.pair('123456', 'Pixel');
+        await phone.openSession();
+      }, (error: unknown) => {
+        assert.ok(error instanceof PhoneClientError);
+        return true;
+      });
+      assert.equal(phone.session, null);
+    }
+  }
+});
+
+test('mobile pairing: PhoneClient rejects non-object invoke responses without retrying', async () => {
+  const server = generateIdentity();
+  const { protocolClient, fetchImpl } = await fakeGateway(server);
+  const phone = new PhoneClient({ serverUrl: 'https://phone.test', identity: protocolClient, fetchImpl });
+  await phone.pair('123456', 'Pixel');
+  await phone.openSession();
+  let invokeCalls = 0;
+  const malformedFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (new URL(String(input)).pathname === '/invoke') {
+      invokeCalls += 1;
+      return new Response('null', { status: 200 });
+    }
+    return fetchImpl(input, init);
+  }) as typeof fetch;
+  phone.fetchImpl = malformedFetch;
+
+  await assert.rejects(
+    () => phone.invoke('looma:agent.list', undefined),
+    (error: unknown) => error instanceof PhoneClientError && error.message === 'request refused',
+  );
+  assert.equal(invokeCalls, 1, 'an unreadable response is never retried blindly');
+  assert.ok(phone.session, 'a malformed response is not proof that the session was revoked');
+});
+
+test('mobile pairing: capability refusal has a stable recovery classification', () => {
+  const refusal = new MobileRequestError(403, '权限不足', 'capability-not-granted');
+  assert.equal(isCapabilityRefusal(refusal), true);
+  assert.equal(isSessionFailure(refusal), true, '403 remains a session-level HTTP failure');
+  assert.equal(isCapabilityRefusal(new MobileRequestError(403, 'other refusal')), false);
+  assert.equal(isCapabilityRefusal(new MobileRequestError(401, 'expired', 'capability-not-granted')), false);
+  assert.equal(isCapabilityRefusal(new Error('capability not granted')), false);
+});
+
+test('mobile pairing: rejects invalid session lifetimes', async () => {
+  for (const proofPayload of [
+    { deviceId: 'device-1', sessionToken: 'session-token', capabilities: [] },
+    ...[
+      -1, 0, 1.5, Number.MAX_SAFE_INTEGER, Number.NaN, Number.POSITIVE_INFINITY,
+    ].map((expiresInMs) => ({ deviceId: 'device-1', sessionToken: 'session-token', expiresInMs, capabilities: [] })),
+  ]) {
+    const server = generateIdentity();
+    const { client, fetchImpl } = await fakeGateway(server, { proofPayload });
+    const error = await protocolFailure(
+      pairMobile({ identity: client, code: '1', label: 'p', fetchImpl }),
+      'session-lifetime',
+      'pairing',
+    );
+    assert.match(error.message, /invalid session lifetime/);
+    assert.equal(isMobileIdentityError(error), false);
+  }
+
+  for (const now of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER]) {
+    const server = generateIdentity();
+    const { client, fetchImpl } = await fakeGateway(server);
+    await protocolFailure(
+      pairMobile({ identity: client, code: '1', label: 'p', fetchImpl, now: () => now }),
+      'session-lifetime',
+      'pairing',
     );
   }
 });
@@ -256,10 +526,14 @@ test('mobile pairing: rejects invalid session lifetimes', async () => {
 test('mobile pairing: a non-JSON refusal becomes an actionable pairing error', async () => {
   const server = generateIdentity();
   const { client, fetchImpl } = await fakeGateway(server, { nonJson: true });
-  await assert.rejects(
-    () => pairMobile({ identity: client, code: '1', label: 'p', fetchImpl }),
-    /cannot read the computer identity/,
+  const error = await protocolFailure(
+    pairMobile({ identity: client, code: '1', label: 'p', fetchImpl }),
+    'identity-read',
+    'pairing',
   );
+  assert.match(error.message, /cannot read the computer identity/);
+  // A transport/parse failure is not evidence that the pinned computer changed.
+  assert.equal(isMobileIdentityError(error), false);
 });
 
 // Regression (H3): the "re-handshake" button must not re-run /pair — the code is

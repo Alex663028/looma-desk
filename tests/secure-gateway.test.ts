@@ -8,14 +8,14 @@ import { AppHost } from '../src/host/app-host.ts';
 import {
   SecureGateway, SecureGatewayError, buildPairingOffer, parsePairingOffer, CHANNEL_CAPABILITY,
 } from '../src/host/secure-gateway.ts';
-import { PhoneClient, PhoneClientError } from '../src/core/remote/phone-client.ts';
+import { PhoneClient, PhoneClientError, requestDigest } from '../src/core/remote/phone-client.ts';
 import { loadOrCreateTls, fingerprintOfPem } from '../src/host/tls-context.ts';
 import { generateIdentity } from '../src/core/remote/device-identity.ts';
 import {
   ServerHandshake, HandshakeError, buildHello, verifyServerChallenge, buildProof,
 } from '../src/core/remote/handshake.ts';
 import { RequestVerifier, signRequest } from '../src/core/remote/signed-request.ts';
-import { IPC_CHANNELS } from '../src/contracts/ipc.ts';
+import { IPC_CHANNELS, type IpcChannel } from '../src/contracts/ipc.ts';
 
 // A self-signed certificate is expected here: the phone pins the fingerprint during
 // pairing instead of trusting a public CA. Only the test client disables chain
@@ -309,14 +309,27 @@ test('gateway: TLS pairing, mutual handshake and signed invoke', async () => {
     assert.equal(h.host.roster.list().length, 0, 'the refused call did not create an agent');
 
     // An exposed write channel is denied by the permission gate (read-only baseline).
-    await assert.rejects(
-      () => phone.invoke(IPC_CHANNELS.groupRunRound, { groupId: 'g', eventId: 'e', body: 'x' }),
-      (e: unknown) => {
-        assert.ok(e instanceof PhoneClientError);
-        assert.equal(e.status, 403);
-        return true;
-      },
+    // The stable code lets the phone refresh its stale capability snapshot without
+    // parsing this human-readable reason or treating the device as unpaired.
+    const deniedPayload = { groupId: 'g', eventId: 'e', body: 'x' };
+    const deniedRequest = signRequest(
+      phone.identity,
+      session.deviceId,
+      IPC_CHANNELS.groupRunRound,
+      requestDigest(IPC_CHANNELS.groupRunRound, deniedPayload),
     );
+    const denied = await fetch(`${h.url()}/invoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-session-token': session.sessionToken },
+      body: JSON.stringify({ channel: IPC_CHANNELS.groupRunRound, payload: deniedPayload, request: deniedRequest }),
+    });
+    assert.equal(denied.status, 403);
+    const denial = await denied.json() as { error: string; code: string; auditId: string };
+    assert.equal(denial.code, 'capability-not-granted');
+    assert.match(denial.error, /capability not granted/);
+    assert.ok(h.host.remote.auditRecords().some((r) => (
+      r.id === denial.auditId && r.target === IPC_CHANNELS.groupRunRound && r.outcome === 'denied'
+    )), 'the refusal carries the id of its audit record');
 
     assert.ok(h.host.remote.auditRecords().some((r) => r.outcome === 'denied'), 'denials were audited');
   } finally {
@@ -463,6 +476,178 @@ test('gateway: a request signed by a different device is refused', async () => {
   }
 });
 
+test('gateway: another paired device cannot borrow a session token', async () => {
+  const h = await startSecure();
+  try {
+    const first = h.phone();
+    await first.fetchIdentity();
+    await first.pair('PAIR1234', 'First');
+    const firstSession = await first.openSession();
+
+    const second = h.phone();
+    await second.fetchIdentity();
+    const secondPairing = await h.host.remote.startPairing();
+    assert.ok(secondPairing);
+    const pairedSecond = await second.pair(secondPairing.code, 'Second');
+    await second.openSession();
+
+    // This is a valid signature from a different, fully paired device. It must not
+    // inherit the first device's baseline grants through the first device's token.
+    const { signRequest } = await import('../src/core/remote/signed-request.ts');
+    const { requestDigest } = await import('../src/core/remote/phone-client.ts');
+    const signed = signRequest(
+      second.identity,
+      pairedSecond.deviceId,
+      IPC_CHANNELS.agentList,
+      requestDigest(IPC_CHANNELS.agentList, undefined),
+    );
+    const res = await fetch(`${h.url()}/invoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-session-token': firstSession.sessionToken },
+      body: JSON.stringify({ channel: IPC_CHANNELS.agentList, request: signed }),
+    });
+    assert.equal(res.status, 401);
+    assert.match(((await res.json()) as { error: string }).error, /signer does not match session/i);
+    const audit = h.host.remote.auditRecords().find((r) => r.detail === 'request signer does not match session device');
+    assert.equal(audit?.outcome, 'denied');
+    assert.equal(audit?.deviceId, firstSession.deviceId);
+  } finally {
+    await h.done();
+  }
+});
+
+test('gateway: persistent memory is not part of the remote surface', async () => {
+  assert.equal(CHANNEL_CAPABILITY[IPC_CHANNELS.memoryWrite], undefined);
+  const h = await startSecure();
+  try {
+    const phone = h.phone();
+    await phone.fetchIdentity();
+    await phone.pair('PAIR1234', 'Pixel');
+    await phone.openSession();
+    assert.equal(h.host.remote.grant(phone.pairedDeviceId!, 'group.send', 60_000).allowed, true);
+    await assert.rejects(
+      () => phone.invoke(IPC_CHANNELS.memoryWrite, { text: 'must not persist', scope: 'long-term' }),
+      (e: unknown) => {
+        assert.ok(e instanceof PhoneClientError);
+        assert.equal(e.status, 400);
+        assert.match(e.message, /not remotely exposed/);
+        return true;
+      },
+    );
+    assert.equal(h.host.memory.list().length, 0);
+    assert.ok(h.host.remote.auditRecords().some((r) => (
+      r.target === IPC_CHANNELS.memoryWrite && r.outcome === 'denied'
+    )));
+  } finally {
+    await h.done();
+  }
+});
+
+test('gateway: proof is rate limited and a failed handshake is audited', async () => {
+  const h = await startSecure();
+  try {
+    const stranger = h.phone();
+    // Every proof consumes the same per-peer budget, even when the handle is bad.
+    for (let i = 0; i < 30; i += 1) {
+      const proof = await rawPost(`${h.url()}/handshake/proof`, JSON.stringify({
+        handle: `missing-${i}`, clientSignature: 'not-a-signature',
+      }));
+      assert.equal(proof.status, 400, `proof ${i + 1} reaches validation`);
+    }
+    const limited = await rawPost(`${h.url()}/handshake/proof`, JSON.stringify({
+      handle: 'missing-after-budget', clientSignature: 'not-a-signature',
+    }));
+    assert.equal(limited.status, 429);
+    assert.match(limited.body, /too many attempts/);
+    assert.ok(h.host.remote.auditRecords().some((r) => (
+      r.capability === 'session.handshake' && r.target === 'proof' && r.outcome === 'denied'
+    )), 'failed proof attempts are audited');
+
+    // The shared limiter was not reset by any of the failed requests.
+    assert.ok(h.gateway.handshakeLimiter.lockedUntil.size > 0);
+  } finally {
+    await h.done();
+  }
+});
+
+test('gateway: valid hello responses do not reset their peer budget', async () => {
+  const h = await startSecure();
+  try {
+    const phone = h.phone();
+    for (let i = 0; i < 30; i += 1) {
+      const hello = await rawPost(`${h.url()}/handshake/hello`, JSON.stringify(buildHello(phone.identity.publicKey)));
+      assert.equal(hello.status, 200, `hello ${i + 1} is accepted`);
+    }
+    const limited = await rawPost(`${h.url()}/handshake/hello`, JSON.stringify(buildHello(phone.identity.publicKey)));
+    assert.equal(limited.status, 429);
+    assert.match(limited.body, /too many attempts/);
+    const audits = h.host.remote.auditRecords().filter((r) => (
+      r.capability === 'session.handshake' && r.target === 'hello'
+    ));
+    assert.equal(audits.filter((r) => r.outcome === 'allowed').length, 30, 'each issued challenge is audited');
+    assert.equal(audits.filter((r) => r.outcome === 'denied').length, 1, 'the throttled hello is audited');
+  } finally {
+    await h.done();
+  }
+});
+
+test('gateway: authorized dispatch failures correct the audit outcome', async () => {
+  const h = await startSecure();
+  try {
+    const phone = h.phone();
+    await phone.fetchIdentity();
+    await phone.pair('PAIR1234', 'Pixel');
+    await phone.openSession();
+    assert.equal(h.host.remote.grant(phone.pairedDeviceId!, 'group.send', 60_000).allowed, true);
+
+    const before = h.host.remote.auditRecords().length;
+    const original = h.host.dispatch.bind(h.host);
+    h.host.dispatch = async <K extends IpcChannel>(channel: K, payload: unknown) => {
+      if (channel === IPC_CHANNELS.groupRunRound) throw new Error('private filesystem detail');
+      return original(channel, payload);
+    };
+    await assert.rejects(
+      () => phone.invoke(IPC_CHANNELS.groupRunRound, { groupId: 'missing', eventId: 'e', body: 'x' }),
+      (e: unknown) => {
+        assert.ok(e instanceof PhoneClientError);
+        assert.equal(e.status, 500);
+        assert.equal(e.message, 'request failed');
+        return true;
+      },
+    );
+    const records = h.host.remote.auditRecords().slice(before);
+    assert.equal(records.length, 1);
+    assert.equal(records[0]?.outcome, 'denied', 'authorization is not reported as a completed action');
+    assert.equal(records[0]?.detail, 'request failed');
+    assert.doesNotMatch(JSON.stringify(records), /private filesystem detail/);
+  } finally {
+    await h.done();
+  }
+});
+
+test('gateway: limiter housekeeping runs from the request path', async () => {
+  let now = 1_000_000;
+  const h = await startSecure();
+  try {
+    // Replace the live clock and seed stale bookkeeping, then issue a normal request.
+    h.gateway.clock = () => now;
+    h.host.clock = () => now;
+    h.gateway.handshakeLimiter.clock = () => now;
+    h.gateway.handshakeLimiter.recordFailure('10.0.0.99');
+    h.gateway.pairLimiter.clock = () => now;
+    h.gateway.pairLimiter.recordFailure('10.0.0.98');
+    assert.equal(h.gateway.handshakeLimiter.attempts.size, 1);
+    assert.equal(h.gateway.pairLimiter.attempts.size, 1);
+    now += 10 * 60_000;
+    const res = await fetch(`${h.url()}/identity`);
+    assert.equal(res.status, 200);
+    assert.equal(h.gateway.handshakeLimiter.attempts.size, 0);
+    assert.equal(h.gateway.pairLimiter.attempts.size, 0);
+  } finally {
+    await h.done();
+  }
+});
+
 test('gateway: wrong pairing code is refused over TLS', async () => {
   const h = await startSecure();
   try {
@@ -499,9 +684,18 @@ test('gateway: serves the phone shell, assets and SPA routes from staticDir', as
     assert.equal(asset.status, 200);
     assert.equal(await asset.text(), fixture.asset);
 
+    // The gateway is not a general desktop SPA host: unknown routes stay unknown.
     const fallback = await fetch(`${h.url()}/desktop/deep/link`);
-    assert.equal(fallback.status, 200);
-    assert.equal(await fallback.text(), fixture.html);
+    assert.equal(fallback.status, 404);
+    assert.match(await fallback.text(), /not found/);
+
+    // API-shaped paths never fall through to the shell, including a GET /pair and
+    // a path that merely shares the first segment.
+    const apiGet = await fetch(`${h.url()}/pair`);
+    assert.equal(apiGet.status, 404);
+    assert.match(await apiGet.text(), /not found/);
+    const apiChild = await fetch(`${h.url()}/identity/extra`);
+    assert.equal(apiChild.status, 404);
 
     // Encoded traversal and a sibling sharing the root's prefix both stay out.
     for (const path of [
