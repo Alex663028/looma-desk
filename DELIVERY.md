@@ -8,7 +8,10 @@ What this is, how to run it, what has been verified, and what is honestly not do
 - **Tests:** 537 run, 537 passing, 0 skipped (re-measured 2026-12-12) · five TypeScript projects typecheck clean (`base`, `renderer`, `desktop`, `electron`/host, and `node` for the two ESM entry points)
 - **Runtime:** state needs `node:sqlite` — Node 24 for source runs, Electron 45.4.1 (Node 24.22.3) for the desktop app; `node scripts/verify-runtime.mjs` proves both
 - **Compliance:** `docs/compliance/EVIDENCE.md` maps every claim to the command that reproduces it; the legal items that remain are listed there too
-- **Artifacts:** `Looma Desk-0.5.0-portable.exe` (106 MB), `Looma Desk-0.5.0-x64.zip` (147 MB), `Looma Desk-0.5.0-x64.exe` NSIS installer (116 MB) — hashes in `release/SHA256SUMS.txt`
+- **Artifacts:** rebuilt from this tree on 2026-12-12 (all three targets, with the packaged
+  tree cleaned before zipping): `Looma Desk-0.5.0-portable.exe` (106 MB),
+  `Looma Desk-0.5.0-x64.zip` (147 MB), `Looma Desk-0.5.0-x64.exe` NSIS installer (116 MB)
+  — byte-for-byte SHA-256 values in `release/SHA256SUMS.txt`
 
 ---
 

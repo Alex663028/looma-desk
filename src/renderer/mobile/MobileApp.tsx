@@ -255,14 +255,34 @@ export function MobileApp(): React.ReactElement {
 
   async function send(): Promise<void> {
     if (!selected || draft.trim().length === 0) return;
+    const groupId = selected;
     const body = draft.trim();
+    const eventId = `phone-${Date.now().toString(36)}`;
     setDraft('');
+    const post = () => invoke('looma:group.run-round', { groupId, eventId, body });
     try {
-      await invoke('looma:group.run-round', {
-        groupId: selected, eventId: `phone-${Date.now().toString(36)}`, body,
-      });
+      await post();
       await refresh();
     } catch (e) {
+      const capabilityRefused = e instanceof MobileRequestError
+        && e.status === 403
+        && /capabilit/i.test(e.message);
+      if (capabilityRefused) {
+        // A grant made on the computer is already effective on the server; what is
+        // stale is this page's capability snapshot. Re-handshake and retry once,
+        // so "allow sending on the computer" does not leave the phone stuck until
+        // the person finds the re-handshake button.
+        await rehandshake();
+        try {
+          await post();
+          await refresh();
+          return;
+        } catch (retry) {
+          setError(retry instanceof Error ? retry.message : String(retry));
+          setDraft(body);
+          return;
+        }
+      }
       if (isSessionFailure(e)) {
         setSessionInvalid(true);
         setError(t('mobile.sessionInvalid'));
@@ -389,7 +409,12 @@ export function MobileApp(): React.ReactElement {
               <Button variant="primary" disabled={draft.trim().length === 0} onClick={() => { void send(); }}>{t('common.send')}</Button>
             </div>
           ) : (
-            <p className="m-hint">{t('mobile.readOnlyHint')}</p>
+            <>
+              <p className="m-hint">{t('mobile.readOnlyHint')}</p>
+              <Button variant="ghost" onClick={() => { void rehandshake(); }}>
+                {t('mobile.refreshPermissions')}
+              </Button>
+            </>
           )}
         </div>
       ) : current.cards.length === 0 ? (

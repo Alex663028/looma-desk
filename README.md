@@ -278,6 +278,9 @@ gate on Linux would skip exactly the coverage that guards process spawning.
   `verify:bundle` now fails when they are present.
 - Tests run on Node 24's native TypeScript stripping. `--test-isolation=none` is
   required in sandboxes that block piped-stdio subprocess spawning.
+- On a machine behind a TLS-inspecting proxy, electron-builder's tool download can fail
+  with `unable to verify the first certificate`. Run it through the system trust store:
+  `node --use-system-ca node_modules/electron-builder/cli.js --win zip portable nsis`.
 
 ## Troubleshooting
 
