@@ -239,22 +239,15 @@ test('preflight: an exact Node floor blocks across minor versions', () => {
   assert.equal(canProceed(newer), true, '20.11 is newer than 20.6, even though 11 > 6 numerically');
 });
 
-test('preflight: an exact Node floor blocks across minor versions', () => {
-  // 24.14 passes a major-only check but not a package declaring >=24.15.0.
+test('preflight: a package floor does not lower the generic Node floor', () => {
+  // Codex declares Node >=16, but the installers themselves need 18. Passing the
+  // package floor must not let a Node 16 machine through the generic check.
   const checks = preflight({
-    platform: 'linux', node: okProbe('24.14.0'), npm: okProbe('11.0.0'), minimumNodeVersion: '24.15.0',
+    platform: 'linux', node: okProbe('16.20.0'), npm: okProbe('9.0.0'),
+    minimumNodeMajor: 18, minimumNodeVersion: '16.0.0',
   });
   assert.equal(canProceed(checks), false);
-  assert.match(blockers(checks)[0]!.detail, /24\.15\.0/);
-
-  const older = preflight({
-    platform: 'linux', node: okProbe('19.9.0'), npm: okProbe('10.0.0'), minimumNodeVersion: '20.6.0',
-  });
-  assert.equal(canProceed(older), false);
-  const newer = preflight({
-    platform: 'linux', node: okProbe('20.11.0'), npm: okProbe('10.0.0'), minimumNodeVersion: '20.6.0',
-  });
-  assert.equal(canProceed(newer), true, '20.11 is newer than 20.6, even though 11 > 6 numerically');
+  assert.match(blockers(checks)[0]!.detail, /18/);
 });
 
 test('preflight: missing npm blocks', () => {

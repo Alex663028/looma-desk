@@ -165,6 +165,55 @@ test('installer: detection is cached, so a list of ten rows probes once', async 
   assert.equal(runner.calls.length, afterFirst, 'the second call must not probe again');
 });
 
+test('installer: concurrent manager calls share one probe run', async () => {
+  // Reading the catalog asks every npm row for its latest version at once; without
+  // coalescing, each row would launch its own npm/pnpm/yarn probes.
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  let npmProbes = 0;
+  const runner: CommandRunner = {
+    run: async (command) => {
+      if (command === 'node') return { code: 0, notFound: false, stdout: '20.11.0', stderr: '' };
+      if (command === 'npm') npmProbes += 1;
+      await held;
+      return { code: command === 'npm' ? 0 : 1, notFound: false, stdout: command === 'npm' ? '10.0.0' : '', stderr: '' };
+    },
+  };
+  const installer = new AgentInstaller({ runner, catalog: [pkg()], platform: 'linux' });
+  const first = installer.manager();
+  const second = installer.manager();
+  release();
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(npmProbes, 1, 'both callers must share the same probe');
+  assert.equal(a.manager?.id, 'npm');
+  assert.equal(b.manager?.id, 'npm');
+});
+
+test('installer: a reset during an in-flight probe prevents that probe from being cached', async () => {
+  // resetManagerCache marks the machine as changed. A probe started before the reset
+  // resolves afterwards; caching it would serve a manager found under the old paths.
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  let probes = 0;
+  const runner: CommandRunner = {
+    run: async (command) => {
+      if (command === 'node') return { code: 0, notFound: false, stdout: '20.11.0', stderr: '' };
+      probes += 1;
+      if (probes === 1) await held;
+      return { code: command === 'npm' ? 0 : 1, notFound: false, stdout: command === 'npm' ? '10.0.0' : '', stderr: '' };
+    },
+  };
+  const installer = new AgentInstaller({ runner, catalog: [pkg()], platform: 'linux' });
+  const inFlight = installer.manager();
+  installer.resetManagerCache();
+  release();
+  await inFlight;
+
+  const before = probes;
+  await installer.manager();
+  assert.ok(probes > before, 'the stale probe must not be cached');
+});
+
 test('installer: the detected manager is reported in the environment checks', async () => {
   const runner = runnerFor((command) => {
     if (command === 'node') return { code: 0, stdout: '20.11.0' };

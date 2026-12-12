@@ -48,7 +48,7 @@ Ekko Studio（原 Hermes Studio）用的是 **BSL-1.1**，而 BSL 的关键点�
 | # | 闸门 | 状态 | 怎么守 |
 |---|---|---|---|
 | 1 | 产物里没有上游代码、标识、资产 | **已自动** | `node scripts/compliance-check.mjs`（禁上游标识/依赖）+ `node scripts/similarity-check.mjs --against <upstream>`（逐文件哈希 + 7-token 重叠） |
-| 2 | 不替上游分发它的运行时 | **已自动** | 合规门新增"内置 agent 目录不得出现上游包"检查；`src/core/agents/catalog.ts` 只有 Claude Code / OpenCode 等可自由分发的 CLI |
+| 2 | 不替上游分发它的运行时 | **已自动** | 合规门新增"内置 agent 目录不得出现上游包"检查；`src/core/agents/catalog.ts` 只列出可自由分发的 CLI（Claude Code、Codex、Gemini、OpenCode、Qwen、Kimi、Pi、CodeBuddy，均为 MIT/Apache-2.0 或厂商自有许可） |
 | 3 | 不出现上游品牌字样 | **已自动** | 同一道门禁：`ekko` / `hermes` / `ekkostudio.xyz` / `hermes-web-ui` 等全库禁字，含文档 |
 | 4 | 商标清关 + 视觉/文案不相似 | **未做，需人工** | 见第 3 节 |
 

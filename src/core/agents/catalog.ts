@@ -185,7 +185,6 @@ export const CATALOG: AgentPackage[] = [
     versionArgs: ['--version'],
     license: 'SEE LICENSE IN README.md',
     homepage: 'https://cnb.cool/codebuddy/codebuddy-code',
-    minimumNodeVersion: '20.6.0',
     verified: true,
     notes: null,
   },

@@ -35,8 +35,9 @@ export interface PreflightInput {
    * Exact minimum Node version declared by the package being installed.
    *
    * The major alone is not enough: some CLIs declare floors like 24.15.0, where
-   * 24.14.0 would pass a major-only check and then fail at run time. When both
-   * are given, this one wins.
+   * 24.14.0 would pass a major-only check and then fail at run time. When both are
+   * given, both are enforced, each at its own precision: the package floor can only
+   * raise the bar above the generic one.
    */
   minimumNodeVersion?: string | null;
 }
@@ -59,6 +60,11 @@ export function majorOf(version: string | null): number | null {
 export function preflight(input: PreflightInput): Check[] {
   const minimum = input.minimumNodeMajor ?? DEFAULT_MINIMUM_NODE_MAJOR;
   const exactMinimum = input.minimumNodeVersion ?? null;
+  // The effective floor is the higher of the two: a package can demand more than
+  // the installers' generic minimum, but declaring an older floor must not lower it.
+  // compareVersions never throws — unparseable text sorts as zero — so a malformed
+  // floor from a user catalog simply falls back to the generic check.
+  const packageFloor = exactMinimum && compareVersions(exactMinimum, `${minimum}.0.0`) > 0 ? exactMinimum : null;
   const checks: Check[] = [];
 
   // Node
@@ -78,16 +84,18 @@ export function preflight(input: PreflightInput): Check[] {
         title: '读不到 Node.js 版本',
         detail: `命令有输出但无法解析：${input.node.output.slice(0, 120)}`,
       });
-    } else if (exactMinimum && compareVersions(input.node.version!, exactMinimum) < 0) {
+    } else if (packageFloor && compareVersions(input.node.version!, packageFloor) < 0) {
       // The package itself declares this floor; failing here is better than
       // installing a CLI that refuses to start on this machine.
       checks.push({
         id: 'node',
         outcome: 'fail',
         title: `Node.js 版本过低（${input.node.version}）`,
-        detail: `这个智能体需要 Node.js ${exactMinimum} 或更高。请升级 Node.js 后再试。`,
+        detail: `这个智能体需要 Node.js ${packageFloor} 或更高。请升级 Node.js 后再试。`,
       });
-    } else if (!exactMinimum && major < minimum) {
+    } else if (major < minimum) {
+      // The generic floor still applies when the package declares an older one:
+      // the package's own manifest says nothing about what the installers need.
       checks.push({
         id: 'node',
         outcome: 'fail',

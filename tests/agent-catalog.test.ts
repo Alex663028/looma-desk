@@ -278,32 +278,6 @@ test('installer: a package Node floor lets a new enough runtime install', async 
   assert.equal(outcome.ok, true);
 });
 
-test('installer: a package Node floor blocks the install before the command runs', async () => {
-  // npm checks `engines` of dependencies but not of the globally installed package
-  // itself, so without this check an old runtime would install a CLI it cannot run.
-  const runner = scriptedRunner({});
-  const installer = new AgentInstaller({
-    runner,
-    catalog: [pkg({ minimumNodeVersion: '24.15.0' })],
-    platform: 'linux',
-  });
-  const outcome = await installer.install('test');
-  assert.equal(outcome.ok, false);
-  assert.match(outcome.detail, /24\.15\.0/);
-  assert.ok(!runner.calls.some((c) => c.args.includes('install')), 'the install must not have run');
-});
-
-test('installer: a package Node floor lets a new enough runtime install', async () => {
-  const runner = scriptedRunner({
-    'install --global': { code: 0 },
-    '--version': { stdout: '2.0.0' },
-  });
-  // scriptedRunner reports Node 20.11.0; a floor of 20.6.0 passes on the minor.
-  const installer = new AgentInstaller({ runner, catalog: [pkg({ minimumNodeVersion: '20.6.0' })] });
-  const outcome = await installer.install('test');
-  assert.equal(outcome.ok, true);
-});
-
 // --- catalog integrity -------------------------------------------------------
 
 test('catalog: every entry is complete and honestly marked', () => {
