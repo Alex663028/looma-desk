@@ -1,9 +1,10 @@
 {
   "version": 1,
-  "note": "Compliance gate data. This file intentionally contains forbidden strings and is excluded from scanning.",
+  "note": "Compliance gate data. This file intentionally contains forbidden strings and is excluded from scanning. docs/COMMERCIAL.md is excluded for a different reason: it is a legal-risk memo that has to name the counterparty and quote its licence parameters, and a memo that will not name the party is useless. It contains no code and no upstream wording beyond those names.",
   "excludedFromScan": [
     "docs/compliance/FORBIDDEN-PATTERNS.json",
-    "scripts/compliance-check.mjs"
+    "scripts/compliance-check.mjs",
+    "docs/COMMERCIAL.md"
   ],
   "forbiddenPatterns": [
     "ekko",

@@ -192,6 +192,14 @@ the security position in plain words.
 7. **Independent naming.** All domain terms, package names, channel names and error
    codes are defined in this project. See `docs/compliance/CLEAN-ROOM.md`.
 
+## Before selling it
+
+`docs/COMMERCIAL.md` is the decision document: what the upstream licence actually
+permits, the four gates that must be closed before a commercial release, and how to
+tell whether this tree is a clean-room implementation or a derivative work. Three of
+the four gates are automated and run in `pnpm run verify`; trademark clearance and the
+legal review are not, and cannot be.
+
 ## Signing
 
 The build is unsigned by default so a fresh clone never ships a shared key. Releases

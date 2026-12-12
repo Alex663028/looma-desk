@@ -87,10 +87,30 @@ export function runComplianceCheck(root = repoRoot()) {
   const lic = existsSync(join(root, "LICENSE")) ? readFileSync(join(root, "LICENSE"), "utf8") : "";
   if (lic && !/Apache License|MIT License/i.test(lic)) findings.push("LICENSE file does not look like a permissive license");
 
+  // 5. agent catalogue policy
+  //
+  // The store installs external CLIs on the user's machine. Installing is not
+  // redistribution, but a catalogue entry is an endorsement, and pointing people at a
+  // runtime whose licence forbids commercial redistribution would put the product in
+  // the middle of someone else's contract. The shipped catalogue therefore may not
+  // name a forbidden package; a person can still add their own local file.
+  const catalogFile = join(root, "src", "core", "agents", "catalog.ts");
+  let catalogEntries = 0;
+  if (existsSync(catalogFile)) {
+    const catalogSource = readFileSync(catalogFile, "utf8");
+    for (const match of catalogSource.matchAll(/packageName:\s*'([^']+)'/g)) {
+      catalogEntries += 1;
+      for (const bad of rules.forbiddenDependencies || []) {
+        if (globToRegex(bad).test(match[1])) findings.push(`FORBIDDEN AGENT CATALOG ENTRY: ${match[1]}`);
+      }
+    }
+  }
+
   return {
     ok: findings.length === 0,
     scanned,
     declaredDependencies: [...declared].sort(),
+    catalogEntries,
     findings,
   };
 }
@@ -98,7 +118,7 @@ export function runComplianceCheck(root = repoRoot()) {
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
   const r = runComplianceCheck();
-  console.log(`Compliance gate: scanned ${r.scanned} files, ${r.declaredDependencies.length} declared dependencies`);
+  console.log(`Compliance gate: scanned ${r.scanned} files, ${r.declaredDependencies.length} declared dependencies, ${r.catalogEntries} built-in agent catalog entries`);
   if (r.ok) console.log("PASS — no forbidden identifiers, no forbidden/unattested dependencies, all required files present");
   else {
     console.log(`FAIL — ${r.findings.length} finding(s):`);

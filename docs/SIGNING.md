@@ -80,6 +80,64 @@ win:
 Identity validation is part of onboarding, and its requirements for individuals are
 stricter than for organisations — confirm you qualify before paying for anything.
 
+## Can I sign it myself? No — and here is the measurement
+
+A self-signed certificate is easy to create and will genuinely sign the binary. It
+changes nothing for anyone else, because the root it chains to is not in their trust
+store. Measured on this tree, 2026-12-12:
+
+```powershell
+$cert = New-SelfSignedCertificate -Type CodeSigningCert `
+  -Subject "CN=Looma Desk (self-signed test)" -KeyUsage DigitalSignature `
+  -CertStoreLocation "Cert:\CurrentUser\My"
+Set-AuthenticodeSignature -FilePath ".smoke\sign-test\signed-copy.exe" -Certificate $cert
+```
+
+| Step | Result |
+|---|---|
+| create certificate | succeeded (`CN=Looma Desk (self-signed test)`) |
+| sign a copy of the packaged exe | succeeded — the file carries an Authenticode signature |
+| `Get-AuthenticodeSignature` on the same machine | `UnknownError` — 已处理证书链，但是在不受信任提供程序信任的根证书中终止 |
+| on a stranger's machine | same, plus SmartScreen: self-signed binaries are treated as untrusted |
+
+Microsoft's own comparison table says it plainly: self-signed is for *development and
+local testing*, or for a company that rolls its own root out through group policy.
+For public distribution it "prevents public users from installing". So a self-signed
+build is useful for exactly two things here: internal testers who import the root,
+and proving the signing pipeline works before a real certificate arrives.
+
+`scripts/sign-local.ps1` does that, and refuses to touch a file in `release/` — an
+artifact's published SHA-256 must keep matching the bytes you shipped.
+
+## Which route fits a China-based individual in 2026
+
+Figures below were checked against provider pages in December 2026. They change; the
+shape does not.
+
+| Route | Cost | Can a mainland individual apply? | Publisher name shown to users |
+|---|---|---|---|
+| **SignPath Foundation** | 0 | yes, if the project is public, actively released, OSI-licensed, and every release is manually approved | `SignPath Foundation` — not your name |
+| **Certum Open Source** | ≈ €25–69/yr | yes | `Open Source Developer <your name>` |
+| **OV certificate** (Certum / SSL.com / DigiCert) | ≈ $150–300/yr | yes — Certum accepts individual developers | your own name or company |
+| **Azure Artifact Signing** (ex Trusted Signing) | $9.99/mo | **no** — individuals only in the US and Canada; organisations need three years of verifiable tax history in a listed country | your verified identity |
+| **EV certificate** | $400+/yr | yes | your own name |
+| **Microsoft Store (MSIX)** | 0 | yes | Microsoft re-signs the package |
+
+Three facts that change the decision:
+
+- Since **2026-02-27** a publicly-trusted code-signing certificate is capped at
+  **459 days**, so you renew at least every 15 months — and reputation may start over
+  with a new certificate.
+- Since **2024**, EV no longer bypasses SmartScreen on day one. The extra money buys
+  identity, not silence.
+- **Signing never removes the warning immediately.** Reputation accrues per validated
+  publisher identity over downloads; expect weeks. This project already publishes
+  `SHA256SUMS.txt`, which is what a careful downloader checks anyway.
+
+For this repository the cheapest honest route is SignPath Foundation: the licence
+(Apache-2.0) and the CI build already match its requirements. The trade-off is that
+the signature names the Foundation, and every release needs a human approval.
+
 ## Verifying a Windows signature
 
 ```powershell

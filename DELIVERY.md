@@ -119,16 +119,19 @@ live phone           PASS  (QR, pair, read, refuse, grant, audit)
 
 Being blunt, because these matter:
 
-1. **The visible window has never been seen.** The packaged executable boots and
-   starts its backend — verified — but creating a visible `BrowserWindow` needs an
-   interactive desktop this session does not have. **Please double-click the exe and
-   tell me what happens.**
+1. **The visible window has now been seen** (2026-12-12): the packaged exe opened a
+   window titled `Looma Desk`, loaded the renderer over its ephemeral loopback port and
+   answered `/api/health` with `200 {"ok":true}`; the startup log walks `window created
+   → dom ready → did-finish-load → window shown`. Two caveats: this machine needs
+   `--no-sandbox`, and it exports `ELECTRON_RUN_AS_NODE=1`, which makes the exe run as
+   plain Node — the compatibility launcher now clears that.
 2. **No code signing certificate.** Installers are unsigned, so SmartScreen warns.
    [docs/SIGNING.md](docs/SIGNING.md) has the complete runbook; it needs a certificate
    only you can buy.
-3. **NSIS installer not produced here.** It requires running the generated installer
-   once to extract the uninstaller, which needs an interactive desktop to answer UAC.
-   Configured and reachable via `pnpm run dist:nsis`.
+3. **The NSIS installer exists and passes the truncation check** (116 MB), but it was
+   not built in this session: producing it means running the generated installer once
+   to extract its uninstaller, which needs an interactive desktop for UAC. Rebuild with
+   `pnpm run dist:nsis` from an ASCII-only output path.
 4. **The phone UI has not been used on a physical phone.** The protocol, same-origin
    serving, and browser cryptography are all tested; the touch interface is not.
 5. **API keys now persist, sealed at rest.** The desktop shell seals them with the OS
@@ -138,8 +141,10 @@ Being blunt, because these matter:
    running as the same user. Starting without a path keeps the old memory-only
    behaviour.
 6. **No skill marketplace**, no directory watcher for skills, no auto-update.
-7. **Trademark clearance is not done.** Before selling anything, search the product
-   name in your target markets.
+7. **Trademark clearance is not done**, and it is the cheapest item to settle.
+   `docs/COMMERCIAL.md` is the decision document: what the upstream licence actually
+   permits, the four gates, and how to tell a clean-room implementation from a
+   derivative work.
 
 ---
 
@@ -153,9 +158,16 @@ identifier was taken from the BSL-licensed reference project.
 - Research material lives **outside** the repository, in `shell-study/`.
 - `docs/compliance/CLEAN-ROOM.md` records what was observed, when, and how the two
   phases were separated.
-- `scripts/compliance-check.mjs` fails the build if a forbidden identifier appears or
-  a dependency is not on the permissive allowlist. It has already caught real
-  violations during development.
+- `scripts/compliance-check.mjs` fails the build if a forbidden identifier appears, a
+  dependency is not on the permissive allowlist, or the built-in agent catalogue names
+  a package the product may not point people at. This tree ships two catalogue entries
+  and both are freely distributable; the check was verified by injecting a forbidden
+  name and watching it fail.
+- `scripts/similarity-check.mjs --against <upstream-tree>` produces the objective
+  comparison a reviewer needs — byte-identical files, shared 7-token shingles, shared
+  string literals. It is run by a reviewer after the fact, never while writing code.
+- `docs/compliance/EVIDENCE.md` lists every claim with the command that reproduces it,
+  and separately lists the items no command can close.
 - All dependencies are MIT or Apache-2.0; every one is listed in
   `THIRD_PARTY_NOTICES.md` and attested in the gate's rules file.
 
