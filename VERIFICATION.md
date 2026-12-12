@@ -162,6 +162,7 @@ theme. Both are fixed; see `docs/REVIEW.md` items 68 and 69.
 | Strict gates | `node scripts/verify-checksums.mjs --require-distributables`, `node scripts/verify-desktop-bundle.mjs --require-distributables` | **PASS** — 13/13 checksum checks and 22/22 bundle checks, no SKIPs |
 | Clean-checkout release gate | `pnpm run verify:release` | **PASS**, exit 0 — `release checkout is clean at 93a50ee5421e` |
 | Packaged smoke | `release/win-unpacked/Looma Desk.exe` with `LOOMA_SMOKE=1` | **PASS** — `SMOKE PASS`, `packaged true`, host + web server started, renderer served from `resources/renderer` |
+| Deliverable bytes, booted from the extracted ZIP | `Looma Desk-0.5.0-x64.zip` unzipped to a fresh temp directory, then `Looma Desk.exe` with `LOOMA_SMOKE=1` | **PASS** — `SMOKE PASS`, exit 0, `packaged true`, `app.asar` and renderer served from the extracted tree (`...\looma-zip-smoke-93a50ee\resources\...`) |
 
 `release/SHA256SUMS.txt` for this build:
 
