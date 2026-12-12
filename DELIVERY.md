@@ -3,9 +3,9 @@
 What this is, how to run it, what has been verified, and what is honestly not done.
 
 - **Product:** Looma Desk — a local-first desktop control plane for a team of AI agents.
-- **Repository:** repair pass on branch `main`, currently at `e751855` (the UI probe fixes
-  `93a50ee`, the local-API fix `9e46c98`, the sequential repair `5e826dd`, and the evidence
-  update `e751855`); 229 tracked files. The working tree is clean at that commit, so the
+- **Repository:** repair pass on branch `main`; the last source commit is `93a50ee` (UI probe
+  fixes), after `9e46c98` (local API) and `5e826dd` (sequential repair), followed by
+  evidence-only documentation commits; 229 tracked files. The working tree is clean, so the
   artifact rebuild below belongs to a commit rather than to a scratch tree. Tag
   `pre-fix-snapshot` is the tree as received.
 - **Code:** 128 source files / 20,325 non-blank lines · 45 test files / 10,662 non-blank lines.
