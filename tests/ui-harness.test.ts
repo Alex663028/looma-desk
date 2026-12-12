@@ -4,7 +4,7 @@ import {
   parseMarkdown, parseInline, isSafeHref, markdownToPlainText, blockText,
 } from '../src/renderer/view-model/markdown.ts';
 import {
-  scoreMatch, searchCommands, groupCommands, moveSelection, setQuery, clampSelection,
+  scoreMatch, searchCommands, groupCommands, visibleCommands, moveSelection, setQuery, clampSelection,
   matchesChord, detectPlatform, shortcutLabel, EMPTY_PALETTE, type Command,
 } from '../src/renderer/view-model/command-palette.ts';
 import {
@@ -129,6 +129,20 @@ test('palette: groups render in a fixed order', () => {
   ];
   const grouped = groupCommands(searchCommands('thing', commands));
   assert.deepEqual(grouped.map((g) => g.group), ['Go', 'Agent', 'Remote']);
+});
+
+test('palette: visible order is what selection indexes into', () => {
+  // Score order (Remote, Go, Agent) differs from render order (Go, Agent,
+  // Remote). Enter on row 0 must run Go, which is the row shown highlighted.
+  const scored = [
+    { command: cmd('remote', 'Remote thing', 'Remote'), score: 900, highlights: [] },
+    { command: cmd('go', 'Go thing', 'Go'), score: 500, highlights: [] },
+    { command: cmd('agent', 'Agent thing', 'Agent'), score: 300, highlights: [] },
+  ];
+  const visible = visibleCommands(scored);
+  assert.deepEqual(visible.map((r) => r.command.id), ['go', 'agent', 'remote']);
+  assert.equal(visible[moveSelection(EMPTY_PALETTE, 0, visible.length).activeIndex]?.command.id, 'go');
+  assert.equal(visible[moveSelection(EMPTY_PALETTE, 1, visible.length).activeIndex]?.command.id, 'agent');
 });
 
 test('palette: keyboard navigation wraps and clamps', () => {

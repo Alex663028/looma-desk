@@ -30,13 +30,23 @@ export function preferenceLabel(preference: ThemePreference): string {
 
 /** Applies the resolved theme to the document and returns what was applied. */
 export function applyTheme(
-  doc: { documentElement: { dataset: Record<string, string | undefined> } },
+  doc: { documentElement: { dataset: Record<string, string | undefined>; removeAttribute?(name: string): void } },
   preference: ThemePreference,
   systemPrefersDark: boolean,
 ): ResolvedTheme {
   const resolved = resolveTheme(preference, systemPrefersDark);
-  // `system` sets no attribute so the CSS media query can take over.
-  doc.documentElement.dataset['theme'] = preference === 'system' ? undefined : resolved;
+  // `system` sets no attribute so the CSS media query can take over. Assigning
+  // `undefined` would be stringified to "undefined" by a real DOMStringMap, so
+  // the attribute has to be removed instead.
+  if (preference === 'system') {
+    if (typeof doc.documentElement.removeAttribute === 'function') {
+      doc.documentElement.removeAttribute('data-theme');
+    } else {
+      delete doc.documentElement.dataset['theme'];
+    }
+  } else {
+    doc.documentElement.dataset['theme'] = resolved;
+  }
   return resolved;
 }
 

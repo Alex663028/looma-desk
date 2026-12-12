@@ -94,6 +94,16 @@ export function groupCommands(results: ScoredCommand[]): { group: string; result
     .map((g) => ({ group: g, results: buckets.get(g)! }));
 }
 
+/**
+ * The order the palette is actually rendered in, flattened back to indexes.
+ * Rendering groups the scored list, which reorders it; selection and Enter must
+ * use this order, never the raw score order, or they run a different command
+ * than the row they point at.
+ */
+export function visibleCommands(results: ScoredCommand[]): ScoredCommand[] {
+  return groupCommands(results).flatMap((group) => group.results);
+}
+
 export type PaletteKey = 'up' | 'down' | 'enter' | 'escape' | 'tab';
 
 export interface PaletteState {

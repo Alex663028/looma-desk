@@ -1,7 +1,7 @@
 import React from 'react';
 import type { Command } from '../view-model/command-palette.ts';
 import {
-  groupCommands, moveSelection, searchCommands, setQuery, clampSelection,
+  groupCommands, moveSelection, searchCommands, setQuery, clampSelection, visibleCommands,
   EMPTY_PALETTE, type PaletteState,
 } from '../view-model/command-palette.ts';
 import { shortcutLabel, detectPlatform } from '../view-model/command-palette.ts';
@@ -32,11 +32,15 @@ export function CommandPalette({
   const results = React.useMemo(() => searchCommands(state.query, commands), [state.query, commands]);
   const safe = clampSelection(state, results.length);
   const grouped = groupCommands(results);
+  // Selection indexes and rendering both follow the visible order: grouping
+  // reorders the scored list, so indexing `results` here would run a different
+  // command than the row the person clicked or highlighted.
+  const ordered = visibleCommands(results);
 
   if (!open) return null;
 
   function run(index: number): void {
-    const chosen = results[index];
+    const chosen = ordered[index];
     if (!chosen) return;
     onClose();
     chosen.command.run();
@@ -44,10 +48,10 @@ export function CommandPalette({
 
   function onKeyDown(e: React.KeyboardEvent): void {
     if (e.key === 'Escape') { e.preventDefault(); onClose(); return; }
-    if (e.key === 'ArrowDown') { e.preventDefault(); setState((s) => moveSelection(s, 1, results.length)); return; }
-    if (e.key === 'ArrowUp') { e.preventDefault(); setState((s) => moveSelection(s, -1, results.length)); return; }
+    if (e.key === 'ArrowDown') { e.preventDefault(); setState((s) => moveSelection(s, 1, ordered.length)); return; }
+    if (e.key === 'ArrowUp') { e.preventDefault(); setState((s) => moveSelection(s, -1, ordered.length)); return; }
     if (e.key === 'Enter') { e.preventDefault(); run(safe.activeIndex); return; }
-    if (e.key === 'Tab') { e.preventDefault(); setState((s) => moveSelection(s, e.shiftKey ? -1 : 1, results.length)); }
+    if (e.key === 'Tab') { e.preventDefault(); setState((s) => moveSelection(s, e.shiftKey ? -1 : 1, ordered.length)); }
   }
 
   let flatIndex = -1;

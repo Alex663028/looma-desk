@@ -138,6 +138,29 @@ bytes built from `5e826dd`. The local-surface fix landed afterwards, so a releas
 re-packaged from the tag — the manifest and the artifacts will both change, and
 `checksum-release.mjs` regenerates the pair together.
 
+## 2026-12-12 — UI probe pass (committed as `03cbd1d`)
+
+A CDP probe clicked the 21 visible buttons through 221 steps. Reviewing it against the
+source and re-running its claims in the real window showed that most of its
+`not found` / `unchanged` rows were defects in the probe driver (exact text matching that
+ignored version suffixes, pane steps hitting same-named rail buttons, a mid-run locale
+switch, a wrong palette selector, a click swallowed by a palette backdrop, and malformed
+key events). Two rows reproduced: a command-palette index that ran a different command
+than the row showed, and a `data-theme="undefined"` attribute written for the system
+theme. Both are fixed; see `docs/REVIEW.md` items 68 and 69.
+
+| Check | Command | Result |
+|---|---|---|
+| Isolated behaviour suite | `node --test tests/*.test.ts` | **PASS — 635 tests, 635 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo**, 1624.6107 ms |
+| Complete source gate | `pnpm run verify` | **PASS**, exit 0 — compliance over 220 files / 15 dependencies, runtime, **635/635 tests**, five typechecks and icon |
+| Source + compiled bundles | `pnpm run verify:source` | **PASS**, exit 0 — the source gate plus `vite build` (386.60 kB renderer bundle), `build:main` (1196 KB) and the bundle gate |
+| Live probe: theme | DevTools protocol against the running app | **PASS** — dark → `data-theme="dark"`; system → attribute `null` (absent, not `"undefined"`) |
+| Live probe: palette | DevTools protocol against the running app | **PASS** — clicking the “跳转到模型” row opens Models; ArrowDown once then Enter on the first row opens Memory; palette closes after both |
+| Console health | all three probe sessions | **PASS** — 0 console errors |
+
+The artifacts in `release/` predate this pass; they must be rebuilt from the commit that
+contains these fixes before publication.
+
 ## 2026-12-12 — earlier release-gate and hardening evidence (historical)
 
 > These rows predate the persistence, remote-security, UI and reachability repairs above.

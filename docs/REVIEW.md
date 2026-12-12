@@ -1435,3 +1435,64 @@ A real runtime artifact and probes remain a delivery gap, not a completed featur
 - Still pending for this tree: a visually confirmed BrowserWindow with a human clicking
   through it, the live smokes (`verify:live`), API keys against a real paid provider, a
   physical phone, and code signing.
+
+## 2026-12-12 — UI probe review: the 221-step click-through
+
+A CDP probe clicked all 21 visible buttons through 221 steps. Most of its
+`not found` / `unchanged` rows were defects in the probe driver, not in the app:
+
+- `clickButtonByText` matched the first 30 characters exactly, so labels with a version
+  suffix (`下载运行时 (v24…)`) or parenthesised counts never matched.
+- `pane:*:click:*` steps matched the rail navigation item with the same text and switched
+  panes away from the button they meant to press.
+- The locale switched mid-run while later steps still searched for the old language's
+  labels.
+- The palette step used `.command-palette button`; the real class is `.palette__item`.
+- One click on the rail footer was swallowed by the palette backdrop.
+- `key()` sent ASCII codes as `keyCode` and attached a `text` payload, so every shortcut
+  it tried was malformed.
+
+Two rows did reproduce against the running app, and both are fixed below.
+
+### 68. The command palette ran a different command than the row it showed
+
+`searchCommands()` returns commands sorted by score, then `groupCommands()` re-buckets
+them into a fixed group order for rendering. The component rendered the grouped order but
+`run(index)` read `results[index]` from the score order, and the arrow/Tab handlers used
+`results.length`. Whenever score order and render order differed, clicking or pressing
+Enter on a row ran whatever command happened to occupy that index in the score list. The
+probe reproduced it: clicking the row “跳转到模型” showed the toast “已刷新” — it had run
+Refresh, not navigation.
+
+Both orders now go through one function, `visibleCommands()`, which flattens the rendered
+groups; click, mouse-enter, arrow and Tab all index that array. Covered by `tests/
+ui-harness.test.ts` ("palette: visible order is what selection indexes into"), which
+builds a score order (Remote, Go, Agent) that differs from the render order (Go, Agent,
+Remote). Re-probed in the real window: clicking row 3 opens the Models pane, and
+ArrowDown once then Enter opens Memory — the row under the highlight in both cases.
+
+### 69. `data-theme="undefined"` was written for the system theme
+
+`App.tsx` assigned `dataset['theme'] = undefined` when the preference was `system`, and
+`applyTheme()` in `view-model/theme.ts` did the same. A real `DOMStringMap` stringifies
+the value, so the document ended up with `<html data-theme="undefined">` rather than no
+attribute. The CSS uses `[data-theme="dark"]` and
+`:root:not([data-theme="light"])` inside the dark media query; the stray value matched
+neither the light selector nor the OS fallback cleanly, and any future selector on
+`[data-theme]` would have treated the system preference as an explicit one.
+
+Both paths now call `removeAttribute('data-theme')` for `system` (falling back to
+`delete` for a plain object in tests), and set the resolved value otherwise. The theme
+test now models `DOMStringMap`'s stringification with a Map-backed Proxy and asserts the
+attribute is absent, not merely `undefined`. Re-probed in the real window: dark →
+`data-theme="dark"`, system → attribute `null`.
+
+### Verification of the UI probe pass
+
+- `pnpm run verify`: **PASS**, exit 0 — compliance over 220 files / 15 dependencies,
+  runtime, **635/635 tests** (633 baseline + 2 regressions), five TypeScript projects and
+  icon.
+- `pnpm run verify:source`: **PASS**, exit 0 — the same source gate plus `vite build`
+  (386.60 kB renderer bundle), `build:main` (1196 KB) and the bundle gate.
+- Live probes against the running Electron window: zero console errors across all three
+  probe runs; the palette and theme fixes verified as described above.

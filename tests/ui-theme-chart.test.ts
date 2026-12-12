@@ -107,12 +107,30 @@ test('theme: the toggle cycles system → dark → light → system', () => {
 });
 
 test('theme: applying sets the attribute, and system clears it', () => {
-  const doc = { documentElement: { dataset: {} as Record<string, string | undefined> } };
+  // A real DOMStringMap stringifies `undefined` into "undefined", which is why
+  // the system branch must remove the attribute instead of assigning to it.
+  const attrs = new Map<string, string>();
+  const doc = {
+    documentElement: {
+      dataset: new Proxy({} as Record<string, string | undefined>, {
+        get: (_target, key: string) => attrs.get(key),
+        set: (_target, key: string, value: string | undefined) => { attrs.set(key, String(value)); return true; },
+        deleteProperty: (_target, key: string) => { attrs.delete(key); return true; },
+      }),
+      removeAttribute(name: string) { attrs.delete(name.replace(/^data-/, '')); },
+    },
+  };
   assert.equal(applyTheme(doc, 'dark', false), 'dark');
   assert.equal(doc.documentElement.dataset['theme'], 'dark');
 
   assert.equal(applyTheme(doc, 'system', true), 'dark');
   assert.equal(doc.documentElement.dataset['theme'], undefined, 'system removes the attribute');
+  assert.equal(attrs.has('theme'), false, 'nothing is left for a real DOM to stringify');
+
+  // A plain object without removeAttribute still clears the key.
+  const plain = { documentElement: { dataset: { theme: 'dark' } as Record<string, string | undefined> } };
+  assert.equal(applyTheme(plain, 'system', false), 'light');
+  assert.equal(plain.documentElement.dataset['theme'], undefined);
 });
 
 test('theme: storage failures never break startup', () => {

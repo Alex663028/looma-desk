@@ -76,8 +76,10 @@ export function App(): React.ReactElement {
 
   // Apply the theme on change and follow the OS while the preference is `system`.
   React.useEffect(() => {
-    const resolved = resolveTheme(theme, systemDark);
-    document.documentElement.dataset['theme'] = theme === 'system' ? undefined as unknown as string : resolved;
+    // `system` removes the attribute so the CSS media query takes over. Assigning
+    // `undefined` to dataset would store the literal string "undefined" instead.
+    if (theme === 'system') document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.dataset['theme'] = resolveTheme(theme, systemDark);
     storePreference(browserStorage(), theme);
   }, [theme, systemDark]);
 
