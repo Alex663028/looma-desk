@@ -90,6 +90,8 @@ export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
   IPC_CHANNELS.modelList,
   IPC_CHANNELS.modelAdd,
   IPC_CHANNELS.modelRemove,
+  // Reaches only the URL the person typed; stores nothing. Token-gated like the rest.
+  IPC_CHANNELS.modelDiscover,
   IPC_CHANNELS.credentialStatus,
   IPC_CHANNELS.credentialSet,
   IPC_CHANNELS.credentialClear,

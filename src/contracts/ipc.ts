@@ -51,6 +51,9 @@ export const IPC_CHANNELS = {
   modelList: 'looma:model.list',
   modelAdd: 'looma:model.add',
   modelRemove: 'looma:model.remove',
+  // Pulls the model ids a provider publishes, over the URL + key the person typed.
+  // A read-only probe: it stores nothing and returns only ids, never the key.
+  modelDiscover: 'looma:model.discover',
   credentialStatus: 'looma:credential.status',
   credentialSet: 'looma:credential.set',
   credentialClear: 'looma:credential.clear',
@@ -169,6 +172,18 @@ export interface IpcRequestMap {
   'looma:model.list': { providerId?: Identifier } | undefined;
   'looma:model.add': { providerId: Identifier; model: string; label?: string };
   'looma:model.remove': { providerId: Identifier; model: string };
+  'looma:model.discover': {
+    /** The base URL the person typed; the same value that would be saved. */
+    baseUrl?: string;
+    /** The key to test with. Used for this request only and never stored. */
+    apiKey?: string;
+    /** A saved credential to use when no `apiKey` was typed. */
+    credentialRef?: string | null;
+    /** An existing provider: reuse its base URL, dialect and stored key. */
+    providerId?: Identifier;
+    /** Which wire dialect to speak; omit to try both. */
+    protocol?: string;
+  };
   'looma:credential.status': undefined;
   'looma:credential.set': { ref: string; secret: string };
   'looma:credential.clear': { ref: string };
@@ -239,6 +254,17 @@ export interface IpcResponseMap {
   };
   'looma:model.add': { providerId: Identifier; model: string };
   'looma:model.remove': { removed: boolean };
+  'looma:model.discover': {
+    /** Whether the URL + key answered. Failures are values here, not throws: the
+     *  local API turns a thrown error into one fixed string, and "wrong key" must
+     *  not be indistinguishable from a broken request. */
+    ok: boolean;
+    models: string[];
+    /** The dialect the listing actually answered in; empty on failure. */
+    protocol: string;
+    /** A short reason for `ok: false`; empty on success. */
+    detail: string;
+  };
   'looma:credential.status': { refs: string[]; persistent: boolean };
   'looma:credential.set': { ok: boolean; persistent: boolean };
   'looma:credential.clear': { ok: boolean; persistent: boolean };

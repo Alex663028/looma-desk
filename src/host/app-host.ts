@@ -134,6 +134,8 @@ const MUTATING_CHANNELS = new Set<string>([
 
 export class AppHost {
   db: LocalDatabase;
+  /** The fetch implementation for outbound provider calls (injectable in tests). */
+  fetchImpl: typeof fetch;
   roster: AgentRoster;
   engine: GroupEngine;
   skills: SkillRegistry;
@@ -192,9 +194,10 @@ export class AppHost {
     this.sink = new CollectingEventSink();
     this.registry = new ModelRegistry(this.clock);
     this.credentials = config.credentials ?? this.buildCredentialsStore(config);
+    this.fetchImpl = config.fetchImpl ?? fetch;
     this.chatClient = new ChatClient({
       credentials: this.credentials,
-      fetchImpl: config.fetchImpl,
+      fetchImpl: this.fetchImpl,
       clock: this.clock,
     });
     // Real models when an agent is bound to one; deterministic mock otherwise so a

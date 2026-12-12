@@ -417,14 +417,46 @@ export class AppStore {
     }
   }
 
-  async addProvider(input: { label: string; protocol: string; baseUrl: string; credentialRef: string | null; local: boolean }): Promise<void> {
+  async addProvider(input: { label: string; protocol: string; baseUrl: string; credentialRef: string | null; local: boolean }): Promise<{ ok: boolean; providerId: string | null; detail: string }> {
     this.set({ busy: true, modelTest: null });
     try {
-      await this.invoke(IPC_CHANNELS.providerAdd, input);
+      const created = await this.invoke(IPC_CHANNELS.providerAdd, input) as { providerId: Identifier };
       await this.refresh();
       this.set({ notice: t('notice.providerAdded', { name: input.label }) });
+      return { ok: true, providerId: created.providerId, detail: '' };
     } catch (e) {
-      this.set({ error: e instanceof Error ? e.message : String(e) });
+      const message = errorMessage(e);
+      this.set({ error: message });
+      return { ok: false, providerId: null, detail: message };
+    } finally {
+      this.set({ busy: false });
+    }
+  }
+
+  /**
+   * Registers several models in one go. Used after discovery: the person picked
+   * the ids, so the app adds the whole selection behind a single busy cycle.
+   * Every id is attempted even if one fails, and the failures are named: a
+   * partial success must not look like a total one either way.
+   */
+  async addModels(providerId: Identifier, models: string[]): Promise<ActionResult> {
+    this.set({ busy: true, error: null });
+    const failed: string[] = [];
+    try {
+      for (const model of models) {
+        try {
+          await this.invoke(IPC_CHANNELS.modelAdd, { providerId, model });
+        } catch {
+          failed.push(model);
+        }
+      }
+      await this.refresh();
+      if (failed.length === 0) return { ok: true, detail: '' };
+      const detail = t('models.addModelsPartial', { failed: failed.join(', ') });
+      this.set({ error: detail });
+      return { ok: false, detail };
+    } catch (e) {
+      return this.actionFailure(e);
     } finally {
       this.set({ busy: false });
     }
@@ -500,6 +532,27 @@ export class AppStore {
       this.set({ notice: t('models.keyCleared') });
     } catch (e) {
       this.set({ error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  /**
+   * Pulls the model ids a provider publishes for a URL + key the person typed.
+   *
+   * Deliberately does not set the global `busy` flag: discovery is a local form
+   * action, and locking the whole app while a remote endpoint answers would make
+   * every other pane feel frozen. The panel keeps its own spinner from the promise.
+   */
+  async discoverModels(input: {
+    baseUrl?: string; apiKey?: string; credentialRef?: string | null;
+    providerId?: Identifier; protocol?: string;
+  }): Promise<{ ok: boolean; models: string[]; protocol: string; detail: string }> {
+    try {
+      const r = await this.invoke(IPC_CHANNELS.modelDiscover, input) as {
+        ok: boolean; models: string[]; protocol: string; detail: string;
+      };
+      return { ok: r.ok, models: r.models, protocol: r.protocol, detail: r.detail };
+    } catch (e) {
+      return { ok: false, models: [], protocol: '', detail: errorMessage(e) };
     }
   }
 

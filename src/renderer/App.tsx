@@ -413,14 +413,16 @@ export function App(): React.ReactElement {
               busy={state.busy}
               testResult={state.modelTest}
               credentialStatus={state.credentials}
-              onAddProvider={(i) => { void store.addProvider(i); }}
+              onAddProvider={(i) => store.addProvider(i)}
               onRemoveProvider={(id) => { void store.removeProvider(id); }}
               onAddModel={(pid, m) => store.addModel(pid, m)}
+              onAddModels={(pid, models) => store.addModels(pid, models)}
               onRemoveModel={(pid, m) => { void store.removeModel(pid, m); }}
               onSetKey={(ref, secret) => store.setKey(ref, secret)}
               onClearKey={(ref) => { void store.clearKey(ref); }}
               onTest={(pid, m) => { void store.testProvider(pid, m); }}
               onBind={(aid, pid, m) => { void store.bindModel(aid, pid, m); }}
+              onDiscover={(input) => store.discoverModels(input)}
             />
           ) : pane === 'skills' ? (
             <SkillsPanel

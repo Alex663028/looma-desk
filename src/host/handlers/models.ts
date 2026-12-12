@@ -1,11 +1,24 @@
 // Model providers, models, credentials and agent bindings.
 import { IPC_CHANNELS } from '../../contracts/ipc.ts';
 import type { Identifier } from '../../contracts/domain.ts';
-import type { WireProtocol } from '../../core/models/types.ts';
+import { ModelError, type WireProtocol } from '../../core/models/types.ts';
 import { probeProvider } from '../../core/models/chat-client.ts';
+import { discoverModels, type DiscoveryProtocol } from '../../core/models/discovery.ts';
 import { PROVIDER_PRESETS } from '../../core/models/registry.ts';
 import type { AppHost } from '../app-host.ts';
 import type { HandlerTable } from './registry.ts';
+
+/**
+ * Turns a discovery failure into one line a person can act on.
+ *
+ * The message itself is safe to show: it comes from `discovery.ts`, never from a
+ * response body verbatim beyond a trimmed provider message, and never includes the
+ * key. The leading code keeps the failure distinguishable ("auth" vs "timeout").
+ */
+function describeDiscoveryError(error: unknown): string {
+  if (error instanceof ModelError) return `${error.code}: ${error.message}`;
+  return error instanceof Error ? error.message : String(error);
+}
 
 export const modelHandlers: HandlerTable = {
   [IPC_CHANNELS.providerList]: (host) => {
@@ -18,6 +31,8 @@ export const modelHandlers: HandlerTable = {
         baseUrl: p.baseUrl,
         local: p.local,
         credentialRef: p.credentialRef,
+        // A provider with no credential ref is keyless by design (a local runtime);
+        // one WITH a ref reports whether that ref actually resolves right now.
         hasCredential: p.credentialRef ? h.credentials.get(p.credentialRef) !== null : true,
       })),
     };
@@ -84,6 +99,41 @@ export const modelHandlers: HandlerTable = {
     const h = host as AppHost;
     const p = payload as { providerId: Identifier; model: string };
     return { removed: h.registry.removeModel(p.providerId, p.model) };
+  },
+
+  [IPC_CHANNELS.modelDiscover]: async (host, payload) => {
+    const h = host as AppHost;
+    const p = payload as {
+      baseUrl?: string; apiKey?: string; credentialRef?: string | null;
+      providerId?: Identifier; protocol?: string;
+    };
+    // Discovering for an existing provider reuses its saved URL and key, so the
+    // person can re-fetch a list later without retyping a secret we never show.
+    const existing = p.providerId ? h.registry.getProvider(p.providerId) : null;
+    let apiKey = p.apiKey;
+    if (!apiKey && existing?.credentialRef) apiKey = h.credentials.get(existing.credentialRef) ?? undefined;
+    if (!apiKey && p.credentialRef) apiKey = h.credentials.get(p.credentialRef) ?? undefined;
+    const protocol = p.protocol === 'openai-chat' || p.protocol === 'anthropic-messages'
+      ? (p.protocol as DiscoveryProtocol)
+      : existing
+        ? existing.protocol
+        : 'auto';
+    // The key travels in the request body over the loopback API, exactly the way
+    // `credential.set` does. It is not persisted here: this handler only lists ids.
+    //
+    // Failures come back as values, not throws. The local API reduces any thrown
+    // error to a fixed "request failed", so a wrong key would look identical to a
+    // malformed request; the person needs to see which one it was.
+    try {
+      const result = await discoverModels(
+        { baseUrl: p.baseUrl ?? existing?.baseUrl ?? '', apiKey, protocol },
+        { fetchImpl: h.fetchImpl },
+      );
+      return { ok: true, models: result.models, protocol: result.protocol, detail: '' };
+    } catch (error) {
+      const detail = describeDiscoveryError(error);
+      return { ok: false, models: [], protocol: '', detail };
+    }
   },
 
   [IPC_CHANNELS.credentialStatus]: (host) => {
