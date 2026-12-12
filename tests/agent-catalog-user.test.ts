@@ -256,6 +256,41 @@ test('host: the plan channel returns the exact command without executing it', as
   host.close();
 });
 
+test('host: the plan channel shows the manager that will actually run the command', async () => {
+  // A pnpm-only machine must not be asked to confirm an npm line it never runs;
+  // the consent dialog is only meaningful if the shown command is the executed one.
+  const calls: string[] = [];
+  const pnpmOnly: CommandRunner = {
+    run: async (command, args) => {
+      calls.push(`${command} ${args.join(' ')}`);
+      if (command === 'node' || command === 'pnpm') {
+        return { code: 0, stdout: '20.11.0', stderr: '', notFound: false };
+      }
+      if (command === 'npm' || command === 'yarn') {
+        return { code: 1, stdout: '', stderr: '', notFound: true };
+      }
+      return { code: 0, stdout: '', stderr: '', notFound: false };
+    },
+  };
+  const host = new AppHost({ agentInstaller: new AgentInstaller({ runner: pnpmOnly, platform: 'linux' }) });
+  try {
+    const plan = await host.dispatch(IPC_CHANNELS.agentCatalogPlan, { id: 'claude-code' }) as {
+      install: string; uninstall: string;
+    };
+    assert.equal(plan.install, 'pnpm add --global @anthropic-ai/claude-code');
+    assert.equal(plan.uninstall, 'pnpm remove --global @anthropic-ai/claude-code');
+
+    const outcome = await host.dispatch(IPC_CHANNELS.agentCatalogInstall, {
+      id: 'claude-code', confirm: true,
+    }) as { ok: boolean; command: string };
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.command, plan.install, 'the executed command must be the one the person confirmed');
+    assert.ok(calls.includes('pnpm add --global @anthropic-ai/claude-code'));
+  } finally {
+    host.close();
+  }
+});
+
 test('host: planning an unknown package is refused', async () => {
   const host = new AppHost({ agentInstaller: new AgentInstaller({ runner: noopRunner }) });
   await assert.rejects(

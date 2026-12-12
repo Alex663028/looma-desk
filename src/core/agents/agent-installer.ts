@@ -519,4 +519,21 @@ export class AgentInstaller {
   preview(plan: CommandPlan | null): string {
     return plan ? plan.display : '';
   }
+
+  /**
+   * The command install or uninstall would run right now, for the confirmation box.
+   *
+   * It is built from the manager that will actually execute it: a pnpm-only machine
+   * must not be shown an npm line it never runs. Falls back to the npm recipe when no
+   * manager answers, because that is the canonical recipe the catalog describes; the
+   * install itself refuses before spawning anything and explains the missing toolchain.
+   */
+  async previewCommand(pkg: AgentPackage, action: 'install' | 'uninstall'): Promise<string | null> {
+    if (pkg.kind !== 'npm' || !pkg.packageName) return null;
+    const detection = await this.manager();
+    const plan = detection.manager
+      ? planFor(detection.manager, action, pkg.packageName)
+      : action === 'install' ? planInstall(pkg) : planUninstall(pkg);
+    return plan ? plan.display : null;
+  }
 }

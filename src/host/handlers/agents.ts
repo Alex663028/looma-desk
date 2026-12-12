@@ -1,7 +1,7 @@
 // The agent catalog, the private runtime and the toolchain location.
 import { IPC_CHANNELS } from '../../contracts/ipc.ts';
 import {
-  packageWarning, planInstall, planUninstall, planVersionCheck, requiresConfirmation,
+  packageWarning, planVersionCheck, requiresConfirmation,
 } from '../../core/agents/catalog.ts';
 import { canProceed as preflightCanProceed, summarize as summarizePreflight } from '../../core/agents/preflight.ts';
 import { HostError, type AppHost } from '../app-host.ts';
@@ -33,14 +33,18 @@ export const agentsHandlers: HandlerTable = {
     };
   },
 
-  [IPC_CHANNELS.agentCatalogPlan]: (host, payload) => {
+  [IPC_CHANNELS.agentCatalogPlan]: async (host, payload) => {
     const h = host as AppHost;
     const { id } = payload as { id: string };
     const pkg = h.agentInstaller.catalog.find((p) => p.id === id);
     if (!pkg) throw new HostError(`Unknown package: ${id}`);
+    // The displayed line must be the one the installer will run, so it comes from
+    // the manager that will actually execute it — not from the npm-only recipe. On a
+    // pnpm-only machine showing `npm install …` would put a command in the consent
+    // dialog that never runs.
     return {
-      install: planInstall(pkg)?.display ?? '',
-      uninstall: planUninstall(pkg)?.display ?? '',
+      install: (await h.agentInstaller.previewCommand(pkg, 'install')) ?? '',
+      uninstall: (await h.agentInstaller.previewCommand(pkg, 'uninstall')) ?? '',
       check: planVersionCheck(pkg).display,
       needsConfirmation: requiresConfirmation(pkg),
     };
