@@ -107,9 +107,23 @@ jobs:
             $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
             "{0}  {1}" -f $h, $f.Name
           }
-          $lines | Set-Content release/SHA256SUMS.txt -Encoding utf8
+          # LF with no BOM, deliberately. PowerShell 5.1's `Set-Content -Encoding utf8`
+          # writes EF BB BF and CRLF; every `sha256sum -c` on Linux, macOS, WSL and Git
+          # Bash then refuses the file (BOM on line 1, "\r" read as part of the name).
+          # A checksum nobody can check is worse than no checksum.
+          $text = ($lines -join "`n") + "`n"
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Get-Location) "release/SHA256SUMS.txt"),
+            $text,
+            (New-Object System.Text.UTF8Encoding($false))
+          )
           Write-Host "checksums written for $($files.Count) files:"
           Get-Content release/SHA256SUMS.txt
+
+      - name: Verify the checksums are usable
+        # Catches the BOM/CRLF regression above, and any hash that no longer matches
+        # the bytes in release/ — the exact thing a re-packaged build can break.
+        run: node scripts/verify-checksums.mjs
 
       - name: Read version
         id: version
