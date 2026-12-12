@@ -3,6 +3,10 @@
 //   node src/host/serve.ts --remote        also start the TLS remote gateway
 //
 // The remote gateway stays off unless explicitly enabled here or from the UI.
+//
+// `./preflight.ts` must stay the first import: it verifies that this runtime carries
+// `node:sqlite` before `app-host.ts` (which needs it) is even linked.
+import './preflight.ts';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { existsSync } from 'node:fs';

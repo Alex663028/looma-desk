@@ -10,6 +10,12 @@ REM Trade-off: the renderer is then isolated only by contextIsolation, no Node
 REM integration, and loopback HTTP. Use the normal executable on a machine where
 REM the sandbox works.
 setlocal
+REM Two inherited variables break an Electron launch and produce no useful error:
+REM   ELECTRON_RUN_AS_NODE=1          -> the exe runs as plain Node, so no window
+REM   NODE_EXTRA_CA_CERTS=<missing>   -> OpenSSL can exit before the first log line
+REM Both are common leftovers from other toolchains, so they are cleared here.
+set "ELECTRON_RUN_AS_NODE="
+set "NODE_EXTRA_CA_CERTS="
 set "EXE=%~dp0Looma Desk.exe"
 if not exist "%EXE%" (
   echo Could not find "Looma Desk.exe" next to this launcher.

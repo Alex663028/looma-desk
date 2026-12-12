@@ -35,3 +35,6 @@ Thumbs.db
 
 # local verification scratch
 .smoke/
+
+# downloaded runtime archives (e.g. the Electron binary fetched by `dist:dir`)
+.cache/
