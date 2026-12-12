@@ -107,7 +107,7 @@ A failure exits non-zero and must be fixed before a change is accepted.
 |---|---|
 | Repository | history recorded at implementation end: 82 commits on `main`, 170 tracked files, clean working tree |
 | Implementation size | 100 source files / 14,479 lines; 30 test files / 4,946 lines (implementation start) |
-| Verification | Complete isolated behaviour suite passing (2026-12-12 repair: 633/633); 5 TypeScript projects typecheck; compliance gate green over the current scanned files / 15 declared dependencies |
+| Verification | Complete isolated behaviour suite passing (2026-12-12 repair: 635/635); 5 TypeScript projects typecheck; compliance gate green over the current scanned files / 15 declared dependencies |
 | Dependencies | every one MIT or Apache-2.0, listed in `THIRD_PARTY_NOTICES.md` and attested in the gate rules |
 | Upstream code used | **none** — no file, snippet, comment, string, icon or identifier from the BSL project |
 | Research material location | outside this repository (`shell-study/`) — not included, not indexed, not shipped |

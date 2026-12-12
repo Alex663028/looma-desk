@@ -3,12 +3,12 @@
 What this is, how to run it, what has been verified, and what is honestly not done.
 
 - **Product:** Looma Desk — a local-first desktop control plane for a team of AI agents.
-- **Repository:** repair pass on branch `main`, committed as `5e826dd` (parent `53b61af`);
-  229 tracked files. The working tree is clean at that commit, so the artifact rebuild below
-  belongs to a commit rather than to a scratch tree. Tag `pre-fix-snapshot` is the tree as
-  received.
-- **Code:** 128 source files / 20,296 non-blank lines · 45 test files / 10,613 non-blank lines.
-- **Tests:** 633 run, 633 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-12) ·
+- **Repository:** repair pass on branch `main`, currently at `93a50ee` (the sequential repair
+  `5e826dd`, the local-API fix `9e46c98`, and the UI probe fixes `93a50ee`); 229 tracked
+  files. The working tree is clean at that commit, so the artifact rebuild below belongs to a
+  commit rather than to a scratch tree. Tag `pre-fix-snapshot` is the tree as received.
+- **Code:** 128 source files / 20,325 non-blank lines · 45 test files / 10,662 non-blank lines.
+- **Tests:** 635 run, 635 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-12) ·
   five TypeScript projects typecheck clean (`base`, `renderer`, `desktop`, `electron`/host,
   and `node` for the two ESM entry points).
 - **Runtime:** state needs `node:sqlite` — Node 24 for source runs, Electron 45.4.1
@@ -16,11 +16,10 @@ What this is, how to run it, what has been verified, and what is honestly not do
 - **Compliance:** `docs/compliance/EVIDENCE.md` maps every claim to the command that
   reproduces it; the legal items that remain are listed there too.
 - **Artifacts:** `release/` holds a build of the committed tree — `dist:release` was re-run on
-  2026-12-12 (15:30–15:33) after `pnpm run verify:source` returned exit 0, and
-  `SHA256SUMS.txt` was regenerated from those bytes. All three Windows distributables exist
-  by exact name, the strict bundle gate, the strict checksum gate, `sha256sum -c` and the
-  full clean-checkout `pnpm run verify:release` pass. They are still **unsigned**, and
-  `verify:live` is still unrun (paid keys, physical phone).
+  2026-12-12 after the UI probe fixes (commit `93a50ee`) and `SHA256SUMS.txt` was regenerated
+  from those bytes. All three Windows distributables exist by exact name, the strict bundle
+  gate, the strict checksum gate and the full clean-checkout `pnpm run verify:release` pass.
+  They are still **unsigned**, and `verify:live` is still unrun (paid keys, physical phone).
 
 ---
 
@@ -41,17 +40,18 @@ clear inherited `ELECTRON_RUN_AS_NODE=1` and stale certificate variables first.
 
 The distributables in `release/` — `Looma Desk-0.5.0-portable.exe` (106 MB),
 `Looma Desk-0.5.0-x64.zip` (147 MB) and `Looma Desk-0.5.0-x64.exe` (116 MB) — were rebuilt
-from commit `5e826dd` on 2026-12-12 and pass the strict gate in §4; the ZIP and the portable
-executable were both booted, the installed build was verified over its loopback HTTP port,
-and the installer was exercised end to end.
+from commit `93a50ee` on 2026-12-12 and pass the strict gate in §4; the ZIP and portable
+executables were booted and smoke-passed in earlier rounds of this tree's ancestry, and the
+freshly built unpacked tree re-passed the smoke probe. The final installer/portable/ZIP boot
+probes for these exact bytes are listed in `VERIFICATION.md`.
 `release/win-unpacked/` is intermediate, git-ignored build output, not a deliverable.
 
 Their SHA-256 values (`release/SHA256SUMS.txt`):
 
 ```
-8de0583a550da247693b44f6e2fcea828025ff3b3412d901b647e39ee74a063c  Looma Desk-0.5.0-x64.exe
-9d1ce890c1252bddd45b6cc94f2245a0696f333642167739501b1d305bea416a  Looma Desk-0.5.0-x64.zip
-c458cb447cae189fefdebf3fa385ec02b38518a57233bf6b94afabf4de427e8c  Looma Desk-0.5.0-portable.exe
+09dfff894cea69e84cce14365aaac40749e3446f06b64ecfbd335b46fbc0f8ce  Looma Desk-0.5.0-x64.exe
+6232619a9e8eb2f987c30ceb1ec448d173aa22e2d7bed091be58f24a3699bf3c  Looma Desk-0.5.0-x64.zip
+8e4bc3472e2bced1c59f5b913f92f45a2c31ed1b4e90155796850e8bbc52c382  Looma Desk-0.5.0-portable.exe
 ```
 
 Rebuilding the same commit produces different bytes and therefore different hashes — the
@@ -122,11 +122,11 @@ Commands and dated evidence are in [VERIFICATION.md](VERIFICATION.md).
 | Claim | Current evidence |
 |---|---|
 | Source gate | `pnpm run verify` — **PASS**: compliance over 220 files / 15 declared dependencies; runtime; isolated tests; five typechecks; icon |
-| Behaviour suite | **633/633 passed**, 0 failed/skipped/cancelled/todo |
+| Behaviour suite | **635/635 passed**, 0 failed/skipped/cancelled/todo |
 | Persistence safety | Fault-injected SQLite transactions, unchanged-row snapshots, adopted deletion baselines and restart recovery tests pass |
 | Remote boundary | Canonical Ed25519 keys, session/device binding, signed-request shape and timestamp checks, nonce replay rejection, capability denial, revocation, proof throttling and audit coverage pass |
 | UI and reachability | Store-level asynchronous feedback, draft preservation, centralized navigation, locale wiring, diagnostics redaction, mobile refresh and stable error-code recovery pass |
-| Compiled bundles and final artifacts | **PASS** — `pnpm run verify:source` exit 0 (compliance 220/15, 633/633 tests, five typechecks, icon, main bundle 1196 KB, renderer 377 KB, bundle gate 14/14); `pnpm run dist:release` rebuilt all three artifacts; strict bundle, checksum and `verify-release --artifacts-only` gates PASS; the ZIP extracted outside the repo boots (`SMOKE PASS`, `/api/health` → `200 {"ok":true}`), the portable executable boots, and the NSIS installer installs and uninstalls cleanly |
+| Compiled bundles and final artifacts | **PASS** — `pnpm run verify:source` exit 0 (compliance 220/15, 635/635 tests, five typechecks, icon, main bundle 1196 KB, renderer 386.60 kB, bundle gate 22/22); `pnpm run dist:release` rebuilt all three artifacts; strict bundle, checksum and full `verify:release` gates PASS; the packaged smoke probe passes (`SMOKE PASS`, host + web server started, renderer served). Installer/portable boot probes from `5e826dd` remain the last end-to-end evidence for those targets |
 
 Historical live-model, TLS, packaged-window and installer observations remain in
 `VERIFICATION.md`, but they belong to the builds named there. They are not final-tree
@@ -137,7 +137,7 @@ acceptance evidence.
 ## 5. What is not done
 
 1. **Nothing is published and no release tag exists.** The artifacts are built, checksummed
-   and gated on the release machine (from commit `5e826dd`), but there is no `v0.5.x` tag for
+   and gated on the release machine (from commit `93a50ee`), but there is no `v0.5.x` tag for
    this pass and nothing has been uploaded. Because electron-builder output is not
    reproducible, the uploaded bytes must be the ones the shipped `SHA256SUMS.txt` describes.
 2. **No human click-through of this tree.** Smoke mode proves Electron main/CommonJS loading,
@@ -145,8 +145,10 @@ acceptance evidence.
    ZIP and the installed app. The installed build was then launched normally: it created its
    BrowserWindow, logged `did-finish-load` and `window shown (ready-to-show)`, and answered
    `GET /` → 200, `assets/index-BmCSs_Bn.js` → 200 (386,505 B, byte-identical to the built
-   bundle) and `GET /api/health` → 200 `{"ok":true}`. Nobody clicked through the panes in
-   that window, and no agent process was started. Earlier window observations are historical.
+   bundle) and `GET /api/health` → 200 `{"ok":true}`. Those observations belong to the
+   `5e826dd` build. For the current `93a50ee` tree, an automated CDP click-through covered
+   all panes and 21 visible buttons; it found and verified fixes for two real UI defects,
+   but a person has still not clicked through the panes and no agent process was started.
 3. **No optional agent runtime is shipped or supervised.** `src/shell/lifecycle.ts` is a
    pure state machine, not a process supervisor. `BUNDLED_RUNTIME` deliberately rejects its
    placeholder version/checksum. A real runtime artifact, build-time checksum and actual

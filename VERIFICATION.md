@@ -12,11 +12,12 @@ TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3)
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
 
-## 2026-12-12 — sequential repair pass (current tree)
+## 2026-12-12 — sequential repair pass (`5e826dd`)
 
-This is the authoritative section for the repair tree committed as `5e826dd`. The working
-tree is clean at that commit, so the clean-checkout half of the release gate has now run.
-Every artifact below was rebuilt from those committed bytes.
+This section records the repair tree committed as `5e826dd`, the first tree whose
+clean-checkout release gate ran. **The current tree is `93a50ee`**; its source, probe,
+packaging and checksum evidence is in the "UI probe pass" section below, which supersedes
+the artifact hashes here. Everything in this section remains accurate for `5e826dd`.
 
 | Check | Command | Result |
 |---|---|---|
@@ -133,12 +134,11 @@ gateway learned to refuse `/api/xevil` while the local server still handed it th
 shell. It is fixed now (API paths answer `404`/`405`, never HTML) and covered by a test
 that fails on the previous tree.
 
-One consequence to keep in mind before publishing: the artifacts in `release/` are the
-bytes built from `5e826dd`. The local-surface fix landed afterwards, so a release must be
-re-packaged from the tag — the manifest and the artifacts will both change, and
-`checksum-release.mjs` regenerates the pair together.
+One consequence to keep in mind before publishing: the artifacts built from `5e826dd` were
+superseded twice — first by the local-surface fix (`9e46c98`), then by the UI probe fixes
+(`93a50ee`). The current `release/` belongs to `93a50ee`; see the UI probe section below.
 
-## 2026-12-12 — UI probe pass (committed as `03cbd1d`)
+## 2026-12-12 — UI probe pass (committed as `93a50ee`)
 
 A CDP probe clicked the 21 visible buttons through 221 steps. Reviewing it against the
 source and re-running its claims in the real window showed that most of its
@@ -157,9 +157,22 @@ theme. Both are fixed; see `docs/REVIEW.md` items 68 and 69.
 | Live probe: theme | DevTools protocol against the running app | **PASS** — dark → `data-theme="dark"`; system → attribute `null` (absent, not `"undefined"`) |
 | Live probe: palette | DevTools protocol against the running app | **PASS** — clicking the “跳转到模型” row opens Models; ArrowDown once then Enter on the first row opens Memory; palette closes after both |
 | Console health | all three probe sessions | **PASS** — 0 console errors |
+| Packaging | `pnpm run dist:release` | **PASS**, exit 0 — `Looma Desk-0.5.0-x64.zip` 153,732,818 B, `Looma Desk-0.5.0-x64.exe` (NSIS) 121,729,799 B, `Looma Desk-0.5.0-portable.exe` 110,713,981 B |
+| Manifest | `node scripts/checksum-release.mjs --require-all` | **PASS** — three entries, LF, no BOM |
+| Strict gates | `node scripts/verify-checksums.mjs --require-distributables`, `node scripts/verify-desktop-bundle.mjs --require-distributables` | **PASS** — 13/13 checksum checks and 22/22 bundle checks, no SKIPs |
+| Clean-checkout release gate | `pnpm run verify:release` | **PASS**, exit 0 — `release checkout is clean at 93a50ee5421e` |
+| Packaged smoke | `release/win-unpacked/Looma Desk.exe` with `LOOMA_SMOKE=1` | **PASS** — `SMOKE PASS`, `packaged true`, host + web server started, renderer served from `resources/renderer` |
 
-The artifacts in `release/` predate this pass; they must be rebuilt from the commit that
-contains these fixes before publication.
+`release/SHA256SUMS.txt` for this build:
+
+```
+09dfff894cea69e84cce14365aaac40749e3446f06b64ecfbd335b46fbc0f8ce  Looma Desk-0.5.0-x64.exe
+6232619a9e8eb2f987c30ceb1ec448d173aa22e2d7bed091be58f24a3699bf3c  Looma Desk-0.5.0-x64.zip
+8e4bc3472e2bced1c59f5b913f92f45a2c31ed1b4e90155796850e8bbc52c382  Looma Desk-0.5.0-portable.exe
+```
+
+These replace the `5e826dd` build listed above. electron-builder output is not
+reproducible, so the manifest must travel with these exact bytes.
 
 ## 2026-12-12 — earlier release-gate and hardening evidence (historical)
 

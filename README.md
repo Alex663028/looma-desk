@@ -336,10 +336,12 @@ persistence layer or the remote surface.
   (`chore: baseline snapshot of the published v0.5.0 tree`) plus the 2026-12-12
   hardening commits. The tag `pre-fix-snapshot` names the tree as received.
 - The sequential repair pass is committed as `5e826dd` (`fix: close the reviewed defects
-  and gate the release artifacts`), 229 tracked files, working tree clean. The source gate
-  passes 633/633 tests and the three Windows artifacts were rebuilt from that commit: the
-  strict bundle/checksum gates, `sha256sum -c` and clean-checkout `pnpm run verify:release`
-  all pass.
+  and gate the release artifacts`); the local-API surface fix as `9e46c98`, and the two
+  UI probe fixes as `93a50ee` (current `HEAD`), 229 tracked files, working tree clean.
+- The source gate passes 635/635 tests and the three Windows artifacts were rebuilt from
+  `93a50ee`: the strict bundle/checksum gates and clean-checkout `pnpm run verify:release`
+  all pass. `docs/REVIEW.md` items 68–69 and the `VERIFICATION.md` UI probe section record
+  what changed.
 - Tag `v0.5.0` and any `release/` files produced before `5e826dd` predate the sequential
   repair and must not be described as rebuilt from the current source. The artifacts on the
   release machine are the ones built after the commit; rebuilt bytes are not reproducible,
