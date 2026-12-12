@@ -14,8 +14,9 @@ TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3)
 
 ## 2026-12-12 — sequential repair pass (current tree)
 
-This is the authoritative section for the uncommitted repair tree at HEAD `53b61af`.
-The working tree is dirty; the existing `release/` artifacts predate these changes.
+This is the authoritative section for the repair tree committed as `5e826dd`. The working
+tree is clean at that commit, so the clean-checkout half of the release gate has now run.
+Every artifact below was rebuilt from those committed bytes.
 
 | Check | Command | Result |
 |---|---|---|
@@ -28,7 +29,7 @@ The working tree is dirty; the existing `release/` artifacts predate these chang
 | Source + compiled bundles | `pnpm run verify:source` | **PASS**, exit 0 — compliance, runtime, 633 tests, five typechecks, icon, `vite build` (477 ms), `build:main` (1196 KB) and the bundle gate |
 | Fresh release artifacts + checksums | `pnpm run dist:release`, `node scripts/checksum-release.mjs --require-all`, `node scripts/verify-checksums.mjs --require-distributables`, `node scripts/verify-desktop-bundle.mjs --require-distributables` | **PASS** — all three artifacts rebuilt from the verified tree; manifest is LF/no-BOM and matches all three hashes (see below) |
 | Artifact boot probes | extracted ZIP + portable `.exe` + silent installer | **PASS** — `SMOKE PASS` on all three; extracted ZIP answers `GET /` → 200, JS asset → 200, `/api/health` → 200 `{"ok":true}` |
-| Clean-checkout release gate | `pnpm run verify:release` | **PENDING** — the tree is still uncommitted and the gate refuses a dirty checkout by design. `node scripts/verify-release.mjs --artifacts-only` **PASS** |
+| Clean-checkout release gate | `pnpm run verify:release` | **PASS**, exit 0 at `5e826dd` — version preflight, clean checkout, all three exact filenames, strict bundle gate, strict checksum gate |
 
 The suite uses Node's default per-file isolation. The old
 `--test-isolation=none` flag is neither required nor used: locale tests mutate a module
@@ -59,31 +60,37 @@ preference, so sharing one process let one file contaminate another.
 Historical sections below remain for traceability. Their counts, artifact hashes and
 packaged observations apply only to the trees named there.
 
-### Release artifacts rebuilt from this tree (2026-12-12, 14:52–14:55)
+### Release artifacts rebuilt from this tree (2026-12-12, 15:30–15:33, commit `5e826dd`)
 
-Built only after the source gate above returned exit 0, so the packaged bytes belong to the
-verified code rather than to an earlier tree.
+Built only after the source gate above returned exit 0 **and** the tree was committed, so the
+packaged bytes belong to the verified code rather than to an earlier tree, and the
+clean-checkout gate had something clean to check.
 
 | Step | Command | Result |
 |---|---|---|
-| Packaging | `pnpm run dist:release` | **PASS**, exit 0 — `Looma Desk-0.5.0-x64.zip` 153,732,767 B, `Looma Desk-0.5.0-x64.exe` (NSIS) 121,729,794 B, `Looma Desk-0.5.0-portable.exe` 110,715,061 B |
+| Source gate on the committed tree | `pnpm run verify:source` | **PASS**, exit 0 — 220 files / 15 deps compliance, 633 tests, five typechecks, icon, `vite build`, `build:main` 1196 KB, bundle gate 14/14 |
+| Packaging | `pnpm run dist:release` | **PASS**, exit 0 — `Looma Desk-0.5.0-x64.zip` 153,732,767 B, `Looma Desk-0.5.0-x64.exe` (NSIS) 121,729,798 B, `Looma Desk-0.5.0-portable.exe` 110,715,062 B |
 | Manifest | `node scripts/checksum-release.mjs --require-all` | **PASS** — three entries, LF, no BOM |
 | Strict bundle gate | `node scripts/verify-desktop-bundle.mjs --require-distributables` | **PASS** — 22/22 checks, no SKIPs (asar 1620 KB, no `node_modules`, no runtime state, ZIP carries renderer + asar) |
 | Checksum gate | `node scripts/verify-checksums.mjs --require-distributables` | **PASS** — 13/13, hashes match the bytes on disk |
-| Release gate | `node scripts/verify-release.mjs --artifacts-only` | **PASS** — bundle, asar, zip layout and SHA-256 manifest |
+| Clean-checkout release gate | `pnpm run verify:release` | **PASS**, exit 0 — `release checkout is clean at 5e826dd1f1df`, then bundle and checksum gates |
 | Checksums, read the way a stranger reads them | `cd release && sha256sum -c SHA256SUMS.txt` | **PASS** — 3/3 `OK` |
-| Packaged app, from the extracted ZIP | launched `Looma Desk.exe --no-sandbox --disable-gpu` with the smoke environment | **PASS** — `SMOKE PASS`, `packaged true`, host + web server started, renderer served from `resources/renderer` |
-| Renderer actually served | same launch, `GET` on its loopback port | **PASS** — `/` → `200 text/html` (397 B), `./assets/index-*.js` → `200` (378,817 B), `/api/health` → `200 {"ok":true}` |
+| Packaged app, from the extracted ZIP | unzipped outside the repo, launched `Looma Desk.exe` with `LOOMA_SMOKE=1` (and `ELECTRON_RUN_AS_NODE` unset) | **PASS** — `SMOKE PASS`, `packaged true`, host + web server started, renderer served from `resources/renderer` |
+| Renderer actually served | installed build running normally, `GET` on its loopback port (`127.0.0.1:49285`) | **PASS** — `did-finish-load` in `startup.log`; `/` → `200 text/html` (397 B), `assets/index-BmCSs_Bn.js` → `200`, `content-length: 386,505`, `/api/health` → `200 {"ok":true}`; the served JS is byte-identical to `dist/renderer/assets/index-BmCSs_Bn.js` (`sha256 3aa10e0a…`) |
 | Portable executable | `Looma Desk-0.5.0-portable.exe` with the smoke environment | **PASS** — extracts to `%TEMP%`, `SMOKE PASS` |
-| NSIS installer, end to end | `...x64.exe /S /currentuser /D=<dir>` → installed `Looma Desk.exe` smoke → `Uninstall Looma Desk.exe /S` | **PASS** — installed tree boots (`SMOKE PASS`); uninstall removed the directory, the desktop shortcut, the start-menu shortcut and the `HKCU` uninstall entry |
+| NSIS installer, end to end | installer `/S /D=C:\Temp\LoomaDeskSmoke` → installed `Looma Desk.exe` smoke → `Uninstall Looma Desk.exe /S` | **PASS** — installed tree boots (`SMOKE PASS`, asar at `C:\Temp\LoomaDeskSmoke\resources\app.asar`); uninstall removed the directory, the desktop shortcut, the start-menu shortcut and the `HKCU` uninstall entry `74a01935-8879-544f-890f-fa85bc5c1cb2` |
 
 `release/SHA256SUMS.txt` for this build:
 
 ```
-7ad932cb096fae19a5ea174413154cdd5fcb5feeab6f6e924e46bc0710f48452  Looma Desk-0.5.0-x64.exe
-c095f03fa964527460441e93ab230527d3d6830e887cfd825af93c546136d47c  Looma Desk-0.5.0-x64.zip
-1920d1db2d1edb631af2fe6e79f437ecf8fb247f1a1923b081aa15b6120ea4a9  Looma Desk-0.5.0-portable.exe
+8de0583a550da247693b44f6e2fcea828025ff3b3412d901b647e39ee74a063c  Looma Desk-0.5.0-x64.exe
+9d1ce890c1252bddd45b6cc94f2245a0696f333642167739501b1d305bea416a  Looma Desk-0.5.0-x64.zip
+c458cb447cae189fefdebf3fa385ec02b38518a57233bf6b94afabf4de427e8c  Looma Desk-0.5.0-portable.exe
 ```
+
+These are **not** the hashes of the 14:52 build. electron-builder's archive bytes are not
+reproducible, so a rebuild of the same commit yields different hashes — publish the manifest
+that belongs to the uploaded bytes, not an earlier one.
 
 Three things cost time here and are worth writing down:
 
@@ -99,9 +106,10 @@ Three things cost time here and are worth writing down:
   segments (`...\looma-install` + `app2` → `...\looma-installapp2`), which looks exactly like
   “the installer ignored `/D`”. It had not.
 
-**Not run:** `pnpm run verify:release` without `--artifacts-only`. It refuses the uncommitted
-tree on purpose; that refusal is the gate working, not a defect to route around. The live
-smokes (`verify:live`) also remain unrun, as stated above.
+**Run now:** `pnpm run verify:release` in full (not `--artifacts-only`) — it needs a clean
+checkout, so it only becomes runnable once the repair tree is committed. The remaining
+unrun checks are the live smokes (`verify:live`): they need paid provider keys and a physical
+phone, and are still listed as open items in `docs/compliance/EVIDENCE.md`.
 
 ## 2026-12-12 — earlier release-gate and hardening evidence (historical)
 

@@ -335,10 +335,15 @@ persistence layer or the remote surface.
 - Branch `main`; history carries the published baseline `033d4d7`
   (`chore: baseline snapshot of the published v0.5.0 tree`) plus the 2026-12-12
   hardening commits. The tag `pre-fix-snapshot` names the tree as received.
-- The sequential repair tree is **uncommitted and dirty** at HEAD `53b61af`, with 215
-  tracked files. The current source gate passes 633/633 tests; final packaging is pending.
-- Tag `v0.5.0` and the existing `release/` files predate the sequential repair tree.
-  They must not be described as rebuilt from the current source.
+- The sequential repair pass is committed as `5e826dd` (`fix: close the reviewed defects
+  and gate the release artifacts`), 229 tracked files, working tree clean. The source gate
+  passes 633/633 tests and the three Windows artifacts were rebuilt from that commit: the
+  strict bundle/checksum gates, `sha256sum -c` and clean-checkout `pnpm run verify:release`
+  all pass.
+- Tag `v0.5.0` and any `release/` files produced before `5e826dd` predate the sequential
+  repair and must not be described as rebuilt from the current source. The artifacts on the
+  release machine are the ones built after the commit; rebuilt bytes are not reproducible,
+  so always check a download against the `SHA256SUMS.txt` that shipped beside it.
 - `node_modules/`, `dist/`, `release/` and `data/` are build or local state and stay
   untracked by design.
 

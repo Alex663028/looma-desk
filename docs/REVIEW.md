@@ -1404,12 +1404,14 @@ A real runtime artifact and probes remain a delivery gap, not a completed featur
 - Compliance initially rejected `esbuild` because the main-process build imports it
   directly. Its installed MIT licence was verified, attested in the gate rules, and added
   to `THIRD_PARTY_NOTICES.md`; the gate then passed.
-- `verify:source`, fresh packaging, strict artifact/checksum verification and the
-  installer/portable boot probes are now **done** for this tree (see
-  [VERIFICATION.md](../VERIFICATION.md) § "Release artifacts rebuilt from this tree"): the
-  three artifacts were rebuilt after the source gate, the strict bundle/checksum gates and
-  `sha256sum -c` pass, and the extracted ZIP, the portable executable and a silent
-  install → smoke → silent uninstall all work.
-- Still pending for this tree: `pnpm run verify:release` in clean-checkout mode (the tree is
-  uncommitted), a visually confirmed BrowserWindow, the live smokes (`verify:live`), API keys
-  against a real paid provider, and a physical phone.
+- `verify:source`, fresh packaging, strict artifact/checksum verification, the full
+  clean-checkout `pnpm run verify:release` and the installer/portable boot probes are now
+  **done** for this tree (see [VERIFICATION.md](../VERIFICATION.md) § "Release artifacts
+  rebuilt from this tree"): the repair was committed as `5e826dd`, the three artifacts were
+  rebuilt from that commit, the strict bundle/checksum gates and `sha256sum -c` pass, the
+  extracted ZIP, the portable executable and a silent install → smoke → silent uninstall all
+  work, and the installed build served its renderer over loopback (`/` 200, JS asset 200 and
+  byte-identical to the built bundle, `/api/health` 200).
+- Still pending for this tree: a visually confirmed BrowserWindow with a human clicking
+  through it, the live smokes (`verify:live`), API keys against a real paid provider, a
+  physical phone, and code signing.

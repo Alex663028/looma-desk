@@ -3,9 +3,10 @@
 What this is, how to run it, what has been verified, and what is honestly not done.
 
 - **Product:** Looma Desk — a local-first desktop control plane for a team of AI agents.
-- **Repository:** repair pass on branch `main`, HEAD `53b61af`; 215 tracked files. The working
-  tree is intentionally dirty while these fixes are being verified; nothing in this pass has
-  been committed. Tag `pre-fix-snapshot` is the tree as received.
+- **Repository:** repair pass on branch `main`, committed as `5e826dd` (parent `53b61af`);
+  229 tracked files. The working tree is clean at that commit, so the artifact rebuild below
+  belongs to a commit rather than to a scratch tree. Tag `pre-fix-snapshot` is the tree as
+  received.
 - **Code:** 128 source files / 20,296 non-blank lines · 45 test files / 10,613 non-blank lines.
 - **Tests:** 633 run, 633 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-12) ·
   five TypeScript projects typecheck clean (`base`, `renderer`, `desktop`, `electron`/host,
@@ -14,11 +15,12 @@ What this is, how to run it, what has been verified, and what is honestly not do
   (Node 24.22.3) for the desktop app; `node scripts/verify-runtime.mjs` proves both.
 - **Compliance:** `docs/compliance/EVIDENCE.md` maps every claim to the command that
   reproduces it; the legal items that remain are listed there too.
-- **Artifacts:** `release/` now holds a **fresh build of this repair tree**: `dist:release`
-  was re-run on 2026-12-12 (14:52–14:55) after the full source gate, and
-  `SHA256SUMS.txt` was regenerated from those bytes. The strict artifact gate, the
-  checksum gate and `sha256sum -c` all pass on them. They are still **unsigned**, and
-  the tree is uncommitted, so the clean-checkout half of `verify:release` has not run.
+- **Artifacts:** `release/` holds a build of the committed tree — `dist:release` was re-run on
+  2026-12-12 (15:30–15:33) after `pnpm run verify:source` returned exit 0, and
+  `SHA256SUMS.txt` was regenerated from those bytes. All three Windows distributables exist
+  by exact name, the strict bundle gate, the strict checksum gate, `sha256sum -c` and the
+  full clean-checkout `pnpm run verify:release` pass. They are still **unsigned**, and
+  `verify:live` is still unrun (paid keys, physical phone).
 
 ---
 
@@ -39,17 +41,21 @@ clear inherited `ELECTRON_RUN_AS_NODE=1` and stale certificate variables first.
 
 The distributables in `release/` — `Looma Desk-0.5.0-portable.exe` (106 MB),
 `Looma Desk-0.5.0-x64.zip` (147 MB) and `Looma Desk-0.5.0-x64.exe` (116 MB) — were rebuilt
-from this tree on 2026-12-12 and pass the strict gate in §4; the ZIP and the portable
-executable were both booted, and the installer was exercised end to end.
+from commit `5e826dd` on 2026-12-12 and pass the strict gate in §4; the ZIP and the portable
+executable were both booted, the installed build was verified over its loopback HTTP port,
+and the installer was exercised end to end.
 `release/win-unpacked/` is intermediate, git-ignored build output, not a deliverable.
 
 Their SHA-256 values (`release/SHA256SUMS.txt`):
 
 ```
-7ad932cb096fae19a5ea174413154cdd5fcb5feeab6f6e924e46bc0710f48452  Looma Desk-0.5.0-x64.exe
-c095f03fa964527460441e93ab230527d3d6830e887cfd825af93c546136d47c  Looma Desk-0.5.0-x64.zip
-1920d1db2d1edb631af2fe6e79f437ecf8fb247f1a1923b081aa15b6120ea4a9  Looma Desk-0.5.0-portable.exe
+8de0583a550da247693b44f6e2fcea828025ff3b3412d901b647e39ee74a063c  Looma Desk-0.5.0-x64.exe
+9d1ce890c1252bddd45b6cc94f2245a0696f333642167739501b1d305bea416a  Looma Desk-0.5.0-x64.zip
+c458cb447cae189fefdebf3fa385ec02b38518a57233bf6b94afabf4de427e8c  Looma Desk-0.5.0-portable.exe
 ```
+
+Rebuilding the same commit produces different bytes and therefore different hashes — the
+manifest that ships is always the one regenerated from the artifacts actually uploaded.
 
 Your data lives in `%APPDATA%\Looma Desk\data\state.sqlite`.
 
@@ -130,17 +136,17 @@ acceptance evidence.
 
 ## 5. What is not done
 
-1. **The built artifacts still need a committed tree before publication.** `release/` holds
-   a fresh build of this working tree, but the tree itself is uncommitted, so
-   `pnpm run verify:release` (clean-checkout mode) has not been run — it refuses a dirty
-   checkout by design, and that refusal must not be weakened. Commit the intended files,
-   rebuild, then run the strict gate before tagging.
-2. **No final interactive-desktop observation for this tree.** Smoke mode proves Electron
-   main/CommonJS loading, database/host startup, HTTP startup and renderer serving, and was
-   re-run on the extracted ZIP and the installed app. A launched copy also answered
-   `GET /` → 200, its JS asset → 200 and `GET /api/health` → `{"ok":true}`. No BrowserWindow
-   was visually confirmed, no agent process was started, and nobody clicked through the
-   installed app. Earlier window observations are historical.
+1. **Nothing is published and no release tag exists.** The artifacts are built, checksummed
+   and gated on the release machine (from commit `5e826dd`), but there is no `v0.5.x` tag for
+   this pass and nothing has been uploaded. Because electron-builder output is not
+   reproducible, the uploaded bytes must be the ones the shipped `SHA256SUMS.txt` describes.
+2. **No human click-through of this tree.** Smoke mode proves Electron main/CommonJS loading,
+   database/host startup, HTTP startup and renderer serving, and was re-run on the extracted
+   ZIP and the installed app. The installed build was then launched normally: it created its
+   BrowserWindow, logged `did-finish-load` and `window shown (ready-to-show)`, and answered
+   `GET /` → 200, `assets/index-BmCSs_Bn.js` → 200 (386,505 B, byte-identical to the built
+   bundle) and `GET /api/health` → 200 `{"ok":true}`. Nobody clicked through the panes in
+   that window, and no agent process was started. Earlier window observations are historical.
 3. **No optional agent runtime is shipped or supervised.** `src/shell/lifecycle.ts` is a
    pure state machine, not a process supervisor. `BUNDLED_RUNTIME` deliberately rejects its
    placeholder version/checksum. A real runtime artifact, build-time checksum and actual
@@ -203,13 +209,12 @@ before commercial release.
 ## 8. Next acceptance steps
 
 1. ~~Run `pnpm run verify:source` and rebuild all three artifacts from the final tree.~~
-   Done for this working tree (2026-12-12): source gate exit 0, `dist:release` rebuilt NSIS,
-   ZIP and portable. **Re-run both after committing**, so the published bytes belong to a
-   commit rather than a working tree.
+   Done on 2026-12-12 **after** committing the repair as `5e826dd`: source gate exit 0,
+   `dist:release` rebuilt NSIS, ZIP and portable from the committed bytes.
 2. ~~Run the strict artifact gate, generate `SHA256SUMS.txt`, and verify it with both the
-   project tools and `sha256sum -c`.~~ Done: bundle gate, checksum gate and
-   `sha256sum -c` are green on the rebuilt artifacts. Still open: `pnpm run verify:release`
-   in clean-checkout mode (needs the commit above).
+   project tools and `sha256sum -c`.~~ Done on the rebuilt artifacts: bundle gate 22/22,
+   checksum gate 13/13, full `pnpm run verify:release` exit 0 on the clean checkout, and
+   `sha256sum -c` — 3/3 `OK`.
 3. Launch the rebuilt desktop window; check `/api/health`, pane entry, language switching,
    remote enable/pair/grant/revoke, and persisted-state recovery.
 4. Exercise the installer, portable executable and a physical phone.
