@@ -318,6 +318,29 @@ test('catalog: an unverified package cannot be installed without an explicit con
   }
 });
 
+// --- the desktop path exists at all ------------------------------------------
+
+test('shell: the desktop assigns the host a remote controller', async () => {
+  // The defect this guards is one line long and invisible at runtime until a person
+  // clicks the button in a packaged build: `remoteController` was assigned only by
+  // serve.ts, so the desktop's remote.start answered "run with --remote" for ever.
+  const { readFileSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const shell = readFileSync(fileURLToPath(new URL('../src/shell/main.ts', import.meta.url)), 'utf8');
+  assert.match(
+    shell,
+    /host\.remoteController\s*=\s*remoteControllerFor\(/,
+    'the desktop must give the host a controller; otherwise the phone companion is unreachable in the packaged app',
+  );
+  // No preload bridge exists, so registering the same channels on ipcMain produced
+  // handlers nothing could call. If one comes back, it needs a preload with it.
+  assert.equal(
+    /ipcMain\.handle\(/.test(shell),
+    false,
+    'ipcMain handlers are unreachable without a preload; the renderer uses loopback HTTP',
+  );
+});
+
 // --- schema history is frozen ------------------------------------------------
 
 test('storage: the frozen migrations still add up to the current schema', async () => {

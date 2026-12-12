@@ -4,8 +4,8 @@ What this is, how to run it, what has been verified, and what is honestly not do
 
 - **Product:** Looma Desk — a local-first desktop control plane for a team of AI agents
 - **Repository:** published baseline `033d4d7` plus the 2026-12-12 hardening commits; 214 tracked files, working tree clean; tag `pre-fix-snapshot` is the tree as received
-- **Code:** 118 source files / 17,974 non-blank lines · 41 test files / 8,578 non-blank lines
-- **Tests:** 537 run, 537 passing, 0 skipped (re-measured 2026-12-12) · five TypeScript projects typecheck clean (`base`, `renderer`, `desktop`, `electron`/host, and `node` for the two ESM entry points)
+- **Code:** 118 source files / 17,974 non-blank lines · 41 test files / 8,599 non-blank lines
+- **Tests:** 538 run, 538 passing, 0 skipped (re-measured 2026-12-12) · five TypeScript projects typecheck clean (`base`, `renderer`, `desktop`, `electron`/host, and `node` for the two ESM entry points)
 - **Runtime:** state needs `node:sqlite` — Node 24 for source runs, Electron 45.4.1 (Node 24.22.3) for the desktop app; `node scripts/verify-runtime.mjs` proves both
 - **Compliance:** `docs/compliance/EVIDENCE.md` maps every claim to the command that reproduces it; the legal items that remain are listed there too
 - **Artifacts:** rebuilt from this tree on 2026-12-12 (all three targets, with the packaged
@@ -42,7 +42,7 @@ pnpm start:remote          # also starts the TLS remote gateway + pairing code
 ```sh
 pnpm run dist              # portable .exe + .zip
 pnpm run dist:nsis         # NSIS installer (needs an interactive desktop)
-pnpm run verify            # compliance + 537 tests + 5 typechecks + icon + bundle check
+pnpm run verify            # compliance + 538 tests + 5 typechecks + icon + bundle check
 pnpm run verify:live       # three live end-to-end runs (model, remote, phone)
 ```
 
@@ -92,7 +92,7 @@ Everything below was run, not assumed. Commands and results are in
 
 | Claim | Evidence |
 |---|---|
-| 537 behaviour tests run, 537 pass (0 skipped in this environment) | `node --test --test-isolation=none tests/*.test.ts` — 537 run, 0 failed |
+| 538 behaviour tests run, 538 pass (0 skipped in this environment) | `node --test --test-isolation=none tests/*.test.ts` — 538 run, 0 failed |
 | No forbidden identifiers or licences | `scripts/compliance-check.mjs` over 206 files / 14 deps |
 | Five TS projects typecheck | core, renderer, Electron desktop, host (CommonJS), CLI entry points (ESM) |
 | Models really work | live HTTP against a fake provider: real answer, 500/120 tokens, cost `$0.000147` matched a hand calculation |
@@ -107,7 +107,7 @@ Final acceptance run, all eight checks green:
 
 ```
 compliance gate      PASS  (206 files, 14 dependencies)
-537 behaviour tests  PASS  (537/537)
+538 behaviour tests  PASS  (538/538)
 typechecks           PASS  (core / renderer / desktop / host / CLI)
 icon verification    PASS  (10 pixel-level checks)
 bundle + artifacts   PASS  (12 checks, NSIS SKIP, packaged app boots)

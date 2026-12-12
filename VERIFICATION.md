@@ -24,7 +24,7 @@ the lockfile), TypeScript 5.9.3.
 |---|---|---|---|
 | 1 | Compliance gate | `node scripts/compliance-check.mjs` | **PASS** — 206 files, 14 deps, 2 catalogue entries |
 | 2 | Storage runtime | `node scripts/verify-runtime.mjs` | **PASS** — `node:sqlite` on host Node 24.18.0 and Electron 45.4.1 / Node 24.22.3 |
-| 3 | Behaviour tests | `node --test --test-isolation=none tests/*.test.ts` | **PASS** — **537 tests, 537 passed, 0 failed, 0 skipped** |
+| 3 | Behaviour tests | `node --test --test-isolation=none tests/*.test.ts` | **PASS** — **538 tests, 538 passed, 0 failed, 0 skipped** |
 | 4 | Typechecks | five `tsc --noEmit` projects | **PASS** — `base`, `renderer`, `desktop`, `electron` (CJS host) and `node` (the two ESM entry points `serve.ts` / `main.ts`, which no other project included) |
 | 5 | Icon | `node scripts/icon…` | **PASS** — 512×512 PNG, 7 ICO entries, 74 sampled colours |
 | 6 | Packaging | `node --use-system-ca node_modules/electron-builder/cli.js --win zip portable nsis` | **PASS** — `app.asar` **1 579 KB**, exe 238 MB, zip **147 MB**, portable **106 MB**, NSIS **116 MB** |
@@ -448,7 +448,7 @@ Cost was re-derived by hand and matches exactly:
 | **round controls** | `round-controls.test.ts` | 12 | the reply's own question is the retry trigger, second-press stop with an expiring window, `groupStop` payload, **retry uses a fresh event id**, concurrent timeline reads, and the three export sentences (written / ready / empty) |
 | **backup** | `backup.test.ts` | 12 | provider headers and in-URL credentials removed by construction, counts, sortable filenames, **same-second exports do not overwrite**, empty workspace refused, stored key absent from the archive, channel absent from both gateways |
 
-Total: **82 tests, 82 passing** — a historical count from the first three milestones. The current number is 537 and is recorded in the section at the top of this file; the table above is kept as history, not as the present state.
+Total: **82 tests, 82 passing** — a historical count from the first three milestones. The current number is 538 and is recorded in the section at the top of this file; the table above is kept as history, not as the present state.
 
 ## What M3 added over M2
 
