@@ -22,6 +22,7 @@ export const agentsHandlers: HandlerTable = {
         binary: entry.pkg.binary,
         license: entry.pkg.license,
         homepage: entry.pkg.homepage,
+        minimumNodeVersion: entry.pkg.minimumNodeVersion ?? null,
         verified: entry.pkg.verified,
         state: entry.state,
         installedVersion: entry.installedVersion,

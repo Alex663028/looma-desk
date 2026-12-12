@@ -221,6 +221,42 @@ test('preflight: an old node blocks and names the requirement', () => {
   assert.match(blockers(checks)[0]!.title, /过低/);
 });
 
+test('preflight: an exact Node floor blocks across minor versions', () => {
+  // 24.14 passes a major-only check but not a package declaring >=24.15.0.
+  const checks = preflight({
+    platform: 'linux', node: okProbe('24.14.0'), npm: okProbe('11.0.0'), minimumNodeVersion: '24.15.0',
+  });
+  assert.equal(canProceed(checks), false);
+  assert.match(blockers(checks)[0]!.detail, /24\.15\.0/);
+
+  const older = preflight({
+    platform: 'linux', node: okProbe('19.9.0'), npm: okProbe('10.0.0'), minimumNodeVersion: '20.6.0',
+  });
+  assert.equal(canProceed(older), false);
+  const newer = preflight({
+    platform: 'linux', node: okProbe('20.11.0'), npm: okProbe('10.0.0'), minimumNodeVersion: '20.6.0',
+  });
+  assert.equal(canProceed(newer), true, '20.11 is newer than 20.6, even though 11 > 6 numerically');
+});
+
+test('preflight: an exact Node floor blocks across minor versions', () => {
+  // 24.14 passes a major-only check but not a package declaring >=24.15.0.
+  const checks = preflight({
+    platform: 'linux', node: okProbe('24.14.0'), npm: okProbe('11.0.0'), minimumNodeVersion: '24.15.0',
+  });
+  assert.equal(canProceed(checks), false);
+  assert.match(blockers(checks)[0]!.detail, /24\.15\.0/);
+
+  const older = preflight({
+    platform: 'linux', node: okProbe('19.9.0'), npm: okProbe('10.0.0'), minimumNodeVersion: '20.6.0',
+  });
+  assert.equal(canProceed(older), false);
+  const newer = preflight({
+    platform: 'linux', node: okProbe('20.11.0'), npm: okProbe('10.0.0'), minimumNodeVersion: '20.6.0',
+  });
+  assert.equal(canProceed(newer), true, '20.11 is newer than 20.6, even though 11 > 6 numerically');
+});
+
 test('preflight: missing npm blocks', () => {
   const checks = preflight({
     platform: 'linux',

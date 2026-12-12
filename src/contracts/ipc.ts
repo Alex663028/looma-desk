@@ -274,6 +274,8 @@ export interface IpcResponseMap {
     entries: {
       id: string; name: string; publisher: string; description: string;
       kind: string; binary: string; license: string; homepage: string | null;
+      /** the package's declared Node.js floor, when it declares one */
+      minimumNodeVersion?: string | null;
       verified: boolean; state: string; installedVersion: string | null;
       latestVersion: string | null; detail: string; warning: string | null;
     }[];

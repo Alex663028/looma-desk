@@ -273,6 +273,7 @@ export function AgentsStorePanel(props: {
                   <span className="row__sub">{e.description}</span>
                   <span className="row__meta">
                     {e.publisher} · <span className="mono">{e.binary}</span> · {e.license}
+                    {e.minimumNodeVersion ? ` · ${t('store.nodeFloor', { version: e.minimumNodeVersion })}` : ''}
                     {e.installedVersion ? ` · ${t('store.installedVersion', { version: e.installedVersion })}` : ''}
                     {e.latestVersion ? ` · ${t('store.latestVersion', { version: e.latestVersion })}` : ''}
                   </span>
@@ -283,8 +284,21 @@ export function AgentsStorePanel(props: {
                     <Badge tone="attention">{t('store.processing')}</Badge>
                   ) : (
                     <>
-                      {e.state === 'outdated' && (
-                        <Button variant="primary" disabled={busy} onClick={() => { void ask(e.id, e.name, 'update'); }}>{t('store.update')}</Button>
+                      {/*
+                        An npm entry that is already present always offers "update to
+                        latest": re-running the official global install is exactly how
+                        it moves to the newest release, and the store must be able to
+                        update every agent, not only rows the version check flagged.
+                      */}
+                      {e.kind === 'npm' && (e.state === 'outdated' || e.state === 'installed' || e.state === 'unreadable') && (
+                        <Button
+                          variant={e.state === 'outdated' ? 'primary' : 'secondary'}
+                          disabled={busy}
+                          title={t('store.updateToLatestHint')}
+                          onClick={() => { void ask(e.id, e.name, 'update'); }}
+                        >
+                          {e.state === 'outdated' ? t('store.update') : t('store.updateToLatest')}
+                        </Button>
                       )}
                       {(e.state === 'installed' || e.state === 'outdated' || e.state === 'unreadable') ? (
                         <Button variant="danger" disabled={busy} onClick={() => { void ask(e.id, e.name, 'remove'); }}>

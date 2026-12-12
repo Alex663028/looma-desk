@@ -12,6 +12,8 @@ export interface CatalogEntry {
   binary: string;
   license: string;
   homepage: string | null;
+  /** the package's declared Node.js floor, when it declares one */
+  minimumNodeVersion?: string | null;
   /** false when the recipe has not been confirmed against the publisher's docs */
   verified: boolean;
   state: string;

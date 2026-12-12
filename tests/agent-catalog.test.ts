@@ -252,6 +252,58 @@ test('installer: update is a reinstall and reports the new version', async () =>
   assert.equal(outcome.version, '1.1.0');
 });
 
+test('installer: a package Node floor blocks the install before the command runs', async () => {
+  // npm checks `engines` of dependencies but not of the globally installed package
+  // itself, so without this check an old runtime would install a CLI it cannot run.
+  const runner = scriptedRunner({});
+  const installer = new AgentInstaller({
+    runner,
+    catalog: [pkg({ minimumNodeVersion: '24.15.0' })],
+    platform: 'linux',
+  });
+  const outcome = await installer.install('test');
+  assert.equal(outcome.ok, false);
+  assert.match(outcome.detail, /24\.15\.0/);
+  assert.ok(!runner.calls.some((c) => c.args.includes('install')), 'the install must not have run');
+});
+
+test('installer: a package Node floor lets a new enough runtime install', async () => {
+  const runner = scriptedRunner({
+    'install --global': { code: 0 },
+    '--version': { stdout: '2.0.0' },
+  });
+  // scriptedRunner reports Node 20.11.0; a floor of 20.6.0 passes on the minor.
+  const installer = new AgentInstaller({ runner, catalog: [pkg({ minimumNodeVersion: '20.6.0' })] });
+  const outcome = await installer.install('test');
+  assert.equal(outcome.ok, true);
+});
+
+test('installer: a package Node floor blocks the install before the command runs', async () => {
+  // npm checks `engines` of dependencies but not of the globally installed package
+  // itself, so without this check an old runtime would install a CLI it cannot run.
+  const runner = scriptedRunner({});
+  const installer = new AgentInstaller({
+    runner,
+    catalog: [pkg({ minimumNodeVersion: '24.15.0' })],
+    platform: 'linux',
+  });
+  const outcome = await installer.install('test');
+  assert.equal(outcome.ok, false);
+  assert.match(outcome.detail, /24\.15\.0/);
+  assert.ok(!runner.calls.some((c) => c.args.includes('install')), 'the install must not have run');
+});
+
+test('installer: a package Node floor lets a new enough runtime install', async () => {
+  const runner = scriptedRunner({
+    'install --global': { code: 0 },
+    '--version': { stdout: '2.0.0' },
+  });
+  // scriptedRunner reports Node 20.11.0; a floor of 20.6.0 passes on the minor.
+  const installer = new AgentInstaller({ runner, catalog: [pkg({ minimumNodeVersion: '20.6.0' })] });
+  const outcome = await installer.install('test');
+  assert.equal(outcome.ok, true);
+});
+
 // --- catalog integrity -------------------------------------------------------
 
 test('catalog: every entry is complete and honestly marked', () => {
@@ -265,9 +317,27 @@ test('catalog: every entry is complete and honestly marked', () => {
     assert.ok(entry.versionArgs.length > 0, `${entry.id} needs version args`);
     if (entry.kind === 'npm') {
       assert.ok(entry.packageName, `${entry.id} is npm but has no package name`);
+      assert.ok(entry.homepage, `${entry.id} is installable and needs a homepage to verify against`);
+      assert.ok(entry.license && entry.license !== '未知', `${entry.id} must name its license`);
     } else {
       assert.equal(entry.packageName, null, `${entry.id} is manual but names a package`);
     }
+    if (entry.minimumNodeVersion) {
+      assert.match(entry.minimumNodeVersion, /^\d+\.\d+\.\d+$/, `${entry.id} minimumNodeVersion must be full semver`);
+    }
+  }
+});
+
+test('catalog: the store can install every official agent it lists', () => {
+  // These are the agents the product promises to download or update to their
+  // latest official release. Each must be an npm recipe, not a manual stub.
+  const required = ['claude-code', 'codex', 'gemini', 'opencode', 'qwen', 'kimi', 'pi', 'codebuddy'];
+  for (const id of required) {
+    const entry = findPackage(id);
+    assert.ok(entry, `${id} is missing from the catalog`);
+    assert.equal(entry!.kind, 'npm', `${id} must be installable`);
+    assert.equal(entry!.verified, true, `${id} must have a confirmed recipe`);
+    assert.ok(entry!.packageName, `${id} needs a package name`);
   }
 });
 

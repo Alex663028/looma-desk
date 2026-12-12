@@ -31,6 +31,14 @@ export interface PreflightInput {
   npm: ToolProbe;
   /** minimum Node major version the installers need */
   minimumNodeMajor?: number;
+  /**
+   * Exact minimum Node version declared by the package being installed.
+   *
+   * The major alone is not enough: some CLIs declare floors like 24.15.0, where
+   * 24.14.0 would pass a major-only check and then fail at run time. When both
+   * are given, this one wins.
+   */
+  minimumNodeVersion?: string | null;
 }
 
 const DEFAULT_MINIMUM_NODE_MAJOR = 18;
@@ -50,6 +58,7 @@ export function majorOf(version: string | null): number | null {
  */
 export function preflight(input: PreflightInput): Check[] {
   const minimum = input.minimumNodeMajor ?? DEFAULT_MINIMUM_NODE_MAJOR;
+  const exactMinimum = input.minimumNodeVersion ?? null;
   const checks: Check[] = [];
 
   // Node
@@ -69,7 +78,16 @@ export function preflight(input: PreflightInput): Check[] {
         title: '读不到 Node.js 版本',
         detail: `命令有输出但无法解析：${input.node.output.slice(0, 120)}`,
       });
-    } else if (major < minimum) {
+    } else if (exactMinimum && compareVersions(input.node.version!, exactMinimum) < 0) {
+      // The package itself declares this floor; failing here is better than
+      // installing a CLI that refuses to start on this machine.
+      checks.push({
+        id: 'node',
+        outcome: 'fail',
+        title: `Node.js 版本过低（${input.node.version}）`,
+        detail: `这个智能体需要 Node.js ${exactMinimum} 或更高。请升级 Node.js 后再试。`,
+      });
+    } else if (!exactMinimum && major < minimum) {
       checks.push({
         id: 'node',
         outcome: 'fail',

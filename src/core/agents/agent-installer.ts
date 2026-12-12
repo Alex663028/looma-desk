@@ -180,6 +180,13 @@ export class AgentInstaller {
   /** cached manager detection; probing three managers per row is wasteful */
   private managerCache: DetectionResult | null = null;
   /**
+   * The detection currently probing, shared by every caller that asks while it runs.
+   *
+   * Reading the catalog asks for the latest version of every npm entry at once, so
+   * without this each row would launch its own npm/pnpm/yarn probes.
+   */
+  private managerPending: { epoch: number; promise: Promise<DetectionResult> } | null = null;
+  /**
    * Bumped whenever a cached detection stops describing the machine, so a detection
    * whose probes were in flight across that change cannot write itself into the
    * cache afterwards.
@@ -217,6 +224,7 @@ export class AgentInstaller {
   /** Forgets the detected manager, e.g. after a runtime is installed or removed. */
   resetManagerCache(): void {
     this.managerCache = null;
+    this.managerPending = null;
     this.managerEpoch += 1;
   }
 
@@ -264,38 +272,50 @@ export class AgentInstaller {
   async manager(): Promise<DetectionResult> {
     if (this.managerCache) return this.managerCache;
     const epoch = this.managerEpoch;
-    const cacheable = () => epoch === this.managerEpoch;
+    // Concurrent callers share one probe run instead of each starting their own.
+    if (this.managerPending && this.managerPending.epoch === epoch) {
+      return this.managerPending.promise;
+    }
+    const probe = (async (): Promise<DetectionResult> => {
+      const cacheable = () => epoch === this.managerEpoch;
 
-    // A downloaded runtime ships its own npm; use it directly.
-    const private_ = this.runtime?.installed();
-    if (private_) {
-      const spec = findManager('npm');
-      if (spec) {
-        const probe = await this.runner.run(private_.paths.npm ?? 'npm', ['--version'], 10_000);
-        if (!probe.notFound && probe.code === 0) {
-          this.log?.('package manager: private runtime', private_.version);
-          const detected: DetectionResult = {
-            manager: spec,
-            found: [{ id: 'npm', version: parseVersion(`${probe.stdout}${probe.stderr}`) }],
-            suggestion: '',
-          };
-          if (cacheable()) this.managerCache = detected;
-          return detected;
+      // A downloaded runtime ships its own npm; use it directly.
+      const private_ = this.runtime?.installed();
+      if (private_) {
+        const spec = findManager('npm');
+        if (spec) {
+          const result = await this.runner.run(private_.paths.npm ?? 'npm', ['--version'], 10_000);
+          if (!result.notFound && result.code === 0) {
+            this.log?.('package manager: private runtime', private_.version);
+            const detected: DetectionResult = {
+              manager: spec,
+              found: [{ id: 'npm', version: parseVersion(`${result.stdout}${result.stderr}`) }],
+              suggestion: '',
+            };
+            if (cacheable()) this.managerCache = detected;
+            return detected;
+          }
         }
       }
-    }
 
-    const detected = await detectManager(
-      (command, args) => this.runner.run(command, args, 10_000),
-      parseVersion,
-    );
-    if (cacheable()) this.managerCache = detected;
-    if (detected.manager) {
-      this.log?.(`package manager: ${detected.manager.id}`);
-    } else {
-      this.log?.('package manager: none found');
+      const detected = await detectManager(
+        (command, args) => this.runner.run(command, args, 10_000),
+        parseVersion,
+      );
+      if (cacheable()) this.managerCache = detected;
+      if (detected.manager) {
+        this.log?.(`package manager: ${detected.manager.id}`);
+      } else {
+        this.log?.('package manager: none found');
+      }
+      return detected;
+    })();
+    this.managerPending = { epoch, promise: probe };
+    try {
+      return await probe;
+    } finally {
+      if (this.managerPending?.promise === probe) this.managerPending = null;
     }
-    return detected;
   }
 
   /** Optional diagnostic sink, injected by the host. */
@@ -305,9 +325,12 @@ export class AgentInstaller {
    * Environment checks to run before an install.
    *
    * Probing Node and npm here means the person is told "npm is missing" in plain
-   * words instead of watching a 300-second command fail.
+   * words instead of watching a 300-second command fail. When a package is given,
+   * its declared Node floor is checked too: a package can need a newer Node than
+   * the generic minimum, and installing it on an older one would succeed and then
+   * fail at run time.
    */
-  async checkEnvironment(): Promise<Check[]> {
+  async checkEnvironment(pkg?: AgentPackage): Promise<Check[]> {
     const node = await this.runner.run('node', ['--version'], 10_000);
     const detection = await this.manager();
     const managerProbe = detection.found[0]
@@ -317,6 +340,7 @@ export class AgentInstaller {
       platform: this.platform,
       node: probeFrom(node.code, node.stdout, node.stderr),
       npm: managerProbe,
+      minimumNodeVersion: pkg?.minimumNodeVersion ?? null,
     });
     // Name the manager that was chosen, so the message is actionable on a machine
     // that has pnpm but no npm.
@@ -418,8 +442,9 @@ export class AgentInstaller {
     }
     const plan = planFor(detection.manager, 'install', pkg.packageName);
 
-    // Fail before touching the filesystem if the toolchain is missing.
-    const checks = await this.checkEnvironment();
+    // Fail before touching the filesystem if the toolchain is missing or too old
+    // for this particular package.
+    const checks = await this.checkEnvironment(pkg);
     if (!canProceed(checks)) {
       const blocking = checks.filter((check) => check.outcome === 'fail');
       return {
