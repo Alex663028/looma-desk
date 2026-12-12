@@ -19,7 +19,7 @@ import { pairingQrSvg } from './qr.ts';
 import { generateIdentity, serializeIdentity, deserializeIdentity } from '../core/remote/device-identity.ts';
 import { generateLocalToken, TOKEN_FRAGMENT_KEY } from './local-auth.ts';
 import { deriveCodec } from '../core/models/credentials.ts';
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, unlinkSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -99,6 +99,8 @@ console.log(`Database: ${dbPath}`);
 
 // --- optional remote gateway -------------------------------------------------
 let gateway: SecureGateway | null = null;
+/** Files that held live pairing material, removed on shutdown. */
+const cleanupPaths: string[] = [];
 
 function lanAddresses(): string[] {
   const out: string[] = [];
@@ -161,13 +163,20 @@ function showPairing(): void {
   });
   console.log(`Pairing code: ${challenge.code}  (expires in ${Math.round((challenge.expiresAt - Date.now()) / 1000)}s)`);
   console.log(`Scan or open: https://${lan}:${gateway.status().port}/pair-page`);
-  // Serve the QR from the local UI server so a desktop browser can display it.
-  console.log(`QR SVG saved to: ${join(dataDir, 'pairing.svg')}`);
-  try {
-    writeFileSync(join(dataDir, 'pairing.svg'), pairingQrSvg(offer, { moduleSize: 5 }), 'utf8');
-    writeFileSync(join(dataDir, 'pairing.json'), offer, 'utf8');
-  } catch (e) {
-    console.error('Could not write pairing files:', e instanceof Error ? e.message : e);
+  // Writing the QR or the code to disk puts live pairing material in a file that
+  // outlives the code. It is opt-in, written owner-only, and the files are removed
+  // when the process shuts down.
+  if (hasFlag('--write-pairing')) {
+    const svgPath = join(dataDir, 'pairing.svg');
+    const offerPath = join(dataDir, 'pairing.json');
+    try {
+      writeFileSync(svgPath, pairingQrSvg(offer, { moduleSize: 5 }), { encoding: 'utf8', mode: 0o600 });
+      writeFileSync(offerPath, offer, { encoding: 'utf8', mode: 0o600 });
+      console.log(`QR SVG saved to: ${svgPath}`);
+    } catch (e) {
+      console.error('Could not write pairing files:', e instanceof Error ? e.message : e);
+    }
+    cleanupPaths.push(svgPath, offerPath);
   }
   console.log('');
 }
@@ -249,6 +258,12 @@ async function shutdown(): Promise<void> {
     host.close();
   } catch (e) {
     console.error('Database close failed:', e instanceof Error ? e.message : e);
+  }
+  // Live pairing material must not survive the process that issued it.
+  for (const file of cleanupPaths) {
+    try {
+      if (existsSync(file)) unlinkSync(file);
+    } catch { /* best effort */ }
   }
   process.exit(0);
 }

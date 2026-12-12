@@ -23,11 +23,16 @@ export function buildAgentMessages(request: AgentInvocation, persona = ''): Chat
     systemParts.push(`Things you remember that may be relevant:\n${request.memories.map((m) => `- ${m}`).join('\n')}`);
   }
   if (systemParts.length > 0) messages.push({ role: 'system', content: systemParts.join('\n\n') });
+  const context = request.context;
   messages.push({
     role: 'user',
-    content: request.context
-      ? `${request.prompt}\n\nConversation so far:\n${request.context}`
-      : request.prompt,
+    // When the transcript already opens with this instruction, repeating it above the
+    // transcript sends the same sentence twice and charges for both copies.
+    content: request.promptInContext && context
+      ? context
+      : context
+        ? `${request.prompt}\n\nConversation so far:\n${context}`
+        : request.prompt,
   });
   return messages;
 }

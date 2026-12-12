@@ -1,7 +1,8 @@
 // Skills, memory and the usage ledger.
 import { IPC_CHANNELS } from '../../contracts/ipc.ts';
 import type { UsageSummary } from '../../contracts/ipc.ts';
-import type { Identifier, MemoryRecord } from '../../contracts/domain.ts';
+import type { Identifier, MemoryRecord, UsageEntry } from '../../contracts/domain.ts';
+import { addUsage, emptyUsage } from '../../core/util.ts';
 import type { AppHost } from '../app-host.ts';
 import type { HandlerTable } from './registry.ts';
 
@@ -28,11 +29,20 @@ export const knowledgeHandlers: HandlerTable = {
   [IPC_CHANNELS.usageSummary]: (host) => {
     const h = host as AppHost;
     const s = h.ledger.summary();
+    // The ledger keys spend by group, so its `byAgent` view was always group data
+    // under the wrong name. Per-agent totals are aggregated from the committed
+    // messages, which carry both the author and the usage that was actually billed.
+    const byAgent: Record<Identifier, UsageEntry> = {};
+    for (const list of h.engine.timelines.values()) {
+      for (const m of list) {
+        if (m.author.kind !== 'agent' || m.usage === null) continue;
+        const id = m.author.agentId;
+        byAgent[id] = addUsage(byAgent[id] ?? emptyUsage(), m.usage);
+      }
+    }
     return {
       total: s.total,
-      byAgent: s.byAgent,
-      // The ledger keys usage by group; `byGroup` is the same map under the name the
-      // contract uses. Kept as-is rather than renamed so a stored snapshot still reads.
+      byAgent,
       byGroup: s.byAgent,
       hardStops: [...h.ledger.hardStopped],
     } satisfies UsageSummary;

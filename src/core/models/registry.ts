@@ -42,7 +42,15 @@ export class ModelRegistry {
   addProvider(input: NewProviderInput): ProviderConfig {
     const label = input.label.trim();
     if (!label) throw new RegistryError('Provider label is required');
+    if (input.protocol !== 'openai-chat' && input.protocol !== 'anthropic-messages') {
+      throw new RegistryError(`Unsupported protocol: ${String(input.protocol)}`);
+    }
     if (!/^https?:\/\//.test(input.baseUrl)) throw new RegistryError('Provider baseUrl must be an http(s) URL');
+    // A bearer token over plain HTTP on a non-loopback host is readable by anything
+    // on the path. Loopback is the documented exception (Ollama, LM Studio, vLLM).
+    if (!/^https:\/\//i.test(input.baseUrl) && !isLoopback(input.baseUrl)) {
+      throw new RegistryError('A remote provider must use https; http is only allowed for a loopback endpoint');
+    }
     if (input.local === false && input.protocol === 'openai-chat' && !input.credentialRef) {
       // Allowed: some gateways authenticate by header instead. Not an error.
     }

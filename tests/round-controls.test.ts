@@ -140,6 +140,7 @@ test('store: refresh reads every conversation at once, not one after another', a
         byAgent: {}, byGroup: {}, hardStops: [],
       };
       case IPC_CHANNELS.remoteStatus: return { enabled: false, devices: 0 };
+      case IPC_CHANNELS.remoteDevices: return { devices: [] };
       case IPC_CHANNELS.providerList: return { providers: [] };
       case IPC_CHANNELS.modelList: return { models: [] };
       case IPC_CHANNELS.modelPresets: return { presets: [] };

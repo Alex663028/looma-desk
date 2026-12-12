@@ -202,7 +202,10 @@ export class AppStore {
     // the outcome of this attempt.
     this.set({ busy: true, catalogBusyId: id, catalogError: null, catalogResult: null });
     try {
-      const result = await this.invoke(channel, { id }) as {
+      // The interface already asked the person to confirm, and shows the exact
+      // command; the host cannot see that dialog. Sending the confirmation token is
+      // what makes the gate real for a caller that skipped the dialog.
+      const result = await this.invoke(channel, { id, confirm: true }) as {
         ok: boolean; detail: string; command: string;
       };
       const outcome = {
@@ -333,7 +336,7 @@ export class AppStore {
 
   async refresh(): Promise<void> {
     try {
-      const [agents, groups, skills, memories, usage, remote, providers, models, presets] = await Promise.all([
+      const [agents, groups, skills, memories, usage, remote, providers, models, presets, devices] = await Promise.all([
         this.invoke(IPC_CHANNELS.agentList, undefined),
         this.invoke(IPC_CHANNELS.groupList, undefined),
         this.invoke(IPC_CHANNELS.skillList, undefined),
@@ -343,6 +346,12 @@ export class AppStore {
         this.invoke(IPC_CHANNELS.providerList, undefined),
         this.invoke(IPC_CHANNELS.modelList, undefined),
         this.invoke(IPC_CHANNELS.modelPresets, undefined),
+        // The device list is its own channel: it carries public keys, so it stays
+        // off the remote surface. Without it the Remote pane could never show a
+        // paired device, and revoking one was impossible from the interface.
+        this.invoke(IPC_CHANNELS.remoteDevices, undefined)
+          .then((r) => (r as { devices?: TrustedDevice[] } | undefined) ?? { devices: [] })
+          .catch(() => ({ devices: [] })),
       ]);
       const groupList = groups as Group[];
       const selected = this.state.selectedGroupId ?? groupList[0]?.id ?? null;
@@ -354,8 +363,8 @@ export class AppStore {
       );
       const messagesByGroup: Record<Identifier, Message[]> = {};
       for (const [gid, list] of histories) messagesByGroup[gid] = list;
-      // Older hosts only reported the misleadingly named `byAgent`. The renderer
-      // keeps that field for compatibility, but conversation rows use only `byGroup`.
+      // `byGroup` is the ledger's conversation view; `byAgent` is aggregated from
+      // committed messages. They are different questions and must not be mixed.
       const usageSummary = usage as UsageSummary & {
         byGroup?: AppState['usageByGroup'];
         hardStops?: string[];
@@ -375,6 +384,7 @@ export class AppStore {
         usageByGroup: usageSummary.byGroup ?? {},
         hardStops: Array.isArray(usageSummary.hardStops) ? usageSummary.hardStops : [],
         remoteEnabled: (remote as { enabled: boolean }).enabled,
+        devices: ((devices as { devices?: TrustedDevice[] }).devices ?? []),
         selectedGroupId: selected,
         providers: providerPayload.providers,
         models: modelPayload.models,
@@ -661,6 +671,35 @@ export class AppStore {
   async loadAudit(): Promise<void> {
     const audit = (await this.invoke(IPC_CHANNELS.remoteAudit, undefined)) as AuditRecord[];
     this.set({ audit });
+  }
+
+  async loadDevices(): Promise<void> {
+    const r = (await this.invoke(IPC_CHANNELS.remoteDevices, undefined)) as { devices?: TrustedDevice[] };
+    this.set({ devices: r.devices ?? [] });
+  }
+
+  /**
+   * Lets a paired phone send messages for a bounded time.
+   *
+   * This is the action the read-only phone is told to ask for. It was previously
+   * unreachable: the permission gate had a grant method, but no channel, no handler
+   * and no button called it, so "ask on the computer" pointed at nothing.
+   */
+  async grantSend(deviceId: Identifier, ttlMs = 15 * 60_000): Promise<void> {
+    try {
+      const r = await this.invoke(IPC_CHANNELS.remoteGrant, {
+        deviceId, capability: 'group.send', ttlMs,
+      }) as { granted: boolean; reason: string };
+      if (!r.granted) {
+        this.set({ remoteError: r.reason });
+        return;
+      }
+      await this.loadDevices();
+      await this.loadAudit();
+      this.set({ notice: t('remote.granted'), remoteError: null });
+    } catch (e) {
+      this.set({ remoteError: e instanceof Error ? e.message : String(e) });
+    }
   }
 
   async revokeDevice(deviceId: Identifier): Promise<void> {

@@ -11,16 +11,16 @@ except the dependency audit, which reads the installed tree.
 
 | Claim | Command | What it proves |
 |---|---|---|
-| No upstream identifier, brand, route prefix or proprietary constant is present | `node scripts/compliance-check.mjs` | 199 files scanned against `FORBIDDEN-PATTERNS.json`; 14 declared deps attested |
+| No upstream identifier, brand, route prefix or proprietary constant is present | `node scripts/compliance-check.mjs` | 206 files scanned against `FORBIDDEN-PATTERNS.json`; 14 declared deps attested |
 | Every dependency is permissively licensed | `node scripts/compliance-check.mjs` (same gate, dependency section) | declared licence per dependency, cross-checked against `THIRD_PARTY_NOTICES.md` |
 | Required compliance files exist | `node scripts/compliance-check.mjs` | the records this file depends on are not missing |
 | No upstream source was vendored or copied byte-for-byte | `node scripts/similarity-check.mjs --against <upstream-tree>` | SHA-256 per file plus shared 7-token shingles; exits non-zero when a file is identical or ≥20 % shared |
-| The application is its own implementation, and it works | `pnpm run verify` | compliance, runtime capability, 529 tests, 4 strict typechecks (the fourth covers `src/host`), icon, bundle |
+| The application is its own implementation, and it works | `pnpm run verify` | compliance, runtime capability, 537 tests, 5 strict typechecks (`src/host` and the two ESM entry points are covered), icon, bundle |
 | Storage has no native addon | `node scripts/verify-runtime.mjs` | `node:sqlite` present in both the host Node and the pinned Electron (Node 24.22.3 inside Electron 45.4.1) |
-| The packaged app is buildable from this tree | `pnpm run dist:dir` | produces `release/win-unpacked/Looma Desk.exe` (238 MB) and `app.asar` (1567 KB) from source |
+| The packaged app is buildable from this tree | `pnpm run dist:dir` | produces `release/win-unpacked/Looma Desk.exe` and `app.asar` (~1.6 MB) from source |
 | The packaged app starts, opens a window and answers its own API | `LOOMA_VERIFY_RUN_PACKAGED=1 node scripts/verify-desktop-bundle.mjs`, then launch and `GET /api/health` | window title `Looma Desk`, health `200 {"ok":true}` — recorded 2026-12-12 in `VERIFICATION.md` |
 | Remote access is off until asked for, then authenticated per device | `node scripts/smoke-remote-live.mjs` | pairing, signed requests, `401 device was revoked` on the next call, audit with 1 denied / 6 allowed |
-| A paired phone cannot write without a granted capability | `node scripts/smoke-mobile-live.mjs` | `403 capability not granted`, then success after the grant |
+| A paired phone cannot write without a granted capability | `node scripts/smoke-mobile-live.mjs` | `403 capability not granted`, then success after the grant; the grant now has a product surface (`remote.grant` / **Allow sending**), not only a test call |
 | Pairing is rate limited, context trimming is reported | `node scripts/smoke-security-live.mjs` | five `403` then `429`; trimmed tokens shown to the user |
 | SHA-256 values published with the artifacts match the files | `sha256sum release/*` vs `release/SHA256SUMS.txt` | byte-for-byte match on all three artifacts |
 

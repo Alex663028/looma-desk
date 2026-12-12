@@ -18,17 +18,17 @@ export const conversationHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.groupSubmit]: (host, payload) => {
-    const p = payload as { groupId: Identifier; eventId: Identifier; body: string };
+    const p = payload as { groupId: Identifier; eventId: Identifier; body: string; mentions?: Identifier[] };
     return (host as AppHost).engine.submit(p.groupId, {
-      eventId: p.eventId, author: { kind: 'human' }, body: p.body, mentions: [],
+      eventId: p.eventId, author: { kind: 'human' }, body: p.body, mentions: p.mentions ?? [],
     });
   },
 
   [IPC_CHANNELS.groupRunRound]: async (host, payload) => {
     const h = host as AppHost;
-    const p = payload as { groupId: Identifier; eventId: Identifier; body: string };
+    const p = payload as { groupId: Identifier; eventId: Identifier; body: string; mentions?: Identifier[] };
     const r = await h.engine.runRound(p.groupId, {
-      eventId: p.eventId, author: { kind: 'human' }, body: p.body, mentions: [],
+      eventId: p.eventId, author: { kind: 'human' }, body: p.body, mentions: p.mentions ?? [],
     });
     return { messages: r.messages, reason: r.stopReason, detail: r.stopDetail ?? null };
   },

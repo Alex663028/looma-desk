@@ -69,6 +69,13 @@ if (!existsSync(packagedDir) && !requireDistributables) {
   check('app.asar exists', existsSync(asar),
     existsSync(asar) ? `${Math.round(statSync(asar).size / 1024)} KB` : '');
   check('renderer shipped beside the asar', existsSync(packagedRenderer));
+
+  // A run performed inside win-unpacked leaves the Chromium profile and the startup
+  // log behind, and electron-builder zips the directory as it finds it. The published
+  // v0.5.0 archive carried exactly these, including a developer's local paths.
+  const strays = ['startup.log', 'data'].filter((name) => existsSync(join(packagedDir, name)));
+  check('packaged tree carries no runtime state', strays.length === 0,
+    strays.length ? `stray: ${strays.join(', ')} — run \`pnpm run clean:release\` before packaging` : '');
 }
 
 // --- 4. asar payload --------------------------------------------------------

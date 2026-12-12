@@ -1,0 +1,25 @@
+{
+  // The two command-line entry points are ESM and use import.meta / top-level await,
+  // so they are excluded from the CommonJS Electron project. Excluding them without a
+  // replacement left them with no type coverage at all; this project is that
+  // replacement. TypeScript follows their imports, so the host they pull in is checked
+  // here even when nothing imports it from a test.
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": true,
+    "verbatimModuleSyntax": true,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "lib": ["ES2023"],
+    "types": ["node"]
+  },
+  "include": [
+    "src/host/serve.ts",
+    "src/host/main.ts"
+  ]
+}

@@ -415,6 +415,7 @@ export function App(): React.ReactElement {
               audit={state.audit}
               now={now}
               onRevoke={(id) => { void store.revokeDevice(id); }}
+              onGrant={(id) => { void store.grantSend(id); }}
               pairing={state.pairing}
               onStartRemote={() => { void store.startRemote(); }}
               onStartPairing={() => { void store.showPairing(); }}

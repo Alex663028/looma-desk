@@ -4,6 +4,12 @@
 // columns). For a local-first control plane this keeps export/import, backups and
 // migrations simple, and avoids a large hand-written ORM mapping layer. Structured
 // indexes below cover the queries the UI actually performs.
+//
+// Migrations are FROZEN. Each version lists the exact statements that shipped with
+// it. Deriving an old version from the current DDL (`.filter(...)` over the live
+// list) silently rewrote history: adding an index or a column later changed what v1
+// created, so a fresh database and an upgraded one differed forever. Add a new
+// version instead of editing an old one.
 
 export const SCHEMA_VERSION = 2;
 
@@ -25,23 +31,6 @@ export const TABLES = [
   'schema_migrations',
 ] as const;
 
-const ENTITY_TABLES = [
-  'agents',
-  'groups',
-  'messages',
-  'skills',
-  'skill_bindings',
-  'memory_records',
-  'injection_logs',
-  'usage_entries',
-  'ledger_hard_stops',
-  'audit_records',
-  'paired_devices',
-  'providers',
-  'models',
-  'model_bindings',
-] as const;
-
 function entityTable(name: string): string {
   return `CREATE TABLE IF NOT EXISTS ${name} (
     id TEXT PRIMARY KEY,
@@ -51,18 +40,42 @@ function entityTable(name: string): string {
   )`;
 }
 
-export const DDL: string[] = [
-  ...ENTITY_TABLES.map((name) => entityTable(name)),
+/** v1: the original entity tables, indexes and the migration bookkeeping table. */
+const V1_STATEMENTS: string[] = [
+  entityTable('agents'),
+  entityTable('groups'),
+  entityTable('messages'),
+  entityTable('skills'),
+  entityTable('skill_bindings'),
+  entityTable('memory_records'),
+  entityTable('injection_logs'),
+  entityTable('usage_entries'),
+  entityTable('audit_records'),
+  entityTable('paired_devices'),
+  entityTable('providers'),
+  entityTable('models'),
+  entityTable('model_bindings'),
   `CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
     applied_at INTEGER NOT NULL
   )`,
-  `CREATE INDEX IF NOT EXISTS idx_messages_group ON messages(kind, updated_at)`,
-  `CREATE INDEX IF NOT EXISTS idx_memory_scope ON memory_records(kind, updated_at)`,
-  `CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_records(updated_at)`,
-  `CREATE INDEX IF NOT EXISTS idx_agents_kind ON agents(kind)`,
+  'CREATE INDEX IF NOT EXISTS idx_messages_group ON messages(kind, updated_at)',
+  'CREATE INDEX IF NOT EXISTS idx_memory_scope ON memory_records(kind, updated_at)',
+  'CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_records(updated_at)',
+  'CREATE INDEX IF NOT EXISTS idx_agents_kind ON agents(kind)',
 ];
+
+/** v2: budget hard stops survived a restart only in memory before this table. */
+const V2_STATEMENTS: string[] = [entityTable('ledger_hard_stops')];
+
+/**
+ * Every statement the current schema consists of, newest last.
+ *
+ * Useful for inspection and for a test that proves the frozen versions add up to
+ * this list; it is not what `open()` runs.
+ */
+export const DDL: string[] = [...V1_STATEMENTS, ...V2_STATEMENTS];
 
 export interface Migration {
   version: number;
@@ -71,6 +84,6 @@ export interface Migration {
 }
 
 export const MIGRATIONS: Migration[] = [
-  { version: 1, name: 'initial schema', statements: DDL.filter((s) => !s.includes('CREATE TABLE IF NOT EXISTS ledger_hard_stops')) },
-  { version: 2, name: 'persist ledger hard stops', statements: [entityTable('ledger_hard_stops')] },
+  { version: 1, name: 'initial schema', statements: V1_STATEMENTS },
+  { version: 2, name: 'persist ledger hard stops', statements: V2_STATEMENTS },
 ];

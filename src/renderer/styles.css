@@ -465,7 +465,7 @@ body {
   display: flex; justify-content: center; padding: var(--space-4);
   background: var(--pal-white-100); border-radius: var(--radius-md);
 }
-.qr svg { width: var(--qr-size); height: var(--qr-size); max-width: 100%; }
+.qr svg, .qr img { width: var(--qr-size); height: var(--qr-size); max-width: 100%; }
 
 /* ==== theme switch ========================================================= */
 .theme-toggle {

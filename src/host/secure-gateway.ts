@@ -27,6 +27,11 @@ import { BodyTooLargeError, isInsideDir, readJsonBody } from './http-util.ts';
 
 export class SecureGatewayError extends Error {}
 
+/** Sessions one gateway will hold before evicting the least recently used. */
+const MAX_SESSIONS = 64;
+/** Unauthenticated handshake attempts allowed per peer per window. */
+const HANDSHAKE_LIMIT = { maxAttempts: 30, windowMs: 60_000, lockoutMs: 60_000 };
+
 // Which capability a channel requires when reached remotely.
 export const CHANNEL_CAPABILITY: Partial<Record<IpcChannel, RemoteCapability>> = {
   [IPC_CHANNELS.appInfo]: 'roster.read',
@@ -92,6 +97,8 @@ export class SecureGateway {
   server: Server | null = null;
   /** Pairing codes are short and human-typable, so attempts are rate limited. */
   pairLimiter: PairRateLimiter;
+  /** The same idea for the unauthenticated handshake endpoints. */
+  handshakeLimiter: PairRateLimiter;
 
   constructor(
     host: AppHost,
@@ -108,6 +115,7 @@ export class SecureGateway {
     this.handshake = new ServerHandshake(identity, this.clock);
     this.verifier = new RequestVerifier({ clock: this.clock });
     this.pairLimiter = new PairRateLimiter({}, this.clock);
+    this.handshakeLimiter = new PairRateLimiter(HANDSHAKE_LIMIT, this.clock);
   }
 
   async start(): Promise<SecureGatewayStatus> {
@@ -236,8 +244,11 @@ export class SecureGateway {
           String(body.publicKey ?? ''),
         );
         if (!result.ok || !result.deviceId) {
-          // Every failed attempt counts against the bucket.
+          // Every failed attempt counts against the bucket, and a denied pairing is
+          // security-relevant: the audit trail claimed to record every allowed and
+          // denied action, but failures here were only counted in memory.
           this.pairLimiter.recordFailure(clientKey);
+          this.audit('unpaired', 'device.pair', 'pairing', 'denied', result.reason);
           this.send(res, 403, { error: result.reason });
           return;
         }
@@ -247,6 +258,16 @@ export class SecureGateway {
       }
 
       if (req.method === 'POST' && url === '/handshake/hello') {
+        // This endpoint must be reachable before any session exists, so it is the
+        // one place an unauthenticated peer can make the server sign and remember.
+        // Rate limit it per peer, and cap the pending table separately in the core.
+        const clientKey = req.socket.remoteAddress ?? 'unknown';
+        const verdict = this.handshakeLimiter.check(clientKey);
+        if (!verdict.allowed) {
+          this.send(res, 429, { error: verdict.reason, retryAfterMs: verdict.retryAfterMs });
+          return;
+        }
+        this.handshakeLimiter.recordFailure(clientKey);
         const body = (await this.readJson(req)) as { clientPublicKey?: string; clientNonce?: string };
         const { challenge, handle: hsHandle } = this.handshake.acceptHello({
           clientPublicKey: String(body.clientPublicKey ?? ''),
@@ -275,6 +296,19 @@ export class SecureGateway {
           return;
         }
         const token = randomToken(32);
+        // Bound the session table: an unbounded map grew with every handshake and
+        // was scanned on every request. Evict the least recently used entry.
+        if (this.sessions.size >= MAX_SESSIONS) {
+          this.pruneSessions();
+          if (this.sessions.size >= MAX_SESSIONS) {
+            let oldestToken: string | null = null;
+            let oldestAt = Number.POSITIVE_INFINITY;
+            for (const [candidate, s] of this.sessions) {
+              if (s.lastUsedAt < oldestAt) { oldestAt = s.lastUsedAt; oldestToken = candidate; }
+            }
+            if (oldestToken !== null) this.sessions.delete(oldestToken);
+          }
+        }
         this.sessions.set(token, {
           deviceId: device.id,
           devicePublicKey: verified.clientPublicKey,
@@ -399,7 +433,10 @@ export class SecureGateway {
 
     // Both / and the phone route use the same shell; the renderer selects its
     // surface from the pathname. Assets remain ordinary files under the root.
-    let filePath = url === '/' || url.startsWith('/m') ? join(root, 'index.html') : target;
+    //
+    // The prefix is `/m` or `/m/…`, not `startsWith('/m')`: the latter also rewrote
+    // a real asset such as `/models.js` (or any future one) into the shell.
+    let filePath = url === '/' || url === '/m' || url.startsWith('/m/') ? join(root, 'index.html') : target;
     let data: Buffer;
     try {
       data = await readFile(filePath);
@@ -419,6 +456,23 @@ export class SecureGateway {
       'cache-control': 'no-store',
       // The phone loads the app once; these keep it offline-tolerant afterwards.
       'x-content-type-options': 'nosniff',
+      // The phone page is served over the same TLS origin it talks to, and a
+      // paired session token is a bearer credential: without a policy, any script
+      // that reached the document could read it. The local server already ships
+      // this; the remote one did not.
+      'content-security-policy': [
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data:",
+        "font-src 'self'",
+        "connect-src 'self'",
+        "frame-ancestors 'none'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'none'",
+      ].join('; '),
+      'referrer-policy': 'no-referrer',
     });
     res.end(headOnly ? undefined : data);
     return true;

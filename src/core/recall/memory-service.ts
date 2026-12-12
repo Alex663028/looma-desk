@@ -200,7 +200,7 @@ export class MemoryService {
     q: RetrieveQuery,
     target: 'chat' | 'group',
     targetId: Identifier,
-  ): { text: string; log: InjectionLog } {
+  ): { text: string; log: InjectionLog; hits: ScoredRecord[] } {
     const hits = this.retrieve(q);
     const text = hits.map((h) => `- ${h.record.text}`).join('\n');
     const ts = this.clock();
@@ -216,7 +216,7 @@ export class MemoryService {
     this.injections.push(log);
     this.pruneInjections();
     this.sink.emit({ type: 'memory.injected', at: ts, targetId, recordIds: log.recordIds });
-    return { text, log };
+    return { text, log, hits };
   }
 
   export(): { records: MemoryRecord[]; injections: InjectionLog[] } {

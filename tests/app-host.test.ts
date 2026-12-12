@@ -113,7 +113,10 @@ test('budget: usage summary exposes group usage and hard stops across restart', 
     assert.equal(before.total.tokensIn, 10);
     assert.equal(before.total.cost, 0.25);
     assert.equal(before.byGroup[g.id]?.tokensIn, 10);
-    assert.deepEqual(before.byAgent[g.id], before.byGroup[g.id], 'the legacy view remains compatible');
+    // `byAgent` answers a different question — per-agent totals from committed
+    // messages — so a ledger entry keyed by group must not appear there. It used to
+    // be a copy of `byGroup` under a name that promised the opposite.
+    assert.deepEqual(before.byAgent, {}, 'group-keyed ledger rows are not agents');
     assert.deepEqual(before.hardStops, [g.id]);
     h1.close();
 
@@ -270,7 +273,9 @@ test('M2: pairing is an explicit desktop action and produces an auditable device
   assert.equal((await h.dispatch(IPC_CHANNELS.remoteStatus, undefined) as { enabled: boolean }).enabled, false);
   const challenge = h.beginPairing();
   assert.ok(challenge);
-  const paired = await h.dispatch(IPC_CHANNELS.remotePair, { code: 'PAIR1234', label: 'phone' }) as { deviceId: string };
+  const paired = await h.dispatch(IPC_CHANNELS.remotePair, {
+    code: 'PAIR1234', label: 'phone', publicKey: 'A'.repeat(43),
+  }) as { deviceId: string };
   assert.ok(paired.deviceId);
   assert.equal((await h.dispatch(IPC_CHANNELS.remoteStatus, undefined) as { devices: number }).devices, 1);
   const revoked = await h.dispatch(IPC_CHANNELS.remoteRevoke, { deviceId: paired.deviceId }) as { revoked: boolean };

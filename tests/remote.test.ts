@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { RemoteAccess } from '../src/core/remote/remote-access.ts';
 import { CollectingEventSink } from '../src/core/events.ts';
 
+/** A plausible base64url device key; the real one is an Ed25519 SPKI. */
+const deviceKey = (n: number): string => 'A'.repeat(42) + String(n);
+
 function harness() {
   let t = 1_000_000;
   const clock = () => t;
@@ -16,7 +19,7 @@ test('F5: remote is off by default; enable is an explicit action', () => {
   const { remote } = harness();
   assert.equal(remote.status().enabled, false);
   assert.equal(remote.startPairing(), null, 'no pairing material while disabled');
-  const r = remote.completePairing('CODE1234', 'phone', 'pubkey');
+  const r = remote.completePairing('CODE1234', 'phone', deviceKey(0));
   assert.equal(r.ok, false);
   assert.match(r.reason, /disabled/i);
 });
@@ -25,13 +28,13 @@ test('F5: pairing code is single-use and expires', () => {
   const { remote, advance } = harness();
   remote.enable();
   remote.startPairing();
-  const first = remote.completePairing('CODE1234', 'phone-1', 'key-1');
+  const first = remote.completePairing('CODE1234', 'phone-1', deviceKey(1));
   assert.equal(first.ok, true);
-  assert.equal(remote.completePairing('CODE1234', 'phone-2', 'key-2').ok, false, 'code cannot be reused');
+  assert.equal(remote.completePairing('CODE1234', 'phone-2', deviceKey(2)).ok, false, 'code cannot be reused');
 
   remote.startPairing();
   advance(61_000);
-  const expired = remote.completePairing('CODE1234', 'phone-3', 'key-3');
+  const expired = remote.completePairing('CODE1234', 'phone-3', deviceKey(3));
   assert.equal(expired.ok, false);
   assert.equal(expired.reason, 'pairing code expired');
 });
@@ -50,7 +53,7 @@ test('F5: baseline grants are read-only; sends are denied and recorded', () => {
   const { remote } = harness();
   remote.enable();
   remote.startPairing();
-  const p = remote.completePairing('CODE1234', 'phone', 'key');
+  const p = remote.completePairing('CODE1234', 'phone', deviceKey(0));
   const id = p.deviceId!;
 
   assert.equal(remote.authorize(id, 'roster.read', 'roster').decision.allowed, true);
@@ -64,7 +67,7 @@ test('F5: input control requires an explicit time-limited session grant', () => 
   const { remote, advance } = harness();
   remote.enable();
   remote.startPairing();
-  const id = remote.completePairing('CODE1234', 'phone', 'key').deviceId!;
+  const id = remote.completePairing('CODE1234', 'phone', deviceKey(0)).deviceId!;
   assert.equal(remote.authorize(id, 'input.control', 'screen').decision.allowed, false);
   assert.equal(remote.grant(id, 'input.control', 10_000).allowed, true);
   assert.equal(remote.authorize(id, 'input.control', 'screen').decision.allowed, true);
@@ -76,7 +79,7 @@ test('F5: revoking a device immediately invalidates it', () => {
   const { remote } = harness();
   remote.enable();
   remote.startPairing();
-  const id = remote.completePairing('CODE1234', 'phone', 'key').deviceId!;
+  const id = remote.completePairing('CODE1234', 'phone', deviceKey(0)).deviceId!;
   assert.equal(remote.authorize(id, 'roster.read', 'roster').decision.allowed, true);
   assert.equal(remote.revokeDevice(id), true);
   assert.equal(remote.authorize(id, 'roster.read', 'roster').decision.allowed, false);
@@ -87,7 +90,7 @@ test('F5: emergency disconnect all revokes devices and grants', () => {
   const { remote } = harness();
   remote.enable();
   remote.startPairing();
-  const id = remote.completePairing('CODE1234', 'phone', 'key').deviceId!;
+  const id = remote.completePairing('CODE1234', 'phone', deviceKey(0)).deviceId!;
   remote.grant(id, 'screen.view', 60_000);
   assert.ok(remote.status().activeGrants > 0);
   remote.disable();
@@ -101,7 +104,7 @@ test('F5: every remote action appears in the exported audit log', () => {
   const { remote } = harness();
   remote.enable();
   remote.startPairing();
-  const id = remote.completePairing('CODE1234', 'phone', 'key').deviceId!;
+  const id = remote.completePairing('CODE1234', 'phone', deviceKey(0)).deviceId!;
   remote.authorize(id, 'roster.read', 'roster');
   remote.authorize(id, 'approval.resolve', 'a1');
   remote.authorize(id, 'input.control', 'screen');

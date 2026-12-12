@@ -57,21 +57,38 @@ export const agentsHandlers: HandlerTable = {
 
   [IPC_CHANNELS.agentCatalogInstall]: async (host, payload) => {
     const h = host as AppHost;
-    const { id } = payload as { id: string };
+    const { id, confirm } = payload as { id: string; confirm?: boolean };
+    const pkg = h.agentInstaller.catalog.find((p) => p.id === id);
+    if (!pkg) throw new HostError(`Unknown package: ${id}`);
+    // The dialog lived only in the renderer, so any local API client that held the
+    // token could install an unverified package (and run its postinstall) without
+    // ever seeing it. The gate belongs where the action happens.
+    if (requiresConfirmation(pkg) && confirm !== true) {
+      throw new HostError(`Confirmation is required before installing ${pkg.name}`);
+    }
     const outcome = await h.agentInstaller.install(id);
     // The startup log is the only trail a packaged app has; record the outcome.
     h.log(`catalog install ${id}`, outcome.ok ? 'ok' : outcome.detail.slice(0, 200));
     return outcome;
   },
 
-  [IPC_CHANNELS.agentCatalogUpdate]: (host, payload) => {
+  [IPC_CHANNELS.agentCatalogUpdate]: async (host, payload) => {
     const h = host as AppHost;
-    return h.agentInstaller.update((payload as { id: string }).id);
+    const { id, confirm } = payload as { id: string; confirm?: boolean };
+    const pkg = h.agentInstaller.catalog.find((p) => p.id === id);
+    if (!pkg) throw new HostError(`Unknown package: ${id}`);
+    if (requiresConfirmation(pkg) && confirm !== true) {
+      throw new HostError(`Confirmation is required before updating ${pkg.name}`);
+    }
+    return h.agentInstaller.update(id);
   },
 
   [IPC_CHANNELS.agentCatalogRemove]: async (host, payload) => {
     const h = host as AppHost;
-    const { id } = payload as { id: string };
+    const { id, confirm } = payload as { id: string; confirm?: boolean };
+    if (confirm !== true) {
+      throw new HostError('Confirmation is required before removing a package');
+    }
     const outcome = await h.agentInstaller.remove(id);
     h.log(`catalog remove ${id}`, outcome.ok ? 'ok' : outcome.detail.slice(0, 200));
     return outcome;

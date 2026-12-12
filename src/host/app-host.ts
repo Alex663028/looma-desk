@@ -227,11 +227,19 @@ export class AppHost {
       personaFor: (agentId) => this.roster.get(agentId)?.persona ?? '',
       outputTokensFor: (agentId) => this.modelAdapter.outputTokensFor(agentId),
       skillsFor: (agentId) => this.skills.forAgent(agentId).map((s) => `${s.frontmatter.name}: ${s.body}`),
-      memoriesFor: (agentId) => this.memory.retrieve({
-        scope: 'long-term',
-        text: agentId,
-        policy: { maxTokens: 200, recencyHalfLifeMs: 7 * 24 * 3600 * 1000, minScore: 0.01 },
-      }).map((h) => h.record.text),
+      // The query is the instruction the person just typed. Using the agent id made
+      // retrieval score zero against every memory (no keyword overlap), so nothing
+      // was ever injected — and the injection audit never had an entry to record.
+      memoriesFor: (agentId, groupId, queryText) => this.recallFor(agentId, groupId, queryText),
+      // Durable per turn rather than per dispatch: a round can take minutes, and a
+      // force-kill in the middle used to lose the whole round including the question.
+      onProgress: () => {
+        try {
+          this.save();
+        } catch (e) {
+          this.errors.push(`persist during round failed: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      },
     });
     this.skills = new SkillRegistry(this.sink);
     this.memory = new MemoryService(this.sink, this.clock);
@@ -271,8 +279,30 @@ export class AppHost {
     return this.remote.startPairing();
   }
 
-  completePairing(code: string, label: string): ReturnType<RemoteAccess['completePairing']> {
-    return this.remote.completePairing(code, label, `key-${newId('k')}`);
+  completePairing(code: string, label: string, publicKey: string): ReturnType<RemoteAccess['completePairing']> {
+    return this.remote.completePairing(code, label, publicKey);
+  }
+
+  /**
+   * Long-term memories relevant to this turn, and an audit row for the injection.
+   *
+   * The person's instruction is the query, because that is the text a relevant memory
+   * shares keywords with. Retrieval that scored against the agent id always returned
+   * nothing, which made both the memory feature and its audit log look implemented
+   * while doing no work.
+   */
+  recallFor(agentId: Identifier, groupId: Identifier, queryText: string): string[] {
+    const query = queryText.trim() || agentId;
+    const { hits } = this.memory.buildInjection(
+      {
+        scope: 'long-term',
+        text: query,
+        policy: { maxTokens: 200, recencyHalfLifeMs: 7 * 24 * 3600 * 1000, minScore: 0.01 },
+      },
+      'group',
+      groupId,
+    );
+    return hits.map((h) => h.record.text);
   }
 
   // ---- persistence -------------------------------------------------------

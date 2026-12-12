@@ -77,9 +77,16 @@ export class RemoteAccess {
 
   completePairing(code: string, label: string, publicKey: string): PairResult {
     if (!this.enabled) return { ok: false, reason: 'remote access is disabled' };
+    // A pairing that stores a placeholder instead of the device key creates a
+    // trusted record that can never complete a handshake, while burning the code.
+    // The key is the identity the handshake proves; refuse anything that is not one.
+    const key = publicKey.trim();
+    if (!isPlausiblePublicKey(key)) {
+      return { ok: false, reason: 'device public key is required' };
+    }
     const check = this.pairing.verify(code);
     if (!check.ok || !check.challenge) return { ok: false, reason: check.reason };
-    const device = this.devices.pair(label, publicKey);
+    const device = this.devices.pair(label, key);
     this.pairing.consume(check.challenge);
     this.audit.append({
       deviceId: device.id,
@@ -157,4 +164,16 @@ export class RemoteAccess {
   auditRecords(): AuditRecord[] {
     return this.audit.export();
   }
+}
+
+/**
+ * A device public key is base64url-encoded Ed25519 SPKI, which is 44 characters for
+ * the DER prefix or 60+ for a full envelope depending on the implementation. This
+ * accepts anything long enough to be a real key and refuses the placeholder shape
+ * (`key-…`) the old local pairing path wrote.
+ */
+export function isPlausiblePublicKey(value: string): boolean {
+  if (value.length < 32 || value.length > 200) return false;
+  if (!/^[A-Za-z0-9+/=_-]+$/.test(value)) return false;
+  return !value.startsWith('key-');
 }

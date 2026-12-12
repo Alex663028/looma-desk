@@ -34,6 +34,13 @@ export const IPC_CHANNELS = {
   remotePair: 'looma:remote.pair',
   remoteRevoke: 'looma:remote.revoke',
   remoteAudit: 'looma:remote.audit',
+  // The device list is local-only: it carries every paired public key, which a
+  // paired phone has no business enumerating.
+  remoteDevices: 'looma:remote.devices',
+  // Grants a paired device a capability for a bounded time. This is the action the
+  // "ask on the computer to grant sending" message refers to; without a channel for
+  // it, the remote surface was read-only forever.
+  remoteGrant: 'looma:remote.grant',
   remoteStart: 'looma:remote.start',
   remotePairingQr: 'looma:remote.pairing-qr',
   remoteStop: 'looma:remote.stop',
@@ -109,8 +116,9 @@ export interface ToolchainStatus {
 
 export interface UsageSummary {
   total: UsageEntry;
-  /** Legacy ledger-keyed view; current keys are group ids. */
+  /** per-agent totals, aggregated from committed messages */
   byAgent: Record<Identifier, UsageEntry>;
+  /** per-group totals from the budget ledger */
   byGroup: Record<Identifier, UsageEntry>;
   hardStops: Identifier[];
 }
@@ -123,8 +131,8 @@ export interface IpcRequestMap {
   'looma:group.list': undefined;
   'looma:group.create': { title: string; agentIds: Identifier[] };
   'looma:group.history': { groupId: Identifier };
-  'looma:group.submit': { groupId: Identifier; eventId: Identifier; body: string };
-  'looma:group.run-round': { groupId: Identifier; eventId: Identifier; body: string };
+  'looma:group.submit': { groupId: Identifier; eventId: Identifier; body: string; mentions?: Identifier[] };
+  'looma:group.run-round': { groupId: Identifier; eventId: Identifier; body: string; mentions?: Identifier[] };
   'looma:group.stop': { groupId: Identifier };
   'looma:group.update-budget': {
     groupId: Identifier;
@@ -140,9 +148,11 @@ export interface IpcRequestMap {
   'looma:memory.forget': { recordId: Identifier };
   'looma:usage.summary': undefined;
   'looma:remote.status': undefined;
-  'looma:remote.pair': { code: string; label: string };
+  'looma:remote.pair': { code: string; label: string; publicKey: string };
   'looma:remote.revoke': { deviceId: Identifier };
   'looma:remote.audit': undefined;
+  'looma:remote.devices': undefined;
+  'looma:remote.grant': { deviceId: Identifier; capability: string; ttlMs?: number };
   'looma:remote.start': undefined;
   'looma:remote.pairing-qr': undefined;
   'looma:remote.stop': undefined;
@@ -201,6 +211,19 @@ export interface IpcResponseMap {
   'looma:remote.pair': { deviceId: Identifier };
   'looma:remote.revoke': { revoked: boolean };
   'looma:remote.audit': AuditRecord[];
+  'looma:remote.devices': {
+    devices: {
+      id: Identifier; label: string; publicKey: string; pairedAt: number;
+      lastSeenAt: number; revoked: boolean; grants: string[];
+    }[];
+  };
+  'looma:remote.grant': {
+    granted: boolean;
+    /** fixed words, safe to show: never an internal error message */
+    reason: string;
+    /** when the grant lapses, or null when nothing was granted */
+    expiresAt: number | null;
+  };
   'looma:remote.start': { ok: boolean; reason?: string; url?: string; fingerprint?: string; certFingerprint?: string };
   'looma:remote.pairing-qr': { svg: string | null; code: string | null; url?: string; fingerprint?: string };
   'looma:remote.stop': { ok: boolean };

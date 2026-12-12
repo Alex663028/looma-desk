@@ -76,7 +76,8 @@ Ekko Studio（原 Hermes Studio）用的是 **BSL-1.1**，而 BSL 的关键点�
 商用不是"能跑就行"，这几个缺一个都会在分发平台或应用商店被卡：
 
 - **隐私政策**：本地优先、对话不上传。但远程访问会暴露设备标识、局域网 IP、审计日志，
-  这些要写清楚；API key 只存本机内存（首次持久化走 sealed 存储），也要说。
+  这些要写清楚；API key 只留在本机宿主进程（桌面版由系统密钥库封存后写入
+  `credentials.json`，无密钥库时仅存内存），也要说。
 - **用户协议**：免责（模型输出不担保）、费用（用户自带 key、成本由用户承担）。
 - **第三方许可页**：Apache-2.0 与本项目依赖（Electron / Chromium 的
   `LICENSES.chromium.html` 已随包分发，`THIRD_PARTY_NOTICES.md` 在 asar 内）。

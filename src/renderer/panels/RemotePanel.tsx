@@ -11,6 +11,7 @@ export function RemotePanel({
   audit,
   now,
   onRevoke,
+  onGrant,
   pairing,
   onStartRemote,
   onStartPairing,
@@ -20,6 +21,8 @@ export function RemotePanel({
   audit: AuditRecord[];
   now: number;
   onRevoke: (deviceId: Identifier) => void;
+  /** Lets this device send for a bounded time; the only way to leave read-only. */
+  onGrant?: (deviceId: Identifier) => void;
   /** QR SVG plus the short code, when a pairing window is open */
   pairing?: { svg: string | null; code: string | null; url?: string; fingerprint?: string } | null;
   onStartRemote?: () => void;
@@ -62,11 +65,18 @@ export function RemotePanel({
           meta={pairing.code ? <span className="mono">{pairing.code}</span> : undefined}
         >
           {pairing.svg ? (
-            <div
-              className="qr"
-              // The SVG is generated locally by this app from our own payload.
-              dangerouslySetInnerHTML={{ __html: pairing.svg }}
-            />
+            // A data-URL image rather than inline SVG: the renderer never injects
+            // markup, and an image cannot execute script even if the payload were
+            // ever attacker-influenced. The SVG is generated locally from our own
+            // QR payload, and `img-src data:` is allowed by both content policies.
+            <div className="qr">
+              <img
+                src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(pairing.svg)}`}
+                alt={t('remote.pairTitle')}
+                width={240}
+                height={240}
+              />
+            </div>
           ) : null}
           <p className="hint">
             {t('remote.pairHint', { url: pairing.url ?? '' })}
@@ -99,7 +109,16 @@ export function RemotePanel({
                 <div className="row__side">
                   {d.revoked
                     ? <Badge tone="muted">{t('remote.revoked')}</Badge>
-                    : <Button variant="danger" onClick={() => onRevoke(d.id)}>{t('remote.revoke')}</Button>}
+                    : (
+                      <>
+                        {onGrant && !d.grants.includes('group.send') && (
+                          <Button variant="primary" onClick={() => onGrant(d.id)}>
+                            {t('remote.grantSend')}
+                          </Button>
+                        )}
+                        <Button variant="danger" onClick={() => onRevoke(d.id)}>{t('remote.revoke')}</Button>
+                      </>
+                    )}
                 </div>
               </li>
             ))}

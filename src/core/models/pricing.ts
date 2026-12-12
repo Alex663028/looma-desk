@@ -45,11 +45,17 @@ export function lookupPrice(model: string, providerHint?: string): PriceEntry | 
   if (tail) {
     const byTail = PRICE_TABLE[tail];
     if (byTail) return byTail;
-    // Tolerate dated suffixes such as "gpt-4o-2024-11-20".
-    for (const key of Object.keys(PRICE_TABLE)) {
-      if (model.startsWith(key)) return PRICE_TABLE[key] ?? null;
-    }
   }
+  // Tolerate dated suffixes such as "gpt-4o-mini-2024-11-20".
+  //
+  // Longest key first, and only on a real separator boundary: a plain `startsWith`
+  // over insertion order made "gpt-4o-mini-2024-11-20" match "gpt-4o" (about 16x
+  // the real price), which both inflated the pre-inference estimate and tripped
+  // cost caps that should never have fired.
+  const candidates = Object.keys(PRICE_TABLE)
+    .filter((key) => model === key || model.startsWith(`${key}-`) || model.startsWith(`${key}.`) || model.startsWith(`${key}:`))
+    .sort((a, b) => b.length - a.length);
+  if (candidates[0]) return PRICE_TABLE[candidates[0]] ?? null;
   return null;
 }
 

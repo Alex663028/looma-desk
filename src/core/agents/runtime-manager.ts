@@ -4,7 +4,7 @@
 // in runtime.ts. Every dependency is injectable so the download, verification and
 // extraction paths can be tested without touching nodejs.org or a 30 MB archive.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   archiveName, digestMatches, distUrl, extractedDirName, normalizeRelease, parseIndex,
@@ -80,16 +80,14 @@ export class RuntimeManager {
     if (!this.spec || !existsSync(this.deps.root)) return null;
     let entries: string[] = [];
     try {
-      entries = require('node:fs').readdirSync(this.deps.root) as string[];
+      entries = readdirSync(this.deps.root) as string[];
     } catch {
       return null;
     }
-    const prefix = `node-v`;
     for (const entry of entries) {
       const match = /^node-(v\d+\.\d+\.\d+)-/.exec(entry);
       if (!match) continue;
       if (!entry.endsWith(`-${this.spec.platform}-${this.spec.arch}`)) continue;
-      void prefix;
       const version = match[1]!;
       const paths = runtimePaths(this.deps.root, version, this.spec, join);
       if (existsSync(paths.node)) return { version, paths };

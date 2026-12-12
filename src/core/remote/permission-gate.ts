@@ -11,6 +11,9 @@ interface SessionGrant {
   expiresAt: number;
 }
 
+/** A grant that can be handed out by the desktop action, and its ceiling. */
+export const MAX_GRANT_TTL_MS = 60 * 60_000;
+
 // Default-deny. Only the read-only baseline is implicitly granted on pairing.
 // `input.control` must be granted per session and always expires.
 export class PermissionGate {
@@ -25,10 +28,15 @@ export class PermissionGate {
 
   grant(deviceId: Identifier, capability: RemoteCapability, ttlMs: number): PermissionDecision {
     if (!this.registry.isTrusted(deviceId)) return { allowed: false, reason: 'device is not trusted' };
-    if (ttlMs <= 0) return { allowed: false, reason: 'grant lifetime must be positive' };
+    if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
+      return { allowed: false, reason: 'grant lifetime must be positive' };
+    }
+    // An unbounded grant is a permanent capability change dressed as a session
+    // grant. Clamp the ceiling; a caller asking for a short life gets exactly that.
+    const ttl = Math.min(Math.floor(ttlMs), MAX_GRANT_TTL_MS);
     const list = this.grants.get(deviceId) ?? [];
     const next = list.filter((g) => g.capability !== capability);
-    next.push({ capability, expiresAt: this.clock() + ttlMs });
+    next.push({ capability, expiresAt: this.clock() + ttl });
     this.grants.set(deviceId, next);
     return { allowed: true, reason: 'granted' };
   }

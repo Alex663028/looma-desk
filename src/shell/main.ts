@@ -3,11 +3,10 @@
 // The main process is compiled to CommonJS (see tsconfig.electron.json), which is
 // the loader Electron fully supports for process APIs. Under CommonJS the API comes
 // from the plain `electron` specifier; the `electron/main` subpath is ESM-only.
-import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, shell, dialog, safeStorage } from 'electron';
+import { app, BrowserWindow, Tray, Menu, nativeImage, shell, dialog, safeStorage } from 'electron';
 import { dirname, join } from 'node:path';
 import { mkdirSync, existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
-import { IPC_CHANNELS, type IpcChannel } from '../contracts/ipc.ts';
-import { AppHost } from '../host/app-host.ts';
+import { AppHost, type RemoteController } from '../host/app-host.ts';
 import { WebServer } from '../host/web-server.ts';
 import { SecureGateway, buildPairingOffer } from '../host/secure-gateway.ts';
 import { loadOrCreateTls } from '../host/tls-context.ts';
@@ -42,6 +41,17 @@ interface AppContext {
 }
 
 let ctx: AppContext | null = null;
+
+/**
+ * The live TLS gateway, owned by this module.
+ *
+ * It used to be created inside an `ipcMain` handler. The renderer has no preload
+ * bridge and reaches the host over loopback HTTP, so those handlers could never run:
+ * pressing "Enable remote access" in the packaged app answered "run with --remote"
+ * and the phone companion was unavailable in the shipped application. The host's
+ * `RemoteController` is the same interface the headless server implements.
+ */
+let gateway: SecureGateway | null = null;
 
 /**
  * Dedicated evidence left only after a sandbox-specific startup failure. Unlike
@@ -238,7 +248,15 @@ async function startServices(): Promise<AppContext> {
   await lifecycle.start();
   trace('startServices: lifecycle ready');
 
-  return { host, server, gateway: null, lifecycle, window: null, tray: null, uiUrl, uiUrlWithToken, staticDir };
+  const context: AppContext = {
+    host, server, gateway: null, lifecycle, window: null, tray: null,
+    uiUrl, uiUrlWithToken, staticDir,
+  };
+  // The desktop path and the headless path now share one interface. Without this
+  // assignment the renderer's remote.start reached a host with no controller and
+  // remote access could not be turned on in the packaged application at all.
+  host.remoteController = remoteControllerFor(context);
+  return context;
 }
 
 function createWindow(context: AppContext): BrowserWindow {
@@ -511,55 +529,100 @@ function trayFor(context: AppContext): Tray {
   return tray;
 }
 
-function registerIpc(context: AppContext): void {
-  for (const channel of Object.values(IPC_CHANNELS)) {
-    ipcMain.handle(channel, async (_event, payload: unknown) => context.host.dispatch(channel, payload));
-  }
-  // Desktop-only extras: window chrome and remote pairing, never exposed over HTTP.
-  ipcMain.handle('looma:desktop.remote-start', async () => {
-    if (context.gateway) return { running: true, ...context.gateway.status() };
-    const dataDir = userData();
-    const tlsDir = join(dataDir, 'tls');
+/**
+ * The remote gateway as a host-level controller.
+ *
+ * Mirrors `serve.ts`: generate or reuse an Ed25519 identity, mint a self-signed TLS
+ * context, then start the gateway on first use. Port 4311 is the documented one; if
+ * something else owns it the gateway falls back to an ephemeral port and reports the
+ * URL it actually bound, rather than failing with no way forward.
+ */
+function remoteControllerFor(context: AppContext): RemoteController {
+  const dataDir = userData();
+  const tlsDir = join(dataDir, 'tls');
+  const identityPath = join(tlsDir, 'device-identity.json');
+
+  async function ensureGateway(): Promise<SecureGateway> {
+    if (gateway) return gateway;
     mkdirSync(tlsDir, { recursive: true });
-    const identityPath = join(tlsDir, 'device-identity.json');
     const identity = existsSync(identityPath)
       ? deserializeIdentity(readFileSync(identityPath, 'utf8'))
       : generateIdentity();
     if (!existsSync(identityPath)) {
+      // The private key is what a paired phone pins. Keep it out of other users'
+      // reach on POSIX; on Windows the profile ACL is the boundary.
       writeFileSync(identityPath, serializeIdentity(identity), { encoding: 'utf8', mode: 0o600 });
     }
     const tls = await loadOrCreateTls({ dir: tlsDir, extraNames: lanAddresses() });
-    // `staticDir` is what makes the phone UI exist at all: without it the gateway
-    // answers /m with 404 and the scanned QR code leads to a dead page. The headless
-    // server has always passed it; the desktop path simply forgot to.
-    context.gateway = new SecureGateway(context.host, context.host.remote, identity, {
-      host: '0.0.0.0', port: 4311, tls: { cert: tls.cert, key: tls.key }, staticDir: context.staticDir,
-    });
-    context.host.beginPairing();
-    const status = await context.gateway.start();
-    return { running: true, ...status, fingerprint: tls.fingerprint };
-  });
-  ipcMain.handle('looma:desktop.pairing-qr', () => {
-    if (!context.gateway) return { svg: null, code: null };
-    const challenge = context.host.beginPairing();
-    if (!challenge) return { svg: null, code: null };
-    const lan = lanAddresses()[0] ?? '127.0.0.1';
-    const offer = buildPairingOffer({
-      url: `https://${lan}:${context.gateway.status().port}`,
-      fingerprint: context.gateway.publicIdentity().fingerprint,
-      serverKey: context.gateway.publicIdentity().publicKey,
-      code: challenge.code,
-      expiresAt: challenge.expiresAt,
-    });
-    return { svg: pairingQrSvg(offer, { moduleSize: 6 }), code: challenge.code, offer };
-  });
-  ipcMain.handle('looma:desktop.remote-stop', async () => {
-    if (context.gateway) {
-      await context.gateway.disable();
-      context.gateway = null;
+    const startOn = async (port: number): Promise<SecureGateway> => {
+      const g = new SecureGateway(context.host, context.host.remote, identity, {
+        host: '0.0.0.0',
+        port,
+        tls: { cert: tls.cert, key: tls.key },
+        staticDir: context.staticDir,
+      });
+      context.host.beginPairing();
+      await g.start();
+      return g;
+    };
+    let started: SecureGateway;
+    try {
+      started = await startOn(4311);
+    } catch (e) {
+      note('remote gateway 4311 unavailable', e instanceof Error ? e.message : String(e));
+      started = await startOn(0);
     }
-    return { running: false };
-  });
+    gateway = started;
+    context.gateway = started;
+    trace(`remote gateway listening on ${started.status().port}`);
+    return started;
+  }
+
+  const lanUrl = (g: SecureGateway): string => {
+    const lan = lanAddresses()[0] ?? '127.0.0.1';
+    return `https://${lan}:${g.status().port}`;
+  };
+
+  return {
+    async start() {
+      const g = await ensureGateway();
+      const fingerprint = existsSync(join(tlsDir, 'gateway.json'))
+        ? (JSON.parse(readFileSync(join(tlsDir, 'gateway.json'), 'utf8')) as { fingerprint: string }).fingerprint
+        : '';
+      return {
+        url: lanUrl(g),
+        fingerprint: g.publicIdentity().fingerprint,
+        certFingerprint: fingerprint,
+      };
+    },
+    async pairingQr() {
+      // Asking for a code is itself a request to be reachable: start on demand so
+      // the command palette and the pane behave the same way.
+      const g = await ensureGateway();
+      const challenge = context.host.beginPairing();
+      if (!challenge) return { svg: null, code: null };
+      const offer = buildPairingOffer({
+        url: lanUrl(g),
+        fingerprint: g.publicIdentity().fingerprint,
+        serverKey: g.publicIdentity().publicKey,
+        code: challenge.code,
+        expiresAt: challenge.expiresAt,
+      });
+      return {
+        svg: pairingQrSvg(offer, { moduleSize: 6 }),
+        code: challenge.code,
+        url: lanUrl(g),
+        fingerprint: g.publicIdentity().fingerprint,
+      };
+    },
+    async stop() {
+      if (gateway) {
+        await gateway.disable();
+        gateway = null;
+        context.gateway = null;
+      }
+    },
+  };
 }
 
 export async function bootstrap(): Promise<void> {
@@ -685,7 +748,9 @@ export async function bootstrap(): Promise<void> {
     return;
   }
 
-  registerIpc(ctx);
+  // The renderer talks to the host over loopback HTTP; there is no preload bridge,
+  // so registering the same channels on `ipcMain` only produced handlers that could
+  // never run. The remote gateway is a host-level controller instead.
   note('creating window', `rendererSandbox=${sandboxPolicy.enabled}`);
   ctx.window = createWindow(ctx);
   note('window created');

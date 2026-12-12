@@ -63,7 +63,15 @@ export interface GroupEngineConfig {
   sink?: EventSink;
   clock?: () => number;
   skillsFor?: (agentId: Identifier) => string[];
-  memoriesFor?: (agentId: Identifier, groupId: Identifier) => string[];
+  memoriesFor?: (agentId: Identifier, groupId: Identifier, queryText: string) => string[];
+  /**
+   * Called after the human message and after every committed reply.
+   *
+   * The host wires this to its incremental save: without it a whole round lived in
+   * memory only, so a force-kill during a slow provider call lost the question and
+   * every reply already paid for.
+   */
+  onProgress?: () => void;
   /** how much history to send; see context-budget.ts */
   contextBudget?: Partial<ContextBudgetConfig>;
   /**
@@ -119,7 +127,8 @@ export class GroupEngine {
   sink: EventSink;
   clock: () => number;
   skillsFor: (agentId: Identifier) => string[];
-  memoriesFor: (agentId: Identifier, groupId: Identifier) => string[];
+  memoriesFor: (agentId: Identifier, groupId: Identifier, queryText: string) => string[];
+  onProgress: () => void;
   contextBudget: Partial<ContextBudgetConfig>;
   priceFor: (agentId: Identifier) => { input: number; output: number } | null;
   personaFor: (agentId: Identifier) => string;
@@ -142,6 +151,7 @@ export class GroupEngine {
     this.clock = config.clock ?? now;
     this.skillsFor = config.skillsFor ?? (() => []);
     this.memoriesFor = config.memoriesFor ?? (() => []);
+    this.onProgress = config.onProgress ?? (() => {});
     this.contextBudget = config.contextBudget ?? {};
     this.priceFor = config.priceFor ?? (() => null);
     this.personaFor = config.personaFor ?? (() => '');
@@ -236,7 +246,14 @@ export class GroupEngine {
     return message;
   }
 
-  buildContext(groupId: Identifier, agentId: Identifier): string {
+  /**
+   * The transcript sent to the model, plus the ids it actually contains.
+   *
+   * The ids matter: the caller has already submitted the human message, so the
+   * prompt is in the text. Sending it again as a separate instruction duplicated
+   * every turn's input.
+   */
+  buildContext(groupId: Identifier, agentId: Identifier): { text: string; includedIds: Set<Identifier> } {
     const group = this.require(groupId);
     const all = this.history(groupId);
     let candidates = all;
@@ -257,7 +274,7 @@ export class GroupEngine {
       stopReason: selection.stopReason,
     };
     // Remote-origin content is inert: it is included as plain text only, never parsed.
-    return selection.text;
+    return { text: selection.text, includedIds: new Set(selection.messages.map((m) => m.id)) };
   }
 
   /**
@@ -319,6 +336,16 @@ export class GroupEngine {
     this.cancelled.delete(groupId);
   }
 
+  /** Calls the host's persistence hook; a failing save must not abort the round. */
+  private progress(): void {
+    try {
+      this.onProgress();
+    } catch {
+      // The host records its own persistence errors; the round keeps going because
+      // the messages are still in memory and the next save will include them.
+    }
+  }
+
   async runRound(groupId: Identifier, humanInput: SubmitInput): Promise<RoundResult> {
     this.require(groupId);
     // A replay is idempotent even while the original is still in flight: it must
@@ -358,6 +385,9 @@ export class GroupEngine {
     const humanMessage = this.submit(groupId, humanInput);
     roundMessages.push(humanMessage);
     this.clearStop(groupId);
+    // The question is committed state from this moment; losing it to a crash while
+    // the first provider call is still in flight was the behaviour this replaces.
+    this.progress();
 
     const mentions = humanInput.mentions ?? [];
     const timeout = group.budget.timeoutMs;
@@ -412,9 +442,12 @@ export class GroupEngine {
       const invocation: AgentInvocation = {
         agentId: nextSpeaker,
         prompt: humanInput.body,
-        context,
+        context: context.text,
+        promptInContext: context.includedIds.has(humanMessage.id),
         skills: this.skillsFor(nextSpeaker),
-        memories: this.memoriesFor(nextSpeaker, groupId),
+        // Retrieval is scored against the instruction, not the agent id: every
+        // memory used to lose the keyword comparison and nothing was ever injected.
+        memories: this.memoriesFor(nextSpeaker, groupId, humanInput.body),
         remainingTokens: this.ledger.remainingTokens(groupId),
       };
       const tokensIn = estimateAgentInputTokens(invocation, this.personaFor(nextSpeaker));
@@ -497,6 +530,9 @@ export class GroupEngine {
       turns += 1;
       lastSpeakerId = nextSpeaker;
       relayDepth += 1;
+      // The reply is paid for and committed; persist it before the next call, so a
+      // crash between turns cannot drop work the person has already been charged for.
+      this.progress();
 
       if (overrun) {
         // The real cost came in above the estimate and breached the cap. The round

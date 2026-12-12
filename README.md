@@ -7,12 +7,13 @@ and control what they remember — with hard cost caps, local storage, and a ful
 audit trail. The application owns orchestration, storage and UI; it delegates only
 single-agent inference to interchangeable adapters.
 
-> **Status: M7.** A real desktop application with a phone companion. `pnpm run dist`
-> produces a Windows installer; the renderer, main process and TLS remote gateway are
-> all inside the package. Real model integration (any OpenAI/Anthropic-compatible
-> endpoint), durable local SQLite, and device-level remote security (Ed25519
-> identities, mutual handshake, signed replay-proof requests). The behaviour suite
-> covers the domain, host, gateways and renderer view-models.
+> **Status: M7 + hardening.** A real desktop application with a phone companion.
+> `pnpm run dist` produces the zip and portable Windows artifacts (`dist:nsis` for the
+> installer); the renderer, main process and TLS remote gateway are all inside the
+> package. Real model integration (any OpenAI/Anthropic-compatible endpoint), durable
+> local SQLite, and device-level remote security (Ed25519 identities, mutual
+> handshake, signed replay-proof requests). The behaviour suite covers the domain,
+> host, gateways and renderer view-models.
 
 ## Run it
 
@@ -34,7 +35,7 @@ pnpm run dist:nsis         # NSIS installer (needs an interactive desktop)
 ```
 
 ```sh
-pnpm run verify            # compliance + runtime + 529 tests + 4 typechecks + icon + bundle
+pnpm run verify            # compliance + runtime + tests + 5 typechecks + icon + bundle
 ```
 
 ## What works today
@@ -47,13 +48,13 @@ pnpm run verify            # compliance + runtime + 529 tests + 4 typechecks + i
 | F3 skills — parse, install, version, scope, inject | implemented + tested + UI |
 | Agent store — install/update/remove external agent CLIs, private Node runtime | implemented + tested + UI (management only; not an inference backend) |
 | F4 memory — 4 scopes, retrieval, injection audit, forget | implemented + tested + UI |
-| F5 remote access — pairing, device trust, permission gate, audit | implemented + tested + UI |
+| F5 remote access — pairing, device trust, permission gate, audit, time-limited send grant | implemented + tested + UI |
 | F5 TLS gateway — Ed25519 identities, mutual handshake, signed requests, replay protection | implemented + tested |
 | Phone protocol client | implemented + tested |
-| Local persistence — SQLite, migrations, durable per mutation | implemented + tested |
+| Local persistence — SQLite, frozen migrations, durable per turn | implemented + tested |
 | Renderer UI — nine panes, draft-safe composer, cost panel | implemented + tested |
-| Electron desktop app — window, tray, single instance, installer | packaged and launched; window, DOM load and backend `/api/health` observed on 2026-12-12 |
-| Storage runtime | requires `node:sqlite` (Node 22.5+); confirmed in both host Node and the pinned Electron — see `EVIDENCE.md` |
+| Electron desktop app — window, single instance, remote gateway | packaged and launched; window, DOM load and backend `/api/health` observed on 2026-12-12 |
+| Storage runtime | requires `node:sqlite` (Node 24, the engine the package declares); confirmed in both host Node and the pinned Electron — see `EVIDENCE.md` |
 | QR pairing payload + SVG | implemented + tested |
 | Phone UI — inbox, agents, usage, settings over TLS | implemented + tested (not yet used on a physical phone) |
 | Application icon | generated from code, pixel-verified |
@@ -91,9 +92,11 @@ In the **Models** pane:
 
 1. Pick a preset (OpenAI, Anthropic, DeepSeek, Moonshot, OpenRouter, Ollama, LM Studio)
    or type your own base URL.
-2. Paste the API key and press **Save key**. The key is held **in memory only**, in
-   the host process — it is never written to the database, never sent to the UI, and
-   never logged.
+2. Paste the API key and press **Save key**. The key is sealed by the OS keystore
+   (DPAPI on Windows, Keychain on macOS) and written to `credentials.json` in the app's
+   data folder; the headless server uses an AES-256-GCM key file instead. It is never
+   written to the database, never sent to the UI, and never logged. A platform without
+   a usable keystore keeps the key in memory for that session and the card says so.
 3. Press **Add provider**, then add a model id (e.g. `gpt-4o-mini`, `claude-sonnet-4-5`,
    `deepseek-chat`, `llama3.1`), then **Test** to probe it.
 4. Bind an agent to that model. Unbound agents keep using the offline mock.
@@ -118,13 +121,18 @@ when a new host name or LAN address appears). The remote path then requires:
 
 | Layer | Mechanism |
 |---|---|
-| Transport | TLS; the phone pins the certificate fingerprint during pairing |
-| Device identity | Ed25519 keypair per device, pinned as a short fingerprint (`A8B1-3C4D-…`) |
+| Transport | TLS with a locally generated certificate. The certificate is **not** pinned by the browser; the identity that is pinned is the application-level Ed25519 key below, and the person compares the short fingerprint on both screens |
+| Device identity | Ed25519 keypair per device, pinned as a short fingerprint (`A8B1-3C4D-…`); every re-handshake must present the same public key |
 | Handshake | mutual challenge-response — both sides prove possession before a session exists |
 | Every request | individually signed over the channel + payload digest, with a nonce and timestamp (replay-proof) |
 | Authorisation | the same permission gate as local calls; the remote channel list is narrower than the local one |
+| Granting | read-only by default; the computer can grant `group.send` for a bounded time (15 minutes by default, one hour maximum), and the grant auto-expires |
 | Revocation | one click; live sessions die on their very next request |
-| Audit | every allowed **and denied** action, including probes of unexposed channels |
+| Audit | every allowed **and denied** action, including failed pairings and probes of unexposed channels |
+
+The unauthenticated pairing and handshake endpoints are rate limited per peer, the
+pending-handshake table is capped, and sessions are bounded, so a peer cannot grow
+server state without limit.
 
 Verify the whole thing end to end without a phone:
 
@@ -134,16 +142,20 @@ node scripts/smoke-remote-live.mjs
 
 ## Pairing a phone
 
-1. On the computer, open **Remote** and press **Enable remote access**.
+1. On the computer, open **Remote** and press **Enable remote access**. (The desktop
+   application starts the gateway itself; `pnpm start:remote` is the headless
+   equivalent.)
 2. Press **Show pairing code**. A QR and a short code appear.
 3. On the phone, open `https://<computer-ip>:4311/m` and enter the code, or scan the QR.
 4. Compare the computer fingerprint shown on the phone with the one in the
    computer's **Remote** pane. Pairing stays disabled until the phone can read that
    identity, and every later re-handshake must present the same public key.
+5. The phone starts **read-only**. In the computer's **Remote** pane press
+   **Allow sending** on that device to grant message sending for 15 minutes; the
+   grant expires on its own, and the audit log records it.
 
 The phone and the computer run a mutual challenge-response before any data moves, and
-every request afterwards is signed and replay-protected. A read-only phone is told so
-explicitly; ask on the computer to grant sending.
+every request afterwards is signed and replay-protected.
 
 ## Using it
 
@@ -179,10 +191,12 @@ the security position in plain words.
 1. **Orchestration lives in the shell, inference lives in the adapter.** Replacing
    an adapter must not remove any of the four core capabilities. A missing key or a
    provider outage blocks a turn; it never breaks the app.
-2. **Local-first and durable.** All state is local; every mutation is written before
-   the response returns.
-3. **Cost safety.** Every inference path checks a budget before it starts, and cost
-   comes from reported token counts, never from a guess.
+2. **Local-first and durable.** All state is local; every committed mutation is
+   written before the action reports success, and a group round saves after each turn
+   so a crash cannot lose work that was already paid for.
+3. **Cost safety.** Every inference path checks a budget before it starts. Cost comes
+   from the provider's reported usage when there is one and from a labelled estimate
+   when there is not — never from zero, which is what an unbilled request looks like.
 4. **Secrets stay in the host.** API keys and device private keys never cross into
    the renderer, a URL, a log line or an export.
 5. **Narrow boundary.** The UI receives typed requests/responses only — never
@@ -214,7 +228,8 @@ and the verification commands for each platform.
 ## Building and releasing
 
 ```bash
-pnpm run verify     # compliance, runtime, tests, four typechecks, icon, bundle
+pnpm run verify     # compliance, runtime, tests, five typechecks, icon, bundle
+pnpm run clean:release  # drop runtime leftovers from release/win-unpacked
 pnpm run dist:dir   # package without installers
 pnpm run dist       # zip + portable
 pnpm run dist:nsis  # NSIS installer
@@ -253,8 +268,14 @@ gate on Linux would skip exactly the coverage that guards process spawning.
   `--store-dir <path>` so every command uses the same one.
 - A bundler-free fallback exists (`tsconfig.build-ui.json`) that compiles the
   renderer with `tsc` alone, for environments where Vite's transform cannot run.
-- Electron is installed for **types only** here (`ELECTRON_SKIP_BINARY_DOWNLOAD=1`),
-  which is enough to typecheck the desktop shell but not to launch a window.
+- The Electron binary **is** installed in this tree: `release/win-unpacked` is built
+  from `node_modules/electron/dist`, so packaging works offline. A checkout that
+  skipped the binary can still typecheck (Electron's types are a normal dependency)
+  but cannot launch a window.
+- Run the packaged executable from a copy, not from `release/win-unpacked`: it writes
+  its Chromium profile and `startup.log` beside the executable, and electron-builder
+  would zip those into the distributable. `pnpm run clean:release` removes them, and
+  `verify:bundle` now fails when they are present.
 - Tests run on Node 24's native TypeScript stripping. `--test-isolation=none` is
   required in sandboxes that block piped-stdio subprocess spawning.
 
@@ -275,17 +296,22 @@ reported rather than hidden.
 
 [docs/REVIEW.md](docs/REVIEW.md) records what a sceptical read of this codebase
 found and what was done about it, including a measured performance defect: saving
-after every mutation was quadratic (400 messages cost 6.7 s per save). It is worth
-reading before changing the persistence layer.
+after every mutation was quadratic (400 messages cost 6.7 s per save). The
+2026-12-12 hardening pass (§ items 45–59) is the most recent: a wiring audit that
+found capabilities with no caller — the desktop could not start the gateway, the phone
+could never be granted sending, memory was never injected — and fixed the cost,
+durability and artifact-hygiene defects found alongside them. It is worth reading
+before changing the persistence layer or the remote surface.
 
 ## Repository state
 
-- Branch `main`; history restarts at one baseline commit `033d4d7`
-  (`chore: baseline snapshot of the published v0.5.0 tree`). The earlier multi-commit
-  history was not carried over into this published copy — `VERIFICATION.md` records
-  what the original history contained, and this file no longer claims those commits.
-- 205 tracked files; working tree clean.
-- Tag `v0.5.0` names the shipped artifacts, not the pre-copy history.
+- Branch `main`; history carries the published baseline `033d4d7`
+  (`chore: baseline snapshot of the published v0.5.0 tree`) plus the hardening commits
+  of 2026-12-12. The tag `pre-fix-snapshot` names the tree exactly as it was received,
+  so every change in that pass can be diffed against it.
+- 214 tracked files; working tree clean.
+- Tag `v0.5.0` names the artifacts that were shipped before the hardening pass; the
+  files in `release/` are rebuilt from this tree and the notes say which is which.
 - `node_modules/`, `dist/`, `release/` and `data/` are build or local state and stay
   untracked by design.
 

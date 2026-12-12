@@ -10,7 +10,6 @@ import {
 import { AppHost } from '../src/host/app-host.ts';
 import { IPC_CHANNELS } from '../src/contracts/ipc.ts';
 import { CHANNEL_CAPABILITY as SECURE_CAPABILITY } from '../src/host/secure-gateway.ts';
-import { CHANNEL_CAPABILITY as LOCAL_CAPABILITY } from '../src/host/local-gateway.ts';
 import type { ProviderConfig } from '../src/core/models/types.ts';
 
 // The requirement this file protects (spec F0 §4): an explicit backup and export
@@ -233,7 +232,6 @@ test('export: a stored API key never appears in the archive', async () => {
 test('export: no remote device can pull the whole dataset', () => {
   // The export carries every conversation, memory and audit record at once. Exposing
   // it to a paired phone would hand a single device more than its capabilities allow,
-  // so the channel must stay off both remote surfaces — the omission IS the rule.
+  // so the channel must stay off the remote surface — the omission IS the rule.
   assert.equal(SECURE_CAPABILITY[IPC_CHANNELS.backupExport], undefined);
-  assert.equal(LOCAL_CAPABILITY[IPC_CHANNELS.backupExport], undefined);
 });

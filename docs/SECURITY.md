@@ -128,9 +128,17 @@ attack. Mitigations, all in `src/host/local-auth.ts`:
 | Lockout after the limit | 5 min |
 | Code length | 8 characters from a 32-symbol alphabet |
 | Code lifetime | 120 s, single use |
+| Attempts per code | 10, after which the code is invalidated |
+| Handshake attempts | 30 per peer per 60 s, then a 60 s lockout |
+| Pending handshakes | capped at 128; sessions at 64 |
 
 - Limiting is **per client address**, so one attacker cannot lock out everyone else.
 - A successful pairing clears that client's counter.
+- A code that is failed against ten times is destroyed, so rotating source addresses
+  does not turn a short code into an unlimited guessing game.
+- The unauthenticated `/handshake/hello` endpoint is limited separately and its pending
+  table is capped: it has to be reachable before any session exists, which makes it the
+  one place an anonymous peer can make the server sign and remember.
 - Counters are pruned so the maps do not grow with every address ever seen.
 - Verified live: five `403`s, then `429` with `retryAfterMs`.
 
@@ -144,8 +152,21 @@ attack. Mitigations, all in `src/host/local-auth.ts`:
 - Mutual challenge-response on Ed25519 keys before any data moves.
 - Every request is signed over the channel plus a payload digest, with a nonce and
   timestamp, and replayed nonces are refused.
+- A paired device is **read-only** (`roster.read`, `group.read`, `artifact.read`).
+  Sending requires `group.send`, which only the computer can grant, for a bounded time
+  (15 minutes by default, one hour maximum), through the `remote.grant` channel that
+  backs the Remote pane's **Allow sending** button. Before that channel existed the
+  capability could not be granted at all, and the "ask on the computer" sentence
+  pointed at nothing.
+- The phone page is served with the same content-security policy as the local app
+  (`default-src 'self'`, no inline script, `frame-ancestors 'none'`). The session
+  token is a bearer credential, so a page without a policy would hand it to any
+  injected script.
 - Revocation takes effect on the next request, not at the next reconnect.
-- Every allowed *and* denied action is written to the audit log.
+- Every allowed *and* denied action is written to the audit log, including failed
+  pairing attempts; the log itself is capped at 5 000 rows.
+- The gateway serves the phone shell only on `/` and `/m…`; a path that merely starts
+  with `/m` (a real asset such as `/models.js`) is not rewritten into the shell.
 
 ## Context budget
 
@@ -198,9 +219,18 @@ buried in a commit message.
 
 ## Secrets
 
-- API keys live in memory in the host process only. Never written to the database,
-  never sent to the renderer, never logged, never included in an export.
-- Device private keys never leave the host.
+- API keys never enter the database, the renderer, a log line or an export. The
+  desktop shell seals each one with the OS keystore (`safeStorage`: DPAPI on Windows,
+  Keychain on macOS) and writes only the sealed blob to `credentials.json`; the
+  headless server seals with AES-256-GCM under `credentials.key`. When no keystore is
+  available the key stays in memory for the session and the credential card says
+  "this session only" rather than promising a restart that will not happen.
+- Device private keys never leave the host. The pairing identity is written owner-only
+  (`mode 0o600` on POSIX); on Windows the profile ACL is the boundary, and the file is
+  deliberately never part of a backup.
+- Live pairing material is not written to disk. The headless server prints the code and
+  the URL, and only writes a QR image when started with `--write-pairing`; those files
+  are owner-only and removed on shutdown.
 - The startup log records paths and states, never secret material. The API token is
   stripped from every logged line inside `StartupLog.note()`, because the token rides in
   the window URL's fragment and the shell logs URLs on load and on failure.
@@ -220,11 +250,10 @@ property of the builder, not of a caller remembering to delete a field:
   (`credentials.key`) are never read by this path. The host does not open them.
 - What was left out is listed in the archive's own `redactions` array and shown in
   the settings card, so a person can see the omission rather than trust it.
-- The channel is deliberately **absent from `CHANNEL_CAPABILITY` in both
-  `secure-gateway.ts` and `local-gateway.ts`**. A paired phone cannot request the
-  whole dataset; the gateway refuses the channel and audits the attempt.
-  `tests/backup.test.ts` asserts the omission so a future "convenience" addition
-  fails the suite.
+- The channel is deliberately **absent from `CHANNEL_CAPABILITY` in
+  `secure-gateway.ts`**. A paired phone cannot request the whole dataset; the gateway
+  refuses the channel and audits the attempt. `tests/backup.test.ts` asserts the
+  omission so a future "convenience" addition fails the suite.
 - Writing is temp-file-then-rename, so an interrupted export cannot leave a truncated
   file that looks complete; a second export in the same second gets a `-2` suffix
   rather than replacing the first.
@@ -246,7 +275,8 @@ around instead of crashing Chromium's singleton lock.
 | No TLS certificate pinning on the *local* API | It is loopback with a bearer token; pinning adds nothing there |
 | Browser phone identity is session-only | The WebCrypto key and session live in memory, so refreshing the tab requires re-pairing. Persisting a signing key in IndexedDB is possible but adds an XSS-lifetime decision; memory-only stays the safer default until that is designed explicitly |
 | Rate limit is per address, not per account | There are no accounts; a device is the identity |
-| No audit log rotation | Bounded by use; rotation belongs with the retention policy |
+| Audit retention is a row cap, not a policy | The log keeps the newest 5 000 rows (enough for the UI's latest-50 view) and drops older ones. A signed, exportable, time-based retention policy is still open |
+| A remote plain-http provider is refused by design | Only loopback endpoints may use `http://`; a LAN or internet provider must present TLS. That is deliberate, not a missing feature |
 
 ## Verifying
 

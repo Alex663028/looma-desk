@@ -1136,3 +1136,130 @@ verified on both Node 24 and Node 26 — terminates the process with exit code 1
 state was saved but before the database closed. Each step now has its own guard, and
 the signal handlers carry `.catch()`. Typecheck and all 518 tests pass after the
 change.
+
+## 2026-12-12 — hardening pass: the wiring audit
+
+A sceptical read of the published tree, done after packaging, looked for capabilities
+that existed in code but had no caller, and for quantities reported under a name they
+did not mean. Twenty-two defects were found; this entry records the ones that changed
+behaviour, in the order they would have hurt a user.
+
+### 45. The packaged desktop could not start remote access
+
+`AppHost.remoteController` was assigned only in `serve.ts`. The shell owned its gateway
+inside an `ipcMain` handler, and the renderer has no preload bridge — it reaches the
+host over loopback HTTP — so those handlers could never run. Pressing **Enable remote
+access** in the shipped `.exe` answered "run with --remote", and the phone companion was
+unavailable in the product the README describes. The shell now builds a
+`RemoteController` (identity, TLS, gateway, QR, stop) and assigns it before the window
+exists; the dead IPC registration was deleted rather than left as a second, unreachable
+path.
+
+### 46. Remote was read-only for ever
+
+`PermissionGate.grant()` had no caller: no channel, no handler, no button. The phone UI
+showed "ask on the computer to allow sending", and the computer had nothing to press.
+Added `remote.grant` (allow-listed capability `group.send`, bounded TTL, one hour
+maximum), `remote.devices` (the pane previously had no device list at all, so revoke
+was unreachable too), and the **Allow sending** button backed by them.
+
+### 47. Memory was never injected, and its audit log was dead code
+
+`memoriesFor` used the **agent id** as the retrieval query. No memory shares a keyword
+with `agent-…`, so every score was zero, `minScore` filtered everything, and nothing
+was ever injected. `buildInjection()` — the only writer of the injection log — had no
+call site. Retrieval is now scored against the instruction, `buildInjection` is the
+path the host uses, and the log is written and persisted.
+
+### 48. A pairing code registered a device that could never connect
+
+`AppHost.completePairing` passed `key-<random>` as the device public key. That burns the
+code and leaves a trusted record whose handshake can never succeed. The public key is
+now required and validated; the gateway records failed pairing attempts in the audit
+log, and a code dies after ten failures instead of being ground down from rotating
+addresses.
+
+### 49. Cost was zero whenever a provider omitted usage
+
+`parseOpenAi`/`parseAnthropic` defaulted missing `usage` to 0/0. A proxy or a
+compatible endpoint that omits the block therefore cost nothing: token caps never
+advanced and cost caps never fired. Missing counts are now estimated from the request
+and the reply, marked `costEstimated`, and retried attempts are charged for their
+abandoned input instead of vanishing.
+
+### 50. `gpt-4o-mini-2024-11-20` was priced as `gpt-4o`
+
+The price table matched with `startsWith` over insertion order, so a dated mini model
+hit the 16× more expensive entry. The pre-inference estimate inflated and cost caps
+tripped on work that never cost that. Longest key wins now, and only across a real
+separator boundary.
+
+### 51. Every turn carried its instruction twice
+
+The engine submits the human message, then builds context from the timeline, then
+`buildAgentMessages` prepended `prompt` again. Each turn paid for the same sentence
+twice. The engine now reports whether the instruction is already in the selection and
+the adapter omits the duplicate.
+
+### 52. A whole round lived in memory only
+
+`save()` ran once per dispatch, after `group.run-round` returned. A round can take
+minutes, so a force-kill lost the question and every reply already billed. The engine
+calls a host progress hook after the human message and after each committed reply; the
+host runs an incremental save there.
+
+### 53. The offline mock put invented money in the Usage pane
+
+`MOCK_PRICE` was `$2000/$8000 per 1M tokens`. The mock performs no inference; the price
+is now zero, and “free” is the honest reading.
+
+### 54. `byAgent` was the group ledger under a different name
+
+`usage.summary.byAgent` returned `ledger.byAgent`, which is keyed by group. It now
+aggregates per-agent totals from committed messages; `byGroup` keeps the ledger view.
+Two different questions no longer share one map.
+
+### 55. The unauthenticated handshake had no ceiling
+
+`/handshake/hello` is necessarily reachable before any session exists, and each call
+cost a signature and a pending-table row. It had no rate limit, no pending cap and no
+session cap, and `prune()` scanned the whole table per request. Now: 30 attempts per
+peer per minute, 128 pending handshakes, 64 sessions (least-recently-used evicted), and
+the phone page carries a content-security policy. Failed pairings are audited.
+
+### 56. `local-gateway.ts` was dead code with a bypass in it
+
+Nothing imported it, yet its `/invoke` verified no signature, its `/pair` registered a
+placeholder key, and it mapped `remote.pair` to `group.send`. Deleted, together with
+the six tests that only exercised it. The v1 capability map it duplicated is the one in
+`secure-gateway.ts`, which is tested.
+
+### 57. Migrations were derived from the live DDL
+
+`MIGRATIONS[0]` was `DDL.filter(...)`. Adding an index later would silently change what
+v1 had created, so a fresh database and an upgraded one would diverge. v1 and v2 are
+now literal statement lists, and a test proves `DDL` is their concatenation.
+
+### 58. The installer confirmation was renderer-only
+
+`requiresConfirmation` was shown in the store dialog, but the host installed whatever
+it was asked to. Any local API client with the token could install an unverified
+package and run its postinstall. The host now refuses without `confirm: true`, which
+the UI sends after its own dialog.
+
+### 59. Smaller corrections
+
+- The runtime manager called `require('node:fs')` inside an ESM module, so
+  `installed()` always returned null outside the CJS Electron bundle. Imported at the
+  top instead.
+- The gateway rewrote any path starting with `/m` (including `/models.js`) to the app
+  shell; it now matches `/m` and `/m/…`.
+- The headless server wrote live pairing material to disk unconditionally. It is now
+  opt-in (`--write-pairing`), owner-only and removed on shutdown.
+- A remote provider over plain `http://` is refused unless it is loopback, and saved
+  provider headers cannot override the credential header.
+- The audit log is capped at 5 000 rows; the admin maps no longer grow for ever.
+- `verify` runs five typecheck projects (the two ESM entry points were previously
+  unchecked), CI runs all five and `verify:runtime`, and `verify:bundle` fails when
+  `release/win-unpacked` contains runtime leftovers — the v0.5.0 zip shipped a
+  Chromium profile and a `startup.log` naming the build machine.

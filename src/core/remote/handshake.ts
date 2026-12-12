@@ -28,6 +28,13 @@ export interface ProofMessage {
 
 const MAX_NONCE_AGE_MS = 60_000;
 
+/**
+ * Pending challenges are cheap for a caller and cost the server a signature each.
+ * The endpoint is unauthenticated by necessity, so it is also the one place a peer
+ * can make the process do unbounded work; this cap bounds it.
+ */
+export const MAX_PENDING_HANDSHAKES = 128;
+
 // Canonical transcript: fixed field order and separator so both sides hash the
 // exact same bytes. Ordering is deliberate and documented here, not implicit.
 export function clientChallengeTranscript(
@@ -77,6 +84,13 @@ export class ServerHandshake {
       throw new HandshakeError('hello requires clientPublicKey and clientNonce');
     }
     if (hello.clientNonce.length < 16) throw new HandshakeError('clientNonce is too short');
+
+    // Drop expired entries first, so a burst of legitimate retries is not punished
+    // for state that was already dead.
+    this.prune();
+    if (this.pending.size >= MAX_PENDING_HANDSHAKES) {
+      throw new HandshakeError('too many pending handshakes; retry shortly');
+    }
 
     const serverNonce = randomToken(32);
     const transcript = clientChallengeTranscript(

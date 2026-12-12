@@ -117,8 +117,8 @@ test('F2: context window mentions-only filters other agents messages', async () 
   const g = e.createGroup({ title: 'ctx', agentIds: agents, contextWindow: 'mentions-only' });
   e.submit(g.id, { eventId: 'e1', author: { kind: 'human' }, body: 'for a2', mentions: ['a2'] });
   e.submit(g.id, { eventId: 'e2', author: { kind: 'agent', agentId: 'a3' }, body: 'private to a3', mentions: [] });
-  const ctxA2 = e.buildContext(g.id, 'a2');
-  const ctxA1 = e.buildContext(g.id, 'a1');
+  const ctxA2 = e.buildContext(g.id, 'a2').text;
+  const ctxA1 = e.buildContext(g.id, 'a1').text;
   assert.ok(ctxA2.includes('for a2'));
   assert.ok(!ctxA2.includes('private to a3'));
   assert.ok(!ctxA1.includes('private to a3'));

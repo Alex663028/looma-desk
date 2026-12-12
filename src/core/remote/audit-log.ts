@@ -16,6 +16,15 @@ export interface AuditQuery {
   since?: number;
 }
 
+/**
+ * Audit rows one log keeps.
+ *
+ * Every remote request appends one, and the whole table is written to SQLite on each
+ * save, so an unbounded log grew both memory and disk for the life of the process.
+ * The cap is high enough that the UI's "latest 50" stays meaningful.
+ */
+export const MAX_AUDIT_RECORDS = 5_000;
+
 export class AuditLog {
   records: AuditRecord[] = [];
   clock: () => number;
@@ -35,6 +44,9 @@ export class AuditLog {
       detail: input.detail,
     };
     this.records.push(record);
+    if (this.records.length > MAX_AUDIT_RECORDS) {
+      this.records.splice(0, this.records.length - MAX_AUDIT_RECORDS);
+    }
     return record;
   }
 
@@ -53,6 +65,6 @@ export class AuditLog {
   }
 
   restore(records: AuditRecord[]): void {
-    this.records = [...records];
+    this.records = records.slice(-MAX_AUDIT_RECORDS);
   }
 }

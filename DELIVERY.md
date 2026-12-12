@@ -3,9 +3,9 @@
 What this is, how to run it, what has been verified, and what is honestly not done.
 
 - **Product:** Looma Desk — a local-first desktop control plane for a team of AI agents
-- **Repository:** 1 baseline commit, 205 tracked files, working tree clean
-- **Code:** 123 source files / 18,437 non-blank lines · 41 test files / 8,362 non-blank lines
-- **Tests:** 529 run, 529 passing, 0 skipped (re-measured 2026-12-12 on Node v24.18.0) · four TypeScript projects typecheck clean, including `src/host`
+- **Repository:** published baseline `033d4d7` plus the 2026-12-12 hardening commits; 214 tracked files, working tree clean; tag `pre-fix-snapshot` is the tree as received
+- **Code:** 118 source files / 17,974 non-blank lines · 41 test files / 8,578 non-blank lines
+- **Tests:** 537 run, 537 passing, 0 skipped (re-measured 2026-12-12) · five TypeScript projects typecheck clean (`base`, `renderer`, `desktop`, `electron`/host, and `node` for the two ESM entry points)
 - **Runtime:** state needs `node:sqlite` — Node 24 for source runs, Electron 45.4.1 (Node 24.22.3) for the desktop app; `node scripts/verify-runtime.mjs` proves both
 - **Compliance:** `docs/compliance/EVIDENCE.md` maps every claim to the command that reproduces it; the legal items that remain are listed there too
 - **Artifacts:** `Looma Desk-0.5.0-portable.exe` (106 MB), `Looma Desk-0.5.0-x64.zip` (147 MB), `Looma Desk-0.5.0-x64.exe` NSIS installer (116 MB) — hashes in `release/SHA256SUMS.txt`
@@ -39,7 +39,7 @@ pnpm start:remote          # also starts the TLS remote gateway + pairing code
 ```sh
 pnpm run dist              # portable .exe + .zip
 pnpm run dist:nsis         # NSIS installer (needs an interactive desktop)
-pnpm run verify            # compliance + 529 tests + 4 typechecks + icon + bundle check
+pnpm run verify            # compliance + 537 tests + 5 typechecks + icon + bundle check
 pnpm run verify:live       # three live end-to-end runs (model, remote, phone)
 ```
 
@@ -78,7 +78,7 @@ renderer (React)  ──── HTTP /api/invoke ──────────�
 The single `dispatch` function is the whole boundary. The desktop window and the
 phone both go through it, so there is no second copy of the business rules to drift.
 The main process is bundled to one CommonJS file, so the packaged app carries no
-`node_modules` at all — `app.asar` is 1.3 MB.
+`node_modules` at all — `app.asar` is 1.6 MB.
 
 ---
 
@@ -89,9 +89,9 @@ Everything below was run, not assumed. Commands and results are in
 
 | Claim | Evidence |
 |---|---|
-| 518 behaviour tests run, 517 pass (1 skipped on Windows) | `node --test --test-isolation=none tests/*.test.ts` — 518 run, 0 failed |
-| No forbidden identifiers or licences | `scripts/compliance-check.mjs` over 194 files / 14 deps |
-| Three TS projects typecheck | core, renderer, Electron desktop |
+| 537 behaviour tests run, 537 pass (0 skipped in this environment) | `node --test --test-isolation=none tests/*.test.ts` — 537 run, 0 failed |
+| No forbidden identifiers or licences | `scripts/compliance-check.mjs` over 206 files / 14 deps |
+| Five TS projects typecheck | core, renderer, Electron desktop, host (CommonJS), CLI entry points (ESM) |
 | Models really work | live HTTP against a fake provider: real answer, 500/120 tokens, cost `$0.000147` matched a hand calculation |
 | Remote really works | live TLS: pair → mutual handshake → signed read → 403 on write → allowed after grant → 401 after revoke → 7 audit rows |
 | Phone really works | live TLS: QR 25.5 KB, `/m` served same-origin, pair, read, refused write, allowed after grant, 6 audit rows |
@@ -103,9 +103,9 @@ Everything below was run, not assumed. Commands and results are in
 Final acceptance run, all eight checks green:
 
 ```
-compliance gate      PASS  (194 files, 14 dependencies)
-518 behaviour tests  PASS  (517/518, 1 skipped on Windows)
-typechecks           PASS  (core / renderer / desktop)
+compliance gate      PASS  (206 files, 14 dependencies)
+537 behaviour tests  PASS  (537/537)
+typechecks           PASS  (core / renderer / desktop / host / CLI)
 icon verification    PASS  (10 pixel-level checks)
 bundle + artifacts   PASS  (12 checks, NSIS SKIP, packaged app boots)
 live model           PASS  (real answer, cost matched to the cent)
@@ -122,18 +122,22 @@ Being blunt, because these matter:
 1. **The visible window has now been seen** (2026-12-12): the packaged exe opened a
    window titled `Looma Desk`, loaded the renderer over its ephemeral loopback port and
    answered `/api/health` with `200 {"ok":true}`; the startup log walks `window created
-   → dom ready → did-finish-load → window shown`. Two caveats: this machine needs
-   `--no-sandbox`, and it exports `ELECTRON_RUN_AS_NODE=1`, which makes the exe run as
-   plain Node — the compatibility launcher now clears that.
+   → dom ready → did-finish-load → window shown`. Two caveats: this machine may need
+   `--no-sandbox` for the window, and it exported `ELECTRON_RUN_AS_NODE=1`, which makes
+   the exe run as plain Node — the compatibility launcher clears that.
+   **The hardening pass restored the desktop remote path**: the gateway is now owned by
+   the shell as a host-level controller, so **Enable remote access** works in the
+   packaged application, and the Remote pane lists devices and can grant sending.
 2. **No code signing certificate.** Installers are unsigned, so SmartScreen warns.
    [docs/SIGNING.md](docs/SIGNING.md) has the complete runbook; it needs a certificate
    only you can buy.
-3. **The NSIS installer exists and passes the truncation check** (116 MB), but it was
-   not built in this session: producing it means running the generated installer once
-   to extract its uninstaller, which needs an interactive desktop for UAC. Rebuild with
+3. **The distributables in `release/` were rebuilt from this tree** after the hardening
+   pass, and the packaged tree is cleaned of runtime leftovers before zipping. The NSIS
+   target still needs an interactive desktop for UAC; rebuild it with
    `pnpm run dist:nsis` from an ASCII-only output path.
 4. **The phone UI has not been used on a physical phone.** The protocol, same-origin
-   serving, and browser cryptography are all tested; the touch interface is not.
+   serving, browser cryptography and the grant path are all tested; the touch interface
+   is not.
 5. **API keys now persist, sealed at rest.** The desktop shell seals them with the OS
    keystore (DPAPI on Windows, Keychain on macOS); headless `serve.ts` uses an
    AES-256-GCM key file beside the database. That key file sits next to its

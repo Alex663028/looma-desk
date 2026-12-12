@@ -7,7 +7,12 @@ export interface PairingChallenge {
   createdAt: number;
   expiresAt: number;
   used: boolean;
+  /** failed attempts against this code; a code dies rather than being ground down */
+  attempts?: number;
 }
+
+/** Codes are 40 bits, but a burned code is cheaper than one an attacker keeps trying. */
+export const MAX_PAIRING_ATTEMPTS = 10;
 
 export interface PairingConfig {
   clock?: () => number;
@@ -54,7 +59,17 @@ export class PairingService {
       this.active = null;
       return { ok: false, reason: 'pairing code expired' };
     }
+    if ((c.attempts ?? 0) >= MAX_PAIRING_ATTEMPTS) {
+      // The code is dead; a person who mistyped ten times asks for a new one.
+      this.active = null;
+      return { ok: false, reason: 'pairing code invalidated after too many attempts' };
+    }
     if (!constantTimeEqual(c.code, presentedCode.trim())) {
+      c.attempts = (c.attempts ?? 0) + 1;
+      if (c.attempts >= MAX_PAIRING_ATTEMPTS) {
+        this.active = null;
+        return { ok: false, reason: 'pairing code invalidated after too many attempts' };
+      }
       return { ok: false, reason: 'pairing code mismatch' };
     }
     return { ok: true, reason: 'ok', challenge: c };

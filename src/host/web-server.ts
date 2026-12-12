@@ -76,6 +76,8 @@ export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
   IPC_CHANNELS.remotePair,
   IPC_CHANNELS.remoteRevoke,
   IPC_CHANNELS.remoteAudit,
+  IPC_CHANNELS.remoteDevices,
+  IPC_CHANNELS.remoteGrant,
   // Bringing the TLS gateway up and minting a pairing code. Gated by the token and
   // by the `Host` allow-list; see the note above.
   IPC_CHANNELS.remoteStart,

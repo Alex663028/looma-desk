@@ -144,8 +144,12 @@ test('mobile e2e: pair, handshake, read state, be refused a write, then allowed'
     assert.equal(groups.length, 1);
     const history = (await phone.invoke(IPC_CHANNELS.groupHistory, { groupId: group.id })).result as unknown[];
     assert.equal(history.length, 3);
-    const usage = (await phone.invoke(IPC_CHANNELS.usageSummary, undefined)).result as { total: { cost: number } };
-    assert.ok(usage.total.cost > 0);
+    const usage = (await phone.invoke(IPC_CHANNELS.usageSummary, undefined)).result as { total: { cost: number; tokensIn: number } };
+    // The offline mock is free by contract: it performs no inference and bills
+    // nobody. Tokens still have to be counted, because the ledger's token caps are
+    // real even when the provider is not.
+    assert.ok(usage.total.tokensIn > 0, 'tokens are counted even when the mock is free');
+    assert.equal(usage.total.cost, 0, 'the offline mock does not invent spend');
 
     // A write is refused by the baseline grant.
     await assert.rejects(

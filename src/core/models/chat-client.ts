@@ -4,6 +4,7 @@
 // Both are plain JSON over HTTP, so local runtimes (Ollama, LM Studio, vLLM) and
 // hosted providers (OpenAI, DeepSeek, Moonshot, OpenRouter) work with one code path.
 import { costOf, type PriceEntry } from './pricing.ts';
+import { estimateTokens } from '../util.ts';
 import type {
   ChatRequest, ChatResponse, ChatUsage, CredentialStore, ModelError, ProviderConfig,
 } from './types.ts';
@@ -52,7 +53,12 @@ export class ChatClient {
       headers['anthropic-version'] = '2023-06-01';
     }
     for (const [k, v] of Object.entries(provider.headers)) {
-      headers[k.toLowerCase()] = v;
+      const key = k.toLowerCase();
+      // Extra headers are for gateways that need a routing or tracing header. They
+      // must not be able to replace the credential this client resolved from the
+      // store — that would let a saved provider config redirect a key.
+      if (key === 'authorization' || key === 'x-api-key') continue;
+      headers[key] = v;
     }
     return headers;
   }
@@ -88,20 +94,40 @@ export class ChatClient {
     const maxRetries = options.maxRetries ?? 2;
     const delay = options.retryDelayMs ?? 250;
     let lastError: unknown = null;
+    // A retryable failure may already have reached (and billed) the provider: a
+    // timeout is exactly the case where it usually did. Only the successful
+    // attempt's usage was recorded, so retried input vanished from the ledger.
+    let abandonedInputTokens = 0;
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       try {
-        return await this.once(provider, request, options.signal, options.price);
+        const response = await this.once(provider, request, options.signal, options.price);
+        if (abandonedInputTokens > 0) {
+          const hint = provider.protocol === 'anthropic-messages' ? 'anthropic' : 'openai';
+          const extra = costOf(request.model, abandonedInputTokens, 0, hint, options.price ?? null);
+          response.usage.tokensIn += abandonedInputTokens;
+          response.usage.cost += extra.cost;
+          response.usage.costEstimated = response.usage.costEstimated || extra.estimated;
+        }
+        return response;
       } catch (e) {
         lastError = e;
         const err = e as ModelErrorClass;
         if (!(e instanceof ModelErrorClass) || !e.retryable || attempt === maxRetries) throw e;
+        // The request body was sent, so its input tokens are the honest estimate of
+        // what a retry costs on top of the eventual answer.
+        abandonedInputTokens += this.estimateInputTokens(request);
         await sleep(delay * Math.pow(2, attempt), options.signal);
       }
     }
     throw lastError instanceof Error
       ? lastError
       : new ModelErrorClass('network', 'request failed');
+  }
+
+  /** Rough input-token count for a request whose provider reported nothing. */
+  private estimateInputTokens(request: ChatRequest): number {
+    return request.messages.reduce((total, m) => total + 4 + estimateTokens(m.content), 0);
   }
 
   private async once(
@@ -235,6 +261,32 @@ export class ChatClient {
     };
   }
 
+  /**
+   * Usage for a parsed response, falling back to an estimate.
+   *
+   * A provider (or a local proxy, or a compatible endpoint) that omits `usage` used
+   * to report zero tokens and therefore zero cost: the budget ledger never advanced
+   * and every spend cap was silently bypassed. An estimate is worse than a measured
+   * count and far better than a free lunch, and the flag says which one it is.
+   */
+  private usageFrom(
+    provider: ProviderConfig,
+    model: string,
+    price: PriceEntry | null | undefined,
+    request: ChatRequest,
+    text: string,
+    reportedIn?: number,
+    reportedOut?: number,
+  ): ChatUsage {
+    const measuredIn = typeof reportedIn === 'number' && Number.isFinite(reportedIn) && reportedIn > 0;
+    const measuredOut = typeof reportedOut === 'number' && Number.isFinite(reportedOut) && reportedOut > 0;
+    const tokensIn = measuredIn ? reportedIn : this.estimateInputTokens(request);
+    const tokensOut = measuredOut ? reportedOut : 4 + estimateTokens(text);
+    const usage = this.usageOf(provider, model, tokensIn, tokensOut, price);
+    if (!measuredIn || !measuredOut) usage.costEstimated = true;
+    return usage;
+  }
+
   private parseOpenAi(
     json: unknown,
     provider: ProviderConfig,
@@ -254,11 +306,12 @@ export class ChatClient {
     if (!choice) throw new ModelErrorClass('bad-response', `${provider.label} returned no choices`, false);
     const text = choice.message?.content ?? '';
     if (!text) throw new ModelErrorClass('bad-response', `${provider.label} returned an empty message`, false);
-    const tokensIn = j.usage?.prompt_tokens ?? 0;
-    const tokensOut = j.usage?.completion_tokens ?? 0;
     return {
       text,
-      usage: this.usageOf(provider, j.model ?? request.model, tokensIn, tokensOut, price),
+      usage: this.usageFrom(
+        provider, j.model ?? request.model, price, request, text,
+        j.usage?.prompt_tokens, j.usage?.completion_tokens,
+      ),
       finishReason: choice.finish_reason ?? null,
       model: j.model ?? request.model,
     };
@@ -285,7 +338,10 @@ export class ChatClient {
     if (!text) throw new ModelErrorClass('bad-response', `${provider.label} returned no text content`, false);
     return {
       text,
-      usage: this.usageOf(provider, j.model ?? request.model, j.usage?.input_tokens ?? 0, j.usage?.output_tokens ?? 0, price),
+      usage: this.usageFrom(
+        provider, j.model ?? request.model, price, request, text,
+        j.usage?.input_tokens, j.usage?.output_tokens,
+      ),
       finishReason: j.stop_reason ?? null,
       model: j.model ?? request.model,
     };

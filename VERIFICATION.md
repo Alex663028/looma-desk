@@ -12,7 +12,44 @@ Runtime: Node v24.23.0 on Windows. TypeScript 5.9.3, React 19.3.1, Vite 7.3.8.
 > is reported as **SKIP**, not FAIL, unless `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1` is
 > set — that is what a release machine should set.
 
-## 2026-12-12 — packaging, window and runtime closure
+## 2026-12-12 — hardening pass (current tree)
+
+> This is the authoritative section. Every section below it is a record of the tree as
+> it stood on that date; where a number disagrees with this one, this one is current.
+
+Environment: Windows, Node v24.18.0, Electron 45.4.1 (bundled Node 24.22.3, pinned by
+the lockfile), TypeScript 5.9.3.
+
+| # | Check | Command | Result |
+|---|---|---|---|
+| 1 | Compliance gate | `node scripts/compliance-check.mjs` | **PASS** — 206 files, 14 deps, 2 catalogue entries |
+| 2 | Storage runtime | `node scripts/verify-runtime.mjs` | **PASS** — `node:sqlite` on host Node 24.18.0 and Electron 45.4.1 / Node 24.22.3 |
+| 3 | Behaviour tests | `node --test --test-isolation=none tests/*.test.ts` | **PASS** — **537 tests, 537 passed, 0 failed, 0 skipped** |
+| 4 | Typechecks | five `tsc --noEmit` projects | **PASS** — `base`, `renderer`, `desktop`, `electron` (CJS host) and `node` (the two ESM entry points `serve.ts` / `main.ts`, which no other project included) |
+| 5 | Icon | `node scripts/icon…` | **PASS** — 512×512 PNG, 7 ICO entries, 74 sampled colours |
+| 6 | Packaging | `node --use-system-ca node_modules/electron-builder/cli.js --win zip portable nsis` | **PASS** — `app.asar` **1 579 KB**, exe 238 MB, zip **147 MB**, portable **106 MB**, NSIS **116 MB** |
+| 7 | Bundle integrity | `node scripts/verify-desktop-bundle.mjs` | **PASS** — 14/14, including "packaged tree carries no runtime state" |
+| 8 | Artifact hygiene | inspected `Looma Desk-0.5.0-x64.zip` | **PASS** — 83 entries, no `data/` Chromium profile, no `startup.log` (the v0.5.0 zip shipped both, including the build machine's paths) |
+| 9 | Checksums | `Get-FileHash` over the three artifacts | **PASS** — `release/SHA256SUMS.txt` regenerated (portable, NSIS, zip) |
+
+What changed in this pass, and why, is recorded in `docs/REVIEW.md` § "2026-12-12 —
+hardening pass: the wiring audit" (items 45–59). The two behavioural claims worth
+naming here:
+
+- **The desktop can now start remote access.** The shell assigns a
+  `RemoteController` to the host before the window exists; previously the controller
+  was only assigned by `serve.ts`, so the packaged app answered "run with --remote".
+  Regression coverage: `tests/hardening.test.ts` (grant + devices channels) and the
+  existing `secure-gateway.test.ts` (pairing → handshake → grant → invoke).
+- **A read-only phone can be granted sending from the interface.** `remote.grant` is
+  allow-listed to `group.send`, capped at one hour and audited; the Remote pane lists
+  paired devices (a channel that did not exist, so revoke was unreachable too).
+
+Not re-run in this pass: the three live smoke scripts (`verify:live`) against a real
+provider and a real phone. The protocol paths they exercise are covered by the suite;
+`docs/compliance/EVIDENCE.md` § 2 records why a physical phone is still an open item.
+
+## 2026-12-12 — packaging, window and runtime closure (pre-hardening)
 
 Environment: Windows, Node v24.18.0, pnpm 11.22.0, Electron 45.4.1 (bundled Node
 24.22.3), TypeScript 5.9.3. This round closed the three items the previous one listed
@@ -399,7 +436,7 @@ Cost was re-derived by hand and matches exactly:
 | F3 skills | `skills.test.ts` | 5 | frontmatter parsing, named rejection reasons, version history + provenance, scoped bindings, skills are data not compiled code |
 | F4 memory | `memory.test.ts` | 6 | cross-conversation retrieval, forget everywhere, injection log, token budget, scope isolation + expiry, clear/export |
 | F5 remote access | `remote.test.ts` | 8 | off by default, single-use + expiring pairing code, read-only baseline, send denied and audited, time-limited input control, immediate revocation, emergency disconnect all, full audit log |
-| F5 loopback gateway | `gateway.test.ts` | 6 | no listener while disabled, binds 127.0.0.1 only, pairing over real HTTP, wrong code rejected, read allowed / write denied + audited, session token + device identity required |
+| F5 loopback gateway (retired) | — | — | The M2 `LocalGateway` was dead code: nothing imported it, its `/invoke` did not verify signatures, and its `/pair` registered a placeholder key. Removed in the hardening pass; its coverage was already superseded by `secure-gateway.test.ts` |
 | §9 cost safety | `budget.test.ts` | 4 | token cap, cost cap, hard-stop reset, aggregate summary |
 | persistence | `persistence.test.ts` | 5 | real SQLite file, idempotent migrations, every table exists, JSON round-trip, unknown table rejected |
 | application host | `app-host.test.ts` | 5 | typed dispatch, full workflow, save/restore, headless smoke, auditable pairing |
@@ -411,7 +448,7 @@ Cost was re-derived by hand and matches exactly:
 | **round controls** | `round-controls.test.ts` | 12 | the reply's own question is the retry trigger, second-press stop with an expiring window, `groupStop` payload, **retry uses a fresh event id**, concurrent timeline reads, and the three export sentences (written / ready / empty) |
 | **backup** | `backup.test.ts` | 12 | provider headers and in-URL credentials removed by construction, counts, sortable filenames, **same-second exports do not overwrite**, empty workspace refused, stored key absent from the archive, channel absent from both gateways |
 
-Total: **82 tests, 82 passing.** (Superseded by the 404-test count in § "Current status" above; that table covers the first three milestones.)
+Total: **82 tests, 82 passing** — a historical count from the first three milestones. The current number is 537 and is recorded in the section at the top of this file; the table above is kept as history, not as the present state.
 
 ## What M3 added over M2
 
@@ -512,30 +549,28 @@ for the packaged check to exit, before treating a single failure as a regression
    to extract its uninstaller, which needs an interactive desktop to answer UAC. The
    verifier reports it as `SKIP` unless `LOOMA_VERIFY_REQUIRE_NSIS=1`.
 
-## Known gaps (honestly reported, deferred)
+## Known gaps (as of the 2026-12-12 hardening pass)
 
-- **The desktop window itself has not been seen on screen.** The packaged executable
-  is verified to boot (backend, asar, renderer all confirmed), but creating a visible
-  `BrowserWindow` needs an interactive desktop that this session does not provide.
-  Double-clicking `release/win-unpacked/Looma Desk.exe` on a normal desktop is the
-  remaining manual check.
-- **The Electron main process is bundled to CommonJS, not ESM.** Electron's ESM
-  loader does not expose main-process classes as named exports (verified by the
-  actual `SyntaxError`), so `scripts/build-main.mjs` bundles it with esbuild.
-- **No application icon.** The packaged exe ships Electron's default icon; a real
-  product needs its own `.ico`/`.icns`, designed from scratch (no borrowed art).
-- **No code signing.** Windows SmartScreen will warn until a certificate is
-  configured.
-- **No mobile UI yet.** The phone protocol client, TLS gateway and QR payload are all
-  implemented and tested; the mobile screen and the desktop QR display are not built.
-- Credentials persist when a store is configured: the desktop shell seals them with
-  the OS keystore, headless `serve.ts` with an AES-256-GCM key file (`credentials.key`)
-  next to `credentials.json`. The key file sits beside its ciphertext, so it defends a
-  copied file, not the same user's process. Verified live: `credential.set` returns
-  `persistent: true`, the file holds only a `v1.…` blob, and a restart with the same
-  key restores the entry while a wrong key yields none.
-- The Electron window compiles and **typechecks** against Electron 45.4.1, but the
-  Electron **binary is not downloaded** in this environment
-  (`ELECTRON_SKIP_BINARY_DOWNLOAD=1`), so the desktop window has not been launched.
-  The app is fully usable today via `pnpm start` (browser).
-- No tray, notifications, installer packaging, signing or auto-update (M5).
+- **The phone UI has not been used on a physical phone.** The protocol, the same-origin
+  `/m` shell, browser cryptography, the grant path and revocation are all covered by
+  `tests/mobile-e2e.test.ts` and `scripts/smoke-mobile-live.mjs`; the touch interface
+  and a real device are not.
+- **No code signing certificate.** Builds are unsigned and SmartScreen warns; the
+  runbook is in `docs/SIGNING.md`.
+- **The NSIS target needs an interactive desktop** to answer UAC while extracting its
+  uninstaller. `zip` and `portable` are the default artifacts; `pnpm run dist:nsis`
+  builds the installer on a normal desktop from an ASCII-only output path.
+- **macOS and Linux packaging targets are configured but unexercised.** Windows is the
+  only platform that has been built and run.
+- **Installed agent CLIs are not an inference backend.** The store installs and updates
+  external CLIs; a conversation turn is served by the API model bound in **Models**.
+  This is a product boundary, not a defect being hidden.
+- **Remote budget changes remain unreachable.** `group.update-budget` requires
+  `approval.resolve`, and the desktop grants only `group.send`, so a phone can send but
+  cannot raise a cap. That is the intended default; a deliberate approval surface is
+  not built.
+- **Clean-room legal items are outside this tree.** Trademark clearance, counsel review
+  and an independent similarity run need material the repository deliberately does not
+  contain. `docs/compliance/EVIDENCE.md` marks them as unverifiable here.
+- **The first three milestones' records below are historical.** Where a number differs
+  from the section at the top of this file, the top section is the current measurement.

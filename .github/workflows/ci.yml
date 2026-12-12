@@ -2,11 +2,10 @@ name: CI
 
 # Runs the full verification gate on every push and pull request.
 #
-# The gate is the same `pnpm run verify` a developer runs locally, so "it passes on
-# my machine" and "it passes in CI" cannot drift. `verify` already chains the
-# compliance scan, the behaviour tests, all three typechecks, the icon check and the
-# desktop-bundle check; running it as one command keeps this file honest about what
-# is actually covered.
+# The gate mirrors `pnpm run verify`, so "it passes on my machine" and "it passes in
+# CI" cannot drift. This file runs the same stages explicitly (compliance, runtime,
+# five typecheck projects, behaviour tests, icon, bundle) rather than calling the
+# aggregate script, so a missing stage is visible in the job log.
 on:
   push:
     branches: [main]
@@ -51,8 +50,17 @@ jobs:
       - name: Compliance gate
         run: pnpm run compliance
 
-      - name: Typecheck (core, renderer, desktop)
-        run: pnpm run typecheck && pnpm run typecheck:ui && pnpm run typecheck:desktop
+      - name: Runtime capability
+        run: pnpm run verify:runtime
+
+      - name: Typecheck (core, renderer, desktop, host, CLI)
+        # `pnpm run verify` runs five projects; this step used to run three and
+        # silently omitted `typecheck:host`, so the gate claimed coverage it did not
+        # have. `typecheck:node` covers the two ESM entry points the host project
+        # excludes.
+        run: >
+          pnpm run typecheck && pnpm run typecheck:ui && pnpm run typecheck:desktop &&
+          pnpm run typecheck:host && pnpm run typecheck:node
 
       - name: Behaviour tests
         run: pnpm run test

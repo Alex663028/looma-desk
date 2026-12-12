@@ -8,6 +8,14 @@ export interface AgentInvocation {
   skills: string[];
   memories: string[];
   remainingTokens: number | null;
+  /**
+   * True when `context` already contains the instruction in `prompt`.
+   *
+   * The engine submits the human message before building the context, so appending
+   * the prompt again sent the same sentence twice on every turn — doubling its
+   * cost and reading to the model as two identical requests.
+   */
+  promptInContext?: boolean;
 }
 
 export interface AgentReply {
@@ -64,8 +72,14 @@ export interface MockAdapterOptions {
   price?: { input: number; output: number };
 }
 
-/** Declared synthetic price for the dependency-free offline adapter. */
-export const MOCK_PRICE = { input: 2000, output: 8000 };
+/**
+ * Declared synthetic price for the dependency-free offline adapter.
+ *
+ * Zero: the mock performs no inference and bills nobody. A non-zero placeholder
+ * used to put invented money in the Usage pane and counted against cost caps for
+ * work that never touched a provider.
+ */
+export const MOCK_PRICE = { input: 0, output: 0 };
 
 // Deterministic, dependency-free adapter for M1 verification.
 // A real adapter wraps a separately launched permissive runtime.
