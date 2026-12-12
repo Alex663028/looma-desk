@@ -4,8 +4,10 @@ What this is, how to run it, what has been verified, and what is honestly not do
 
 - **Product:** Looma Desk — a local-first desktop control plane for a team of AI agents
 - **Repository:** 1 baseline commit, 205 tracked files, working tree clean
-- **Code:** 121 source files / 18,370 non-blank lines · 40 test files / 8,305 non-blank lines
-- **Tests:** 522 run, 522 passing, 0 skipped (re-measured 2026-12-11 on Node v24.18.0) · three TypeScript projects typecheck clean
+- **Code:** 123 source files / 18,437 non-blank lines · 41 test files / 8,362 non-blank lines
+- **Tests:** 529 run, 529 passing, 0 skipped (re-measured 2026-12-12 on Node v24.18.0) · four TypeScript projects typecheck clean, including `src/host`
+- **Runtime:** state needs `node:sqlite` — Node 24 for source runs, Electron 45.4.1 (Node 24.22.3) for the desktop app; `node scripts/verify-runtime.mjs` proves both
+- **Compliance:** `docs/compliance/EVIDENCE.md` maps every claim to the command that reproduces it; the legal items that remain are listed there too
 - **Artifacts:** `Looma Desk-0.5.0-portable.exe` (106 MB), `Looma Desk-0.5.0-x64.zip` (147 MB), `Looma Desk-0.5.0-x64.exe` NSIS installer (116 MB) — hashes in `release/SHA256SUMS.txt`
 
 ---
@@ -37,7 +39,7 @@ pnpm start:remote          # also starts the TLS remote gateway + pairing code
 ```sh
 pnpm run dist              # portable .exe + .zip
 pnpm run dist:nsis         # NSIS installer (needs an interactive desktop)
-pnpm run verify            # compliance + 518 tests + 3 typechecks + bundle check
+pnpm run verify            # compliance + 529 tests + 4 typechecks + icon + bundle check
 pnpm run verify:live       # three live end-to-end runs (model, remote, phone)
 ```
 

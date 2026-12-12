@@ -34,7 +34,7 @@ pnpm run dist:nsis         # NSIS installer (needs an interactive desktop)
 ```
 
 ```sh
-pnpm run verify            # compliance + behaviour tests + 3 typechecks + bundle check
+pnpm run verify            # compliance + runtime + 529 tests + 4 typechecks + icon + bundle
 ```
 
 ## What works today
@@ -52,7 +52,8 @@ pnpm run verify            # compliance + behaviour tests + 3 typechecks + bundl
 | Phone protocol client | implemented + tested |
 | Local persistence — SQLite, migrations, durable per mutation | implemented + tested |
 | Renderer UI — nine panes, draft-safe composer, cost panel | implemented + tested |
-| Electron desktop app — window, tray, single instance, installer | packaged; backend boot and extracted-zip launch verified, visible window not observed |
+| Electron desktop app — window, tray, single instance, installer | packaged and launched; window, DOM load and backend `/api/health` observed on 2026-12-12 |
+| Storage runtime | requires `node:sqlite` (Node 22.5+); confirmed in both host Node and the pinned Electron — see `EVIDENCE.md` |
 | QR pairing payload + SVG | implemented + tested |
 | Phone UI — inbox, agents, usage, settings over TLS | implemented + tested (not yet used on a physical phone) |
 | Application icon | generated from code, pixel-verified |
@@ -205,7 +206,7 @@ and the verification commands for each platform.
 ## Building and releasing
 
 ```bash
-pnpm run verify     # compliance, tests, three typechecks, icon, bundle
+pnpm run verify     # compliance, runtime, tests, four typechecks, icon, bundle
 pnpm run dist:dir   # package without installers
 pnpm run dist       # zip + portable
 pnpm run dist:nsis  # NSIS installer

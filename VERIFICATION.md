@@ -12,6 +12,66 @@ Runtime: Node v24.23.0 on Windows. TypeScript 5.9.3, React 19.3.1, Vite 7.3.8.
 > is reported as **SKIP**, not FAIL, unless `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1` is
 > set — that is what a release machine should set.
 
+## 2026-12-12 — packaging, window and runtime closure
+
+Environment: Windows, Node v24.18.0, pnpm 11.22.0, Electron 45.4.1 (bundled Node
+24.22.3), TypeScript 5.9.3. This round closed the three items the previous one listed
+as unverified: reaching a real packaged window, the storage runtime question, and the
+"can this tree be packaged at all" question.
+
+| # | Check | Command | Result |
+|---|---|---|---|
+| 1 | Compliance gate | `node scripts/compliance-check.mjs` | **PASS** — 205 files, 14 deps |
+| 2 | Storage runtime, host | `node scripts/verify-runtime.mjs` | **PASS** — `node:sqlite` ok on Node 24.18.0 |
+| 3 | Storage runtime, packaged Electron | same script | **PASS** — `node:sqlite` ok on Electron 45.4.1 / Node 24.22.3, round-trip insert+select |
+| 4 | Behaviour tests | `node --test --test-isolation=none tests/*.test.ts` | **PASS** — **529 tests, 529 passed, 0 failed, 0 skipped**, 5.3 s |
+| 5–8 | Core / renderer / desktop / **host** typecheck | four `tsc --noEmit` projects | **PASS** — the fourth (`tsconfig.electron.json`) covers `src/host`, which the previous gate never typechecked |
+| 8 | Icon | `node scripts/verify-icon.mjs` | **PASS** — 512×512, 74 colours, 7 ICO entries |
+| 9 | Desktop packaging | `pnpm run dist:dir` | **PASS** — `release/win-unpacked/Looma Desk.exe` **238 MB**, `app.asar` **1567 KB**, 7 s |
+| 10 | Bundle integrity, strict | `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1 node scripts/verify-desktop-bundle.mjs` | **PASS** — 12/12 checks, no SKIPs |
+| 11 | Packaged app boots its backend | `LOOMA_VERIFY_RUN_PACKAGED=1 …` | **PASS** — `packaged true`, host + web server + lifecycle started, remote gateway off |
+| 12 | **Packaged window observed** | launched `Looma Desk.exe --no-sandbox`, read `%APPDATA%\looma-desk\startup.log` | **PASS** — pid alive, `MainWindowTitle = Looma Desk`, `Responding = True`; log: `window created` → `dom ready` → `did-finish-load http://127.0.0.1:52868/#looma-token=redacted` → `window shown` |
+| 13 | Packaged backend answers | `GET http://127.0.0.1:<port>/api/health` | **PASS** — `200 {"ok":true}` on the ephemeral port the window loaded |
+| 14 | Remote access, live | `node scripts/smoke-remote-live.mjs` | **PASS** — pairing, signed requests, revoke → `401 device was revoked` on the next call, audit 6 allowed / 1 denied |
+| 15 | Phone flow, live | `node scripts/smoke-mobile-live.mjs` | **PASS** — `403 capability not granted` before the grant, `completed` after, 6 audit rows |
+| 16 | Security behaviour, live | `node scripts/smoke-security-live.mjs` | **PASS** — pairing `403`×5 then `429`; local token 43 chars; trimming reported (186 of 1428 tokens) |
+| 17 | Shipped artifacts | `sha256sum release/*` vs `release/SHA256SUMS.txt` | **PASS** — all three match |
+| 18 | Similarity tool, both directions | `node scripts/similarity-check.mjs --against src` / `--against <unrelated>` | **PASS** — self-comparison flags every file verbatim; unrelated tree flags nothing |
+
+### The packaged port is ephemeral, and inherited variables break the launch
+
+Two things cost time here and are worth writing down:
+
+- The packaged app binds an **ephemeral** port, not 4310 (4310 is the source-run
+  default). The port is in the startup log line `did-finish-load`, which is also where
+  the token is — `redacted` in the log, present in the loaded URL.
+- This machine's shell exports `ELECTRON_RUN_AS_NODE=1` and a `NODE_EXTRA_CA_CERTS`
+  path for unrelated tooling. With them set, the exe answers `bad option: --no-sandbox`
+  and exits: it is running as plain Node, not Electron. `packaging/launch-compat.cmd`
+  now clears both before launching, and so must any manual check.
+
+### The gate had a hole: `src/host` was never typechecked
+
+`verify` named "three typechecks" and meant core, renderer and desktop. `src/host`
+(~3.5k lines, including the TLS gateway, the permission gate and the dispatch table)
+appears in none of those three project files — it was only ever bundled by esbuild,
+which does not typecheck. The fourth project (`tsconfig.electron.json`) does include
+it, and it is now part of the gate. It passes; the point is that a compile error there
+would previously have shipped.
+
+`verify` also assumed `build/icon.png` already existed, although `build/` is
+git-ignored and the icon is generated from code — so a fresh checkout failed at the
+icon step. The gate now generates the icon before checking it, which is what made the
+"clean tree is green" claim true rather than aspirational.
+
+### Runtime closure
+`node:sqlite` is not a soft dependency — the host will not start without it. It was
+confirmed present in both runtimes that matter, so the risk is now a *documented
+minimum* (Node 22.5+, Node 24 for this project) rather than an unknown. A source run on
+an older Node now prints one actionable sentence and exits 78 (`EX_CONFIG`) instead of
+a module-resolution trace: `src/host/preflight.ts` is imported before `app-host.ts` for
+exactly that reason, and `tests/runtime-guard.test.ts` covers the message and the exit.
+
 ## 2026-12-11 — re-measured on the published tree
 
 Environment: Windows, Node v24.18.0, pnpm 11.22.0, TypeScript 5.9.3, Vite 7.3.8.

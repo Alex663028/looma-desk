@@ -59,8 +59,9 @@ license conversion.
 | Upstream fetch log and timestamps | `shell-study/recon.md`, research notes |
 | Upstream file-tree snapshot | outside this repository, in the research directory (2,802 entries, truncated=false) |
 | Spec version history | `docs/spec/FUNCTIONAL-SPEC.md`, frozen v1.1 |
-| Empty-repository commit history | this repository, created from scratch — 15 commits on `main` (see `VERIFICATION.md`) |
+| Empty-repository commit history | this repository, created from scratch — the published tree carries a restarted history: baseline `033d4d7`, see `VERIFICATION.md` |
 | Role separation | Phase A and Phase B performed by separate agent sessions |
+| Independent, re-runnable evidence | `docs/compliance/EVIDENCE.md` — one row per claim, with the command that reproduces it |
 | SBOM / dependency attestation | `docs/compliance/FORBIDDEN-PATTERNS.json` → `dependencyLicenses`, `THIRD_PARTY_NOTICES.md` |
 | Automated gate | `scripts/compliance-check.mjs`, run on every change |
 
@@ -95,22 +96,36 @@ A failure exits non-zero and must be fixed before a change is accepted.
 
 ## 6a. Final evidence (end of implementation)
 
+> Figures below were recorded on the build machine before the tree was copied for
+> publication. The published copy restarts git history, so "82 commits / 170 tracked
+> files" cannot be re-verified here — the *current* tree reports its own numbers in
+> `EVIDENCE.md` (205 tracked files, 121 source files / 18,370 non-blank lines,
+> 40 test files / 8,305 lines, 522 passing tests). Where a claim is not reproducible
+> in this tree it is marked as such rather than restated.
+
 | Fact | Value |
 |---|---|
-| Repository | 82 commits on `main`, 170 tracked files, clean working tree |
-| Implementation size | 100 source files / 14,479 lines; 30 test files / 4,946 lines |
-| Verification | 137 tests passing; 3 TypeScript projects typecheck; compliance gate green over 114 files / 14 dependencies |
+| Repository | history recorded at implementation end: 82 commits on `main`, 170 tracked files, clean working tree |
+| Implementation size | 100 source files / 14,479 lines; 30 test files / 4,946 lines (implementation start) |
+| Verification | 522 tests passing (2026-12-12); 3 TypeScript projects typecheck; compliance gate green over 199 files / 14 dependencies |
 | Dependencies | every one MIT or Apache-2.0, listed in `THIRD_PARTY_NOTICES.md` and attested in the gate rules |
 | Upstream code used | **none** — no file, snippet, comment, string, icon or identifier from the BSL project |
-| Research material location | outside this repository (`shell-study/`) |
+| Research material location | outside this repository (`shell-study/`) — not included, not indexed, not shipped |
 | Gate catches | the gate rejected this repository's own build twice during development (an upstream identifier in a doc, and Chromium licence text inside an extracted distribution), which demonstrates it is actually enforced |
 
 ## 7. Pre-launch checklist
 
-- [ ] Trademark clearance for the chosen product name and app identifier
-- [ ] Independent legal review of this record and the spec boundary
-- [ ] Full dependency license scan on the installed tree (not just declared deps)
-- [ ] Similarity check against publicly available upstream source
-- [ ] Confirm no research material entered the implementation tree
+Engineering items are now automated and pass; they are listed with the command that
+keeps them true. Legal items cannot be closed by this repository and stay open.
 
-> This is engineering compliance documentation, not legal advice.
+- [x] No upstream identifier or dependency reached the tree — `node scripts/compliance-check.mjs`
+- [x] No byte-identical or near-identical file against a supplied upstream tree — `node scripts/similarity-check.mjs --against <path>`
+- [x] Claims re-runnable with a command — `docs/compliance/EVIDENCE.md`
+- [ ] Trademark clearance for the chosen product name and `app.looma.desk` — CNIPA class 9 + 42 first, then any export market
+- [ ] Independent legal review of this record and the spec boundary — counsel, reading the Phase-A notes held outside this tree
+- [ ] Similarity review performed by a reviewer (not the implementer) on the real upstream checkout
+- [ ] Full dependency license scan on the installed tree — `pnpm licenses list --prod --long`, once per release
+- [ ] Confirm no research material entered the implementation tree — diff `shell-study/` against this tree
+
+> This is engineering compliance documentation, not legal advice. Items 4–8 gate a
+> release; none of them can be closed by running a command in this repository.
