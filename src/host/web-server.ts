@@ -321,6 +321,19 @@ export class WebServer {
         return;
       }
 
+      // Anything else under /api is not an API route.
+      //
+      // Without this the SPA fallback below answers `GET /api/invoke` and
+      // `GET /api/xevil` with 200 and the app shell, which reads as "that endpoint
+      // exists" to a client, a monitor or an attacker mapping the surface. The remote
+      // gateway already refuses paths that are not exposed; the local surface should
+      // not disagree with it about what an API path is.
+      if (url === '/api' || url.startsWith('/api/')) {
+        const known = url === '/api/health' || url === '/api/invoke';
+        this.send(res, known ? 405 : 404, { error: known ? 'method not allowed' : 'not found' });
+        return;
+      }
+
       if (req.method === 'GET' || req.method === 'HEAD') {
         await this.serveStatic(url, res, req.method === 'HEAD');
         return;

@@ -111,6 +111,33 @@ checkout, so it only becomes runnable once the repair tree is committed. The rem
 unrun checks are the live smokes (`verify:live`): they need paid provider keys and a physical
 phone, and are still listed as open items in `docs/compliance/EVIDENCE.md`.
 
+### Second independent re-check, 2026-12-12 (after `5e826dd`)
+
+Re-run on the committed tree by someone other than the author of the pass, on Node
+v24.18.0 (the section above measured v26.12.1 — both runtimes pass). Everything claimed
+held; one surface defect did not, and it was found by asking a running server for paths
+nobody had asked it for.
+
+| Re-check | Result |
+|---|---|
+| `pnpm run verify` | **PASS** — 220 files, **633 tests**, five typechecks, icon |
+| `pnpm run verify:release` | **PASS** — version/clean-checkout preflight, 3 artifacts, bundle gate, checksum gate (LF, no BOM, final newline, manifest covers all three) |
+| Three live smokes (`remote`, `mobile`, `security`) | **PASS** — revoke → `401`, `403 capability not granted` before a grant, pairing `403`×5 then `429` |
+| Packaged app: remote start → TLS phone page → stop | **PASS** — `{"ok":true,"url":"https://10.144.0.2:4311"}`, `GET /m` → **200**, `remote.stop` ok, driven through DevTools against the shipped `.exe` |
+| Gateway path probing (`/api/xevil`, `/invoke` without a session, unknown asset) | **PASS** — `404`, `401`, `404`; no shell is served for an API or asset path |
+| **Local API path probing** | **FAIL** — `/api/xevil`, `/api/` and `GET /api/invoke` all answered `200 text/html` with the SPA shell. Fixed; see `docs/REVIEW.md` item 63 |
+| `tests/release-gate.test.ts` meta-tests | **PASS** — corrupt asar, contaminated ZIP and a missing distributable all fail the gate as intended |
+
+The local-surface defect is the mirror image of the remote fix in the same commit: the
+gateway learned to refuse `/api/xevil` while the local server still handed it the app
+shell. It is fixed now (API paths answer `404`/`405`, never HTML) and covered by a test
+that fails on the previous tree.
+
+One consequence to keep in mind before publishing: the artifacts in `release/` are the
+bytes built from `5e826dd`. The local-surface fix landed afterwards, so a release must be
+re-packaged from the tag — the manifest and the artifacts will both change, and
+`checksum-release.mjs` regenerates the pair together.
+
 ## 2026-12-12 — earlier release-gate and hardening evidence (historical)
 
 > These rows predate the persistence, remote-security, UI and reachability repairs above.

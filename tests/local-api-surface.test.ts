@@ -65,6 +65,27 @@ test('web: an unauthenticated GET of the app shell does not contain the API toke
   } finally { await s.close(); }
 });
 
+test('web: every path under /api answers as an API, never as the app shell', async () => {
+  const s = await serve();
+  try {
+    // The SPA fallback served index.html with status 200 for all of these, which makes
+    // a client, a monitor or a port scanner believe the endpoint exists. The remote
+    // gateway already refuses what it does not expose; this is the same policy applied
+    // to the local surface.
+    for (const path of ['/api/xevil', '/api/', '/api/invoke']) {
+      const res = await fetch(`${s.base}${path}`);
+      const body = await res.text();
+      assert.equal(res.headers.get('content-type')?.includes('html'), false, `${path} must not return html`);
+      assert.equal(body.includes('<!doctype'), false, `${path} must not be the shell`);
+      assert.ok([404, 405].includes(res.status), `${path} → ${res.status}, wanted 404 or 405`);
+    }
+    // A known route with the wrong method is 405, not 404: the route exists.
+    assert.equal(await rawGet(s.port, '/api/invoke', { host: `127.0.0.1:${s.port}` }), 405);
+    // And the routes that do exist still work.
+    assert.equal((await fetch(`${s.base}/api/health`)).status, 200);
+  } finally { await s.close(); }
+});
+
 test('web: the token delivered in a URL fragment is readable by the renderer', () => {
   const state = { location: { hash: `#${TOKEN_FRAGMENT_KEY}=abc123` } };
   assert.equal(readLocalToken(state as never), 'abc123');

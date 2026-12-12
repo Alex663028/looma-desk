@@ -1319,6 +1319,26 @@ live while disk still held the old values; a later save skipped the rows that ha
 failed, and deleted rows could reappear after restart. Seen/live state and adopted
 deletion baselines now advance only after a successful commit. Failed changes and
 deletions stay pending, while standalone `write()` keeps its compatibility commit.
+
+### 63. The local API answered unknown and wrong-method paths with the app shell
+
+Found by a second independent re-check, by asking a running server for paths nobody
+had asked it for. The gateway was fixed during this pass to stop treating `/api/xevil`
+as a static route, but the same request against the **local** server returned
+`200 text/html` and the SPA shell — and so did `GET /api/invoke`, and `/api/` itself.
+Only the exact pairs `GET /api/health` and `POST /api/invoke` were handled, and
+everything else fell through to the fallback that exists for client-side routing.
+
+The consequence is not a data leak: the shell is public and holds no token. It is that
+the surface lies. A client, a monitor or a scanner cannot tell "this endpoint exists"
+from "this is the app"; a future route added only for `POST` would silently answer
+`200` on `GET` and its own tests would pass. It also put the two halves of the product
+in disagreement about what an API path is.
+
+Now any path under `/api` answers as an API: `404` with `{"error":"not found"}` for a
+route that does not exist, `405` for a real route with the wrong method. Covered by
+`tests/local-api-surface.test.ts` ("every path under /api answers as an API, never as
+the app shell"), which fails on the previous tree.
 `tests/persistence.test.ts` uses trigger-based fault injection to prove rollback,
 unchanged-row skipping, deletion retry and restart recovery.
 
