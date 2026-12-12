@@ -9,7 +9,7 @@ import { RuntimeManager } from './runtime-manager.ts';
 import {
   CATALOG, findPackage, deriveState, parseVersion, mergeCatalog,
   planInstall, planLatestVersion, planUninstall, planVersionCheck, isSafeArgument,
-  type AgentPackage, type CatalogEntryStatus, type CommandPlan,
+  type AgentPackage, type CatalogEntryStatus,
 } from './catalog.ts';
 
 export interface CommandResult {
@@ -212,13 +212,17 @@ export class AgentInstaller {
     // anything else can shadow it.
     this.runtime = options.runtime ?? null;
     this.extraDirs = options.extraDirs ?? [];
-    // The runner is built from extraDirs so the two can never drift apart.
-    this.runnerAuto = options.runner === undefined;
-    this.runner = options.runner ?? new ProcessRunner({ extraDirs: this.extraDirs });
     this.catalog = options.catalog ?? CATALOG;
     this.lock = options.lock ?? new PackageLock();
     this.env = options.env ?? process.env;
     this.platform = options.platform ?? process.platform;
+    // The runner is built from searchDirs() so the two can never drift apart.
+    this.runnerAuto = options.runner === undefined;
+    this.runner = options.runner ?? new ProcessRunner({
+      platform: this.platform,
+      env: this.env,
+      extraDirs: this.searchDirs(),
+    });
   }
 
   /** Forgets the detected manager, e.g. after a runtime is installed or removed. */
@@ -226,6 +230,47 @@ export class AgentInstaller {
     this.managerCache = null;
     this.managerPending = null;
     this.managerEpoch += 1;
+  }
+
+  /**
+   * Directories a bare `node`/`npm` is resolved through, in order.
+   *
+   * The private runtime comes first: its bin directory holds the exact Node.js and
+   * npm the app downloaded, and a machine with no system Node has nothing else to
+   * find. The person's own directories follow, then PATH (inside ProcessRunner).
+   * This is what makes the runtime's `binDir` real rather than decorative — before
+   * it existed here, `manager()` could detect the runtime's npm by absolute path
+   * while the install itself spawned a bare `npm` that resolved to nothing.
+   */
+  searchDirs(): string[] {
+    const runtime = this.runtime?.installed()?.paths.binDir ?? null;
+    const dirs = this.extraDirs.filter((dir) => dir.trim().length > 0 && dir !== runtime);
+    return runtime ? [runtime, ...dirs] : dirs;
+  }
+
+  /**
+   * Rebuilds the search path after the private runtime changed on disk.
+   *
+   * The runner's directories are a snapshot taken at construction; a runtime
+   * downloaded after startup would otherwise only be visible to `manager()`, whose
+   * probe uses an absolute path, while every actual command still spawned the
+   * system npm or nothing at all.
+   */
+  refreshRuntime(): void {
+    if (this.runnerAuto) {
+      this.runner = new ProcessRunner({
+        platform: this.platform,
+        env: this.env,
+        extraDirs: this.searchDirs(),
+      });
+    }
+    this.resetManagerCache();
+  }
+
+  /** Points the installer at a runtime manager and refreshes the search path. */
+  setRuntime(runtime: RuntimeManager | null): void {
+    this.runtime = runtime;
+    this.refreshRuntime();
   }
 
   /**
@@ -244,11 +289,12 @@ export class AgentInstaller {
       // The rebuilt runner inherits this instance's env and platform, so a
       // re-pointed runner still resolves through the same environment the
       // installer records — otherwise the new dirs would be searched with a
-      // fresh process.env and silently diverge from this.env.
+      // fresh process.env and silently diverge from this.env. searchDirs() also
+      // keeps the private runtime's bin directory first.
       this.runner = new ProcessRunner({
         platform: this.platform,
         env: this.env,
-        extraDirs: dirs,
+        extraDirs: this.searchDirs(),
       });
     }
     // The manager was detected against the old directories; keeping it would
@@ -358,7 +404,9 @@ export class AgentInstaller {
    * which used to look like "installed but not detected".
    */
   locate(pkg: AgentPackage): { path: string | null; outsidePath: boolean; foundIn: string | null; searched: string[] } {
-    return resolveCommand(pkg.binary, this.env['PATH'] ?? '', this.platform, this.env, this.extraDirs);
+    // searchDirs(), not extraDirs: a global install run by the private runtime's
+    // npm lands in that runtime's own bin directory, which PATH does not contain.
+    return resolveCommand(pkg.binary, this.env['PATH'] ?? '', this.platform, this.env, this.searchDirs());
   }
 
   /**
@@ -513,11 +561,6 @@ export class AgentInstaller {
       };
     }
     return { ok: true, command: plan.display, detail: '已卸载', version: null };
-  }
-
-  /** The exact command a plan would run, for showing before it runs. */
-  preview(plan: CommandPlan | null): string {
-    return plan ? plan.display : '';
   }
 
   /**

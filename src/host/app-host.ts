@@ -189,7 +189,10 @@ export class AppHost {
     this.runtimeManager = config.runtimeDir
       ? new RuntimeManager({ root: config.runtimeDir, log: (step, detail) => this.log(step, detail ?? '') })
       : null;
-    if (this.runtimeManager) this.agentInstaller.runtime = this.runtimeManager;
+    // setRuntime() also re-points the search path: assigning `runtime` alone made
+    // the runtime visible to detection (which probes an absolute path) but not to
+    // the commands that actually install anything.
+    if (this.runtimeManager) this.agentInstaller.setRuntime(this.runtimeManager);
     this.catalogProblems = this.loadCatalog(config.catalogDocument, config.catalogPath);
     this.sink = new CollectingEventSink();
     this.registry = new ModelRegistry(this.clock);
@@ -514,9 +517,12 @@ export class AppHost {
 
   /** Resolves a package manager command to its absolute path, for the status card. */
   private managerPath(managerId: string): string | null {
+    // searchDirs(), not toolchainDirs: a manager that lives inside the private
+    // runtime is found through its bin directory, and the card must name the path
+    // the installer will actually execute.
     const report = resolveCommand(
       managerId, this.agentInstaller.env['PATH'] ?? '', this.agentInstaller.platform,
-      this.agentInstaller.env, this.toolchainDirs,
+      this.agentInstaller.env, this.agentInstaller.searchDirs(),
     );
     return report.path;
   }
@@ -535,12 +541,15 @@ export class AppHost {
     const nodeProbe = await this.agentInstaller.runner.run('node', ['--version'], 10_000);
     const nodeReport = resolveCommand(
       'node', this.agentInstaller.env['PATH'] ?? '', this.agentInstaller.platform,
-      this.agentInstaller.env, this.toolchainDirs,
+      this.agentInstaller.env, this.agentInstaller.searchDirs(),
     );
     const detection = await this.agentInstaller.manager();
     const found = detection.found[0];
+    // The message names everything searched, including the private runtime's bin
+    // directory; otherwise "not found" would be shown beside a path it missed.
+    const searched = this.agentInstaller.searchDirs();
     const reason = nodeProbe.notFound && !found
-      ? `node 与 npm 均未找到。已搜索目录：${this.toolchainDirs.join('；') || '（无，仅 PATH）'}。`
+      ? `node 与 npm 均未找到。已搜索目录：${searched.join('；') || '（无，仅 PATH）'}。`
       : null;
     return {
       dirs: this.toolchainDirs,

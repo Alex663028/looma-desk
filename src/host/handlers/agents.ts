@@ -119,8 +119,10 @@ export const agentsHandlers: HandlerTable = {
     h.log('runtime install start', version ?? 'latest-lts');
     const result = await h.runtimeManager.install(version);
     h.log('runtime install', result.ok ? `ok ${result.version}` : result.detail.slice(0, 200));
-    // The installer caches its manager; drop the cache so the new runtime is used.
-    h.agentInstaller.resetManagerCache();
+    // The runtime directory is new or changed: re-point the search path so the
+    // next probe and every later install resolve `node`/`npm` inside it, and drop
+    // the cached manager that was detected without it.
+    h.agentInstaller.refreshRuntime();
     return result;
   },
 
@@ -129,7 +131,9 @@ export const agentsHandlers: HandlerTable = {
     if (!h.runtimeManager) return { ok: false, detail: '当前平台不支持自带运行时。' };
     const { version } = payload as { version: string };
     const result = h.runtimeManager.remove(version);
-    h.agentInstaller.resetManagerCache();
+    // The removed runtime may have been the only toolchain; its directory must
+    // stop being searched and the cached detection must be dropped.
+    h.agentInstaller.refreshRuntime();
     return result;
   },
 

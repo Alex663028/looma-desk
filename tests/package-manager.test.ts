@@ -1,10 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   MANAGERS, findManager, fillPackage, planFor, detectManager,
 } from '../src/core/agents/package-manager.ts';
 import { parseVersion } from '../src/core/agents/catalog.ts';
-import { AgentInstaller, type CommandRunner } from '../src/core/agents/agent-installer.ts';
+import { AgentInstaller, ProcessRunner, type CommandRunner } from '../src/core/agents/agent-installer.ts';
+import { RuntimeManager } from '../src/core/agents/runtime-manager.ts';
+import { platformFor, runtimePaths, type RuntimePaths } from '../src/core/agents/runtime.ts';
 import type { AgentPackage } from '../src/core/agents/catalog.ts';
 
 // --- catalog of managers -----------------------------------------------------
@@ -224,4 +229,100 @@ test('installer: the detected manager is reported in the environment checks', as
   const checks = await installer.checkEnvironment();
   const managerCheck = checks.find((c) => c.id === 'npm');
   assert.match(managerCheck?.title ?? '', /pnpm/, 'the message must name the manager actually found');
+});
+
+// --- private runtime search path ---------------------------------------------
+
+/** A RuntimeManager stand-in that always reports one installed runtime. */
+function fakeRuntime(paths: RuntimePaths): RuntimeManager {
+  return { installed: () => ({ version: 'v22.14.0', paths }) } as unknown as RuntimeManager;
+}
+
+function posixRuntimePaths(): RuntimePaths {
+  return runtimePaths('/rt', 'v22.14.0', platformFor('linux', 'x64')!, (...parts) => parts.join('/'));
+}
+
+test('installer: the private runtime bin directory leads the search path', () => {
+  const paths = posixRuntimePaths();
+  const installer = new AgentInstaller({
+    catalog: [pkg()],
+    platform: 'linux',
+    extraDirs: [paths.binDir, '/own'],
+    runtime: fakeRuntime(paths),
+  });
+  // The runtime's directory is first and not duplicated even when it was also
+  // listed as a toolchain directory.
+  assert.deepEqual(installer.searchDirs(), [paths.binDir, '/own']);
+  assert.deepEqual(
+    (installer.runner as ProcessRunner).extraDirs,
+    [paths.binDir, '/own'],
+    'the auto-built runner searches exactly what searchDirs reports',
+  );
+  installer.setExtraDirs(['/new']);
+  assert.deepEqual(installer.searchDirs(), [paths.binDir, '/new'], 're-pointing keeps the runtime first');
+  installer.setRuntime(null);
+  assert.deepEqual(installer.searchDirs(), ['/new'], 'removing the runtime drops its directory');
+});
+
+test('installer: a runtime that appears after startup is searchable without a rebuild', () => {
+  // The host constructs the installer before the runtime may exist. The runner's
+  // directories are a snapshot, so only setRuntime()/refreshRuntime() can make a
+  // later download reach the commands that actually install anything.
+  const paths = posixRuntimePaths();
+  const installer = new AgentInstaller({ catalog: [pkg()], platform: 'linux', extraDirs: ['/own'] });
+  const before = installer.runner;
+  assert.deepEqual((before as ProcessRunner).extraDirs, ['/own']);
+  installer.setRuntime(fakeRuntime(paths));
+  assert.notEqual(installer.runner, before, 'the runner is rebuilt');
+  assert.deepEqual((installer.runner as ProcessRunner).extraDirs, [paths.binDir, '/own']);
+});
+
+test('installer: a bare node/npm runs from the private runtime when PATH has neither', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  // End to end through a real ProcessRunner: PATH points nowhere, and the only
+  // node/npm on the machine are the shims inside the runtime layout. Before the
+  // bin directory was searched, detection could see the runtime's npm by absolute
+  // path while `node --version` and `npm install` spawned bare names that resolved
+  // to nothing — so even a downloaded runtime could not install anything.
+  const root = mkdtempSync(join(tmpdir(), 'looma-rt-'));
+  const paths = runtimePaths(root, 'v22.14.0', platformFor('win32', 'x64')!, join);
+  const bin = join(root, 'node-v22.14.0-win-x64');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'node.cmd'), '@echo off\r\necho v22.14.0\r\n', 'utf8');
+  writeFileSync(join(bin, 'npm.cmd'), '@echo off\r\necho 10.9.0\r\n', 'utf8');
+
+  const env = {
+    ComSpec: process.env['ComSpec'],
+    SystemRoot: process.env['SystemRoot'],
+    PATHEXT: '.COM;.EXE;.BAT;.CMD',
+    PATH: 'C:\\looma-no-node-here',
+    TEMP: process.env['TEMP'],
+    TMP: process.env['TMP'],
+  };
+  const installer = new AgentInstaller({ catalog: [pkg()], platform: 'win32', env, runtime: fakeRuntime(paths) });
+  const outcome = await installer.install('test');
+  rmSync(root, { recursive: true, force: true });
+  assert.equal(outcome.ok, true, outcome.detail);
+  assert.equal(outcome.command, 'npm install --global test-cli');
+});
+
+test('installer: without the runtime the same machine has no usable toolchain', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  // The control for the test above: these bare names resolve through PATH only,
+  // which holds no node or npm. This proves the successful install came from the
+  // runtime's bin directory, not from the host machine's own toolchain.
+  const env = {
+    ComSpec: process.env['ComSpec'],
+    SystemRoot: process.env['SystemRoot'],
+    PATHEXT: '.COM;.EXE;.BAT;.CMD',
+    PATH: 'C:\\looma-no-node-here',
+    TEMP: process.env['TEMP'],
+    TMP: process.env['TMP'],
+  };
+  const installer = new AgentInstaller({ catalog: [pkg()], platform: 'win32', env });
+  const outcome = await installer.install('test');
+  assert.equal(outcome.ok, false);
+  assert.match(outcome.detail, /nodejs\.org/, 'the person is told where to get Node.js');
 });

@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { AppHost, HostError } from '../src/host/app-host.ts';
 import { AgentInstaller, type CommandRunner } from '../src/core/agents/agent-installer.ts';
+import { platformFor, runtimePaths } from '../src/core/agents/runtime.ts';
 import { runHeadlessSmoke } from '../src/host/main.ts';
 import { IPC_CHANNELS } from '../src/contracts/ipc.ts';
 import { generateIdentity } from '../src/core/remote/device-identity.ts';
@@ -277,6 +278,35 @@ test('host: both toolchain channels return the same ToolchainStatus shape', asyn
   assert.ok(afterSet.npm === null || /[\\/]/.test(String(afterSet.npm)), 'npm names a path');
   assert.notEqual(afterSet.npm, afterSet.npmVersion, 'path and version are different values');
   h.close();
+});
+
+test('host: a downloaded private runtime is on the installer search path', async () => {
+  // The host used to assign `agentInstaller.runtime` directly, which made the
+  // runtime visible to detection (an absolute-path probe) while every install
+  // still spawned a bare `node`/`npm` resolved only through PATH. On a machine
+  // with no system Node the downloaded runtime was therefore useless.
+  const root = mkdtempSync(join(tmpdir(), 'looma-runtime-'));
+  const spec = platformFor(process.platform, process.arch);
+  assert.ok(spec, `no runtime spec for ${process.platform}/${process.arch}`);
+  const paths = runtimePaths(root, 'v22.14.0', spec!, join);
+  mkdirSync(dirname(paths.node), { recursive: true });
+  writeFileSync(paths.node, '', 'utf8');
+
+  const h = new AppHost({ dbPath: join(root, 'state.sqlite'), runtimeDir: root });
+  const dirs = h.agentInstaller.searchDirs();
+  assert.equal(dirs[0], paths.binDir, 'the runtime bin directory leads the search path');
+  assert.ok(
+    (h.agentInstaller.runner as { extraDirs?: string[] }).extraDirs?.includes(paths.binDir),
+    'the auto-built runner searches the runtime bin directory',
+  );
+
+  // Removing it through the host must also drop the directory from the search
+  // path — it may have been the only toolchain, and a stale entry would point at
+  // a deleted folder.
+  await h.dispatch(IPC_CHANNELS.runtimeRemove, { version: 'v22.14.0' });
+  assert.ok(!h.agentInstaller.searchDirs().includes(paths.binDir), 'the removed runtime is dropped');
+  h.close();
+  rmSync(root, { recursive: true, force: true });
 });
 
 test('host: a manager probe that finishes after setExtraDirs is not cached', async () => {
