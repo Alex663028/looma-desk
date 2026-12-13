@@ -1564,3 +1564,59 @@ the app.
   `pnpm run verify:release` **PASS**, exit 0 on the clean checkout, including the
   13/13 checksum and 22/22 bundle gates, and the sealed packaged smoke probe passes.
 
+## 2026-12-13 — independent final audit (`codex`)
+
+This pass re-read the store, runtime download and release gates end to end, then fixed
+the three gaps ALEX named plus the POSIX-tar gap found in the previous review.
+
+**pnpm/yarn global installs were not actually private.** `--prefix` is npm-only, so on a
+pnpm or yarn machine the CLI went into that manager's per-user global store. The plan now
+carries per-command environment: pnpm gets `PNPM_HOME=<runtime>/pnpm`, and install
+also gets `--global-bin-dir=<runtime>/pnpm/bin`; yarn gets
+`YARN_GLOBAL_FOLDER=<runtime>/yarn-global` and `YARN_PREFIX=<runtime>`. Real execution
+found two details the plan alone would have missed: pnpm 10/11 refuses a command with
+`ERR_PNPM_GLOBAL_BIN_DIR_NOT_IN_PATH` unless the bin directory is on PATH, and
+`pnpm remove --global` rejects `--global-bin-dir`. The flag is therefore install-only.
+The first implementation pointed install at `<runtime>/bin`; removal then fell back to
+`PNPM_HOME/bin`, failed its PATH check, and left a stale shim. Both operations now use
+`<runtime>/pnpm/bin`, while a per-call PATH prepend makes it visible. Yarn was verified
+with a local tarball: the shim lands in `<runtime>/bin`. Uninstall removes a manager home
+only when no package remains; yarn's shared `<runtime>/bin` is removed only when empty.
+Global package operations now share one `global-package-tree` lock, not one lock per
+package, because they write one tree.
+
+**Archive validation now reasons about content, not just names.** `validateRuntimeEntries`
+allows only relative symlinks that resolve inside the runtime root, and refuses absolute
+or escaping symlinks, hardlinks, devices and unknown entry types; it rejects invalid
+sizes, caps the summed uncompressed size at 1 GiB and the entry count at 200,000. The ZIP
+reader reports type/size and supports only stored/deflated entries with bounded
+inflation; it rejects ZIP64 and exotic methods. POSIX tar is parsed in-process (checksum,
+GNU long names, pax, global pax) with a capped gzip expansion, so the extractor runs
+only after the same validation for both formats. This closes the previous review finding
+that the `tar -xzf` path never called `validateRuntimeEntries`, and rejects a global pax
+header that would silently change every following entry's path or size.
+
+**Build provenance is machine-checked.** `scripts/build-info.mjs` writes
+`dist/build-info.json` with `schema`, product, version, commit, tree, dirty,
+`statusHash` and `builtAt`. `build:main:release` passes `--require-clean`, so a dirty
+tree cannot produce a release build. electron-builder puts the document inside the asar
+and in `resources/`; `verify:release` requires a clean checkout, compares the commit
+and tree with HEAD, and compares the zip's `resources/build-info.json` and
+`resources/app.asar` byte-for-byte with the unpacked tree. Proving "these bytes came
+from this tree" no longer depends on a person grepping `app.asar`.
+
+Verification of this pass:
+
+- `pnpm run verify`: **PASS**, exit 0 — compliance over **228 files / 15 dependencies /
+  8 built-in agent catalog entries**, runtime, **698/698 tests**, five TypeScript
+  projects and the icon gate.
+- Targeted suites: `node --test tests/package-manager.test.ts tests/runtime.test.ts
+  tests/build-info.test.ts` — **73/73 passed**, including real pnpm/yarn layout
+  assertions, bounded cleanup, global pax rejection and the build-info document.
+- `pnpm run verify:source`: **PASS** after these changes — the source gate plus
+  `vite build`, `build:main` and the bundle gate.
+- Packaging is performed only from the commit containing this section. The authoritative
+  artifact hashes are `release/SHA256SUMS.txt`, regenerated from those bytes; they are
+  not copied into this tracked document because rebuilding the same commit changes them.
+  `pnpm run verify:release` is the acceptance gate and records the packaged
+  `build-info.json` it checked.

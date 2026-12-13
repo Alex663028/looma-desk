@@ -12,12 +12,53 @@ TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3)
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
 
-## 2026-12-13 — store, models and runtime follow-up (source commit `21a505c`)
+## 2026-12-13 — final independent audit (commit containing this file)
+
+This section records the final audit pass: archive content validation (including the POSIX
+tar path), private-runtime pinning for pnpm and yarn, machine-checked build provenance, and
+the regressions those changes required. It supersedes the evidence below for the current
+tree. The current `release/` is built only from the commit containing this section.
+
+| Check | Command | Result |
+|---|---|---|
+| Compliance | `node scripts/compliance-check.mjs` | **PASS** — 228 files scanned, 15 declared dependencies attested, 8 built-in agent catalog entries |
+| Complete source gate | `pnpm run verify` | **PASS**, exit 0 — compliance, runtime, 698 tests, five typechecks and icon |
+| Isolated behaviour suite | `node --test tests/*.test.ts` | **PASS — 698 tests, 698 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo** |
+| Typechecks | five `tsc --noEmit` projects in `verify` | **PASS** — `base`, `renderer`, `desktop`, `electron` (CJS host) and `node` (ESM entry points) |
+| Targeted regressions | `node --test tests/package-manager.test.ts tests/runtime.test.ts tests/build-info.test.ts` | **PASS — 73 tests, 73 passed**, covering real pnpm/yarn layouts, cleanup boundaries, global pax rejection and the build-info document |
+| Source + compiled bundles | `pnpm run verify:source` | **PASS**, exit 0 — the source gate plus `vite build`, `build:main` and the source bundle checks; packaged and artifact checks are SKIP until `release/` is built |
+
+The suite grew from 680 to 698 tests. The new cases assert the pnpm install flag and
+remove behaviour separately, the per-command PATH prepend, pnpm/yarn home cleanup with a
+remaining package and with a remaining shim, safe relative symlink acceptance plus
+absolute/escaping-link refusal, the 1 GiB and 200,000-entry ceilings, global pax
+rejection, and the build-info document's bytes.
+
+**Release acceptance is a post-commit step.** From the clean commit containing this
+section the sequence is:
+
+```sh
+pnpm run dist:release
+node scripts/checksum-release.mjs --require-all
+pnpm run verify:release
+```
+
+`build:main:release` passes `--require-clean` to `scripts/build-info.mjs`, so a dirty tree
+cannot produce a release build. The resulting `dist/build-info.json` records the commit,
+tree, dirty flag, status hash and build time, and is embedded both in the asar and in
+`resources/`. `verify:release` requires a clean checkout, matches the packaged commit and
+tree with HEAD, checks the zip's `resources/build-info.json` and `resources/app.asar`
+byte-for-byte against the unpacked tree, then runs the strict bundle and checksum gates.
+The authoritative artifact hashes are `release/SHA256SUMS.txt`, generated from the bytes
+actually produced. They are not copied into this tracked file because rebuilding the same
+commit changes the bytes.
+
+## 2026-12-13 — store, models and runtime follow-up (source commit `21a505c`, historical)
 
 This section records the follow-up pass that acts on audit items 1–4 from seq 69 and the
-store-state defects found in the same review. The source commit is `21a505c`; the docs
-commits after it are evidence-only. **The current `release/` belongs to this tree.** It
-supersedes the artifact hashes in every section below.
+store-state defects found in the same review. The source commit is `21a505c`. It is
+historical: the release now belongs to the commit containing the final-audit section
+above, and the artifact hashes below are superseded by `release/SHA256SUMS.txt`.
 
 | Check | Command | Result |
 |---|---|---|
@@ -28,7 +69,7 @@ supersedes the artifact hashes in every section below.
 | Source + compiled bundles | `pnpm run verify:source` | **PASS**, exit 0 — compliance, runtime, 680 tests, five typechecks, icon, `vite build` (396.55 kB renderer bundle), `build:main` (1224 KB) and the bundle gate 22/22 |
 | Packaging | `pnpm run dist:release` | **PASS**, exit 0 — `Looma Desk-0.5.0-x64.zip` 153,745,291 B, `Looma Desk-0.5.0-x64.exe` (NSIS) 121,740,994 B, `Looma Desk-0.5.0-portable.exe` 110,722,952 B |
 | Manifest | `node scripts/checksum-release.mjs --require-all` | **PASS** — three entries, LF, no BOM |
-| Clean-checkout release gate | `pnpm run verify:release` | **PASS**, exit 0 — clean checkout, 13/13 checksum checks and 22/22 bundle checks, no SKIPs. The evidence-only documentation commits after `21a505c` change no packaged file, and the same gate re-passes at the current tree |
+| Clean-checkout release gate | `pnpm run verify:release` | **PASS**, exit 0 — clean checkout, 13/13 checksum checks and 22/22 bundle checks, no SKIPs. This result applies to the `21a505c` build described in this historical section |
 | Packaged smoke | `release/win-unpacked/Looma Desk.exe` with `LOOMA_SMOKE=1` | **PASS** — `SMOKE PASS`, `packaged true`, host + web server started, renderer served from `resources/renderer` |
 
 `release/SHA256SUMS.txt` for this build:

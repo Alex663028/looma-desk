@@ -3,24 +3,28 @@
 What this is, how to run it, what has been verified, and what is honestly not done.
 
 - **Product:** Looma Desk — a local-first desktop control plane for a team of AI agents.
-- **Repository:** repair pass on branch `main`; the last source commit is `21a505c` (store,
-  models, runtime and docs follow-up), after `93a50ee` (UI probe fixes), `9e46c98` (local
-  API) and `5e826dd` (sequential repair), followed by evidence-only documentation commits;
-  232 tracked files. The working tree is clean, so the artifact rebuild below belongs to a
-  commit rather than to a scratch tree. Tag `pre-fix-snapshot` is the tree as received.
-- **Code:** 130 source files / 21,722 non-blank lines · 46 test files / 11,526 non-blank lines.
-- **Tests:** 680 run, 680 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-13) ·
+- **Repository:** repair pass on branch `main`. The source of the current artifacts is the
+  commit that contains this file (`git rev-parse HEAD`); it adds archive hardening,
+  private-runtime pinning for pnpm/yarn and build provenance on top of `21a505c`, after
+  `93a50ee` (UI probe fixes), `9e46c98` (local API) and `5e826dd` (sequential repair).
+  235 tracked files; the working tree is clean when the release build runs. Tag
+  `pre-fix-snapshot` is the tree as received.
+- **Code:** 130 source files · 47 test files.
+- **Tests:** 698 run, 698 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-13) ·
   five TypeScript projects typecheck clean (`base`, `renderer`, `desktop`, `electron`/host,
   and `node` for the two ESM entry points).
 - **Runtime:** state needs `node:sqlite` — Node 24 for source runs, Electron 45.4.1
   (Node 24.22.3) for the desktop app; `node scripts/verify-runtime.mjs` proves both.
 - **Compliance:** `docs/compliance/EVIDENCE.md` maps every claim to the command that
   reproduces it; the legal items that remain are listed there too.
-- **Artifacts:** `release/` holds a build of the committed code — `dist:release` was re-run on
-  2026-12-13 from `21a505c` and `SHA256SUMS.txt` was regenerated from those bytes. All three
-  Windows distributables exist by exact name, the strict bundle gate, the strict checksum
-  gate and the full clean-checkout `pnpm run verify:release` pass. They are still
-  **unsigned**, and `verify:live` is still unrun (paid keys, physical phone).
+- **Artifacts:** `release/` is built only from the commit containing this file.
+  `dist:release` refuses a dirty tree and records the commit/tree in
+  `dist/build-info.json`; `verify:release` compares that record with HEAD and proves the
+  zip's build-info and `app.asar` are byte-identical to the unpacked tree. All three
+  Windows distributables exist by exact name, and the bundle, checksum and clean-checkout
+  gates pass. They are still **unsigned**, and `verify:live` is still unrun (paid keys,
+  physical phone). The authoritative hashes are in `release/SHA256SUMS.txt`, regenerated
+  from the actual bytes; they are intentionally not copied into this tracked document.
 
 ---
 
@@ -39,20 +43,20 @@ For the desktop shell, `pnpm run desktop` builds the renderer and main process, 
 launches Electron. Use `packaging/launch-compat.cmd` on the reference Windows machine to
 clear inherited `ELECTRON_RUN_AS_NODE=1` and stale certificate variables first.
 
-The distributables in `release/` — `Looma Desk-0.5.0-portable.exe` (106 MB),
-`Looma Desk-0.5.0-x64.zip` (147 MB) and `Looma Desk-0.5.0-x64.exe` (116 MB) — were rebuilt
-from commit `21a505c` on 2026-12-13 and pass the strict gate in §4; the freshly built
-unpacked tree re-passed the sealed smoke probe. The ZIP and portable executables were
-booted and smoke-passed in earlier rounds of this tree's ancestry; the boot probes for
-these exact bytes are listed in `VERIFICATION.md`.
-`release/win-unpacked/` is intermediate, git-ignored build output, not a deliverable.
+The distributables in `release/` — `Looma Desk-0.5.0-portable.exe`,
+`Looma Desk-0.5.0-x64.zip` and `Looma Desk-0.5.0-x64.exe` — are built from the commit that
+contains this document and must pass the strict gate in §4 before they are shipped.
+`dist:release` writes `dist/build-info.json`, embeds it in the asar and `resources/`, and
+`verify:release` compares it with HEAD plus the zip's `app.asar` bytes. The freshly built
+unpacked tree is smoke-probed; boot probes for the exact ZIP/portable/installer bytes are
+run after packaging and recorded with the release. `release/win-unpacked/` is
+intermediate, git-ignored build output, not a deliverable.
 
-Their SHA-256 values (`release/SHA256SUMS.txt`):
+The authoritative SHA-256 values are generated from the bytes actually produced:
 
-```
-bf8de41a7f50a085f9bacbe9adc5d2e6964c2acfcb0eaddfeb90396550de69dd  Looma Desk-0.5.0-x64.exe
-64df14651cda6f9f7024775075f861ee812ecc2cd1acf6793c0736a8ec8cb4ef  Looma Desk-0.5.0-x64.zip
-be20957b3f9af9a4c821492324dc35af9750add160f44ebc6605de71f12478c1  Looma Desk-0.5.0-portable.exe
+```sh
+node scripts/checksum-release.mjs --require-all
+# see release/SHA256SUMS.txt
 ```
 
 Rebuilding the same commit produces different bytes and therefore different hashes — the
@@ -122,13 +126,14 @@ Commands and dated evidence are in [VERIFICATION.md](VERIFICATION.md).
 
 | Claim | Current evidence |
 |---|---|
-| Source gate | `pnpm run verify` — **PASS**: compliance over 223 files / 15 declared dependencies / 8 built-in agent catalog entries; runtime; isolated tests; five typechecks; icon |
-| Behaviour suite | **680/680 passed**, 0 failed/skipped/cancelled/todo |
+| Source gate | `pnpm run verify` — **PASS**: compliance over 228 files / 15 declared dependencies / 8 built-in agent catalog entries; runtime; 698/698 tests; five typechecks; icon |
+| Behaviour suite | **698/698 passed**, 0 failed/skipped/cancelled/todo |
 | Persistence safety | Fault-injected SQLite transactions, unchanged-row snapshots, adopted deletion baselines and restart recovery tests pass |
 | Remote boundary | Canonical Ed25519 keys, session/device binding, signed-request shape and timestamp checks, nonce replay rejection, capability denial, revocation, proof throttling and audit coverage pass |
 | UI and reachability | Store-level asynchronous feedback, draft preservation, centralized navigation, locale wiring, diagnostics redaction, mobile refresh and stable error-code recovery pass |
-| Store and runtime safety | npm global installs target an explicit, probed prefix; archive entry names are validated before extraction; draft provider tests never persist a key |
-| Compiled bundles and final artifacts | **PASS** — `pnpm run verify:source` exit 0 (compliance 223/15/8, 680/680 tests, five typechecks, icon, main bundle 1224 KB, renderer 396.55 kB, bundle gate 22/22); `pnpm run dist:release` rebuilt all three artifacts; strict bundle, checksum and full `verify:release` gates PASS; the sealed packaged smoke probe passes (`SMOKE PASS`, host + web server started, renderer served). Installer/portable boot probes from `5e826dd` remain the last end-to-end evidence for those targets |
+| Store and runtime safety | npm global installs target an explicit, probed prefix; pnpm and yarn are pinned to the private runtime with per-command env and PATH; archive entries must stay under the expected root and may only be regular files, directories or relative symlinks resolving inside it, with a 1 GiB / 200,000-entry ceiling; POSIX tar metadata is parsed and validated in-process; draft provider tests never persist a key |
+| Compiled bundles | **PASS** — `pnpm run verify:source` exit 0: compliance 228/15/8, 698/698 tests, five typechecks, icon, `vite build`, `build:main`; the source bundle checks pass, while packaged and artifact checks are SKIP until `release/` is built |
+| Final artifacts and provenance | Built only after this file is committed: `pnpm run dist:release` → `node scripts/checksum-release.mjs --require-all` → `pnpm run verify:release`. The gate requires a clean checkout, matches `build-info.json` commit/tree to HEAD, checks the zip's build-info and `app.asar` byte-for-byte, then runs the strict bundle/checksum gates. Exact hashes: `release/SHA256SUMS.txt` |
 
 Historical live-model, TLS, packaged-window and installer observations remain in
 `VERIFICATION.md`, but they belong to the builds named there. They are not final-tree
@@ -139,9 +144,10 @@ acceptance evidence.
 ## 5. What is not done
 
 1. **Nothing is published and no release tag exists.** The artifacts are built, checksummed
-   and gated on the release machine (from commit `21a505c`), but there is no `v0.5.x` tag for
-   this pass and nothing has been uploaded. Because electron-builder output is not
-   reproducible, the uploaded bytes must be the ones the shipped `SHA256SUMS.txt` describes.
+   and gated on the release machine from the commit containing this file, but there is no
+   `v0.5.x` tag for this pass and nothing has been uploaded. Because electron-builder output
+   is not reproducible, the uploaded bytes must be the ones the shipped
+   `SHA256SUMS.txt` describes; `build-info.json` records which tree produced them.
 2. **No human click-through of this tree.** Smoke mode proves Electron main/CommonJS loading,
    database/host startup, HTTP startup and renderer serving, and was re-run on the extracted
    ZIP and the installed app. The installed build was then launched normally: it created its
@@ -178,7 +184,7 @@ This is an independent implementation. The capability specification was frozen i
 
 - `scripts/compliance-check.mjs` fails on forbidden identifiers, unattested or disallowed
   dependencies, missing records, or a built-in catalogue entry the product may not point
-  people at. The current gate passes over 223 files, 15 declared dependencies and eight
+  people at. The current gate passes over 228 files, 15 declared dependencies and eight
   catalogue entries.
 - `scripts/similarity-check.mjs --against <upstream-tree>` provides byte-identity and
   shared-shingle evidence for an after-the-fact review; it is not run while writing code.
