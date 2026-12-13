@@ -3,8 +3,9 @@ import { IPC_CHANNELS } from '../../contracts/ipc.ts';
 import type { Identifier } from '../../contracts/domain.ts';
 import { ModelError, type WireProtocol } from '../../core/models/types.ts';
 import { probeProvider } from '../../core/models/chat-client.ts';
-import { discoverModels, type DiscoveryProtocol } from '../../core/models/discovery.ts';
-import { PROVIDER_PRESETS } from '../../core/models/registry.ts';
+import { discoverModels, normaliseBaseUrl, type DiscoveryProtocol } from '../../core/models/discovery.ts';
+import { PROVIDER_PRESETS, isLoopback } from '../../core/models/registry.ts';
+import type { ProviderConfig } from '../../core/models/types.ts';
 import type { AppHost } from '../app-host.ts';
 import type { HandlerTable } from './registry.ts';
 
@@ -67,11 +68,56 @@ export const modelHandlers: HandlerTable = {
     return { removed, releasedCredentialRef: releasedRef };
   },
 
-  [IPC_CHANNELS.providerTest]: (host, payload) => {
+  [IPC_CHANNELS.providerTest]: async (host, payload) => {
     const h = host as AppHost;
-    const p = payload as { providerId: Identifier; model: string };
-    const provider = h.registry.getProvider(p.providerId);
-    return probeProvider(h.chatClient, provider, p.model);
+    const p = payload as {
+      providerId?: Identifier;
+      model: string;
+      baseUrl?: string;
+      apiKey?: string;
+      credentialRef?: string | null;
+      protocol?: string;
+    };
+    const model = (p.model ?? '').trim();
+    if (!model) {
+      return { ok: false, detail: 'configuration: Model id is required.', latencyMs: 0, priceKnown: false };
+    }
+    // A saved provider tests through exactly the same path as a real turn: its
+    // stored key is resolved by the client and never crosses the renderer again.
+    if (p.providerId) {
+      const provider = h.registry.getProvider(p.providerId);
+      return probeProvider(h.chatClient, provider, model);
+    }
+    // Draft test: URL + key typed into the add form, nothing saved. The URL goes
+    // through the same policy as discovery and registry writes, so the test can
+    // never reach an endpoint that saving would refuse.
+    let baseUrl: string;
+    try {
+      baseUrl = normaliseBaseUrl(p.baseUrl ?? '');
+    } catch (error) {
+      const detail = describeDiscoveryError(error);
+      return { ok: false, detail, latencyMs: 0, priceKnown: false };
+    }
+    const local = isLoopback(baseUrl);
+    let apiKey = (p.apiKey ?? '').trim() || undefined;
+    if (!apiKey && p.credentialRef) apiKey = h.credentials.get(p.credentialRef) ?? undefined;
+    if (!apiKey && !local) {
+      return { ok: false, detail: 'no-credential: A key is required to test this provider.', latencyMs: 0, priceKnown: false };
+    }
+    const provider: ProviderConfig = {
+      id: 'draft',
+      label: new URL(baseUrl).hostname || 'draft',
+      protocol: p.protocol === 'anthropic-messages' ? 'anthropic-messages' : 'openai-chat',
+      baseUrl,
+      credentialRef: null,
+      headers: {},
+      // A form test is interactive: answer within a few seconds rather than
+      // holding a spinner for a provider's full turn timeout.
+      timeoutMs: 20_000,
+      local,
+      createdAt: 0,
+    };
+    return probeProvider(h.chatClient, provider, model, undefined, apiKey);
   },
 
   [IPC_CHANNELS.modelList]: (host, payload) => {

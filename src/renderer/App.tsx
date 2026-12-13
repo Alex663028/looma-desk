@@ -421,6 +421,7 @@ export function App(): React.ReactElement {
               onSetKey={(ref, secret) => store.setKey(ref, secret)}
               onClearKey={(ref) => { void store.clearKey(ref); }}
               onTest={(pid, m) => { void store.testProvider(pid, m); }}
+              onTestDraft={(input) => store.testProviderDraft(input)}
               onBind={(aid, pid, m) => { void store.bindModel(aid, pid, m); }}
               onDiscover={(input) => store.discoverModels(input)}
             />

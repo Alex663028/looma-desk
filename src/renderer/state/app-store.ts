@@ -568,6 +568,25 @@ export class AppStore {
     }
   }
 
+  /**
+   * Tests the add-form draft (URL + key typed but not saved).
+   *
+   * Deliberately does not touch the global `busy` flag or `modelTest`: this is a
+   * local form action with its own spinner, same as discovery. The returned value
+   * is for the panel, not the global notice area.
+   */
+  async testProviderDraft(input: {
+    baseUrl: string; apiKey?: string; credentialRef?: string | null;
+    protocol?: string; model: string;
+  }): Promise<{ ok: boolean; detail: string }> {
+    try {
+      const r = await this.invoke(IPC_CHANNELS.providerTest, input) as { ok: boolean; detail: string; latencyMs: number };
+      return { ok: r.ok, detail: `${r.detail} (${r.latencyMs}ms)` };
+    } catch (e) {
+      return { ok: false, detail: errorMessage(e) };
+    }
+  }
+
   async bindModel(agentId: Identifier, providerId: Identifier | null, model: string | null): Promise<void> {
     try {
       await this.invoke(IPC_CHANNELS.agentBindModel, { agentId, providerId, model });

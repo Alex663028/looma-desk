@@ -84,6 +84,7 @@ export function ModelsPanel({
   onSetKey,
   onClearKey,
   onTest,
+  onTestDraft,
   onBind,
   onDiscover,
 }: {
@@ -103,6 +104,11 @@ export function ModelsPanel({
   onSetKey: (ref: string, secret: string) => void | Promise<unknown>;
   onClearKey: (ref: string) => void;
   onTest: (providerId: Identifier, model: string) => void;
+  /** Tests a form draft (URL + key, nothing saved) with one short request. */
+  onTestDraft: (input: {
+    baseUrl: string; apiKey?: string; credentialRef?: string | null;
+    protocol?: string; model: string;
+  }) => Promise<{ ok: boolean; detail: string }>;
   onBind: (agentId: Identifier, providerId: Identifier | null, model: string | null) => void;
   onDiscover: (input: {
     baseUrl?: string; apiKey?: string; credentialRef?: string | null;
@@ -128,6 +134,10 @@ export function ModelsPanel({
   const [discovered, setDiscovered] = React.useState<DiscoveredModels | null>(null);
   const [selectedModels, setSelectedModels] = React.useState<Set<string>>(new Set());
   const [discovering, setDiscovering] = React.useState(false);
+  /** The model a draft connection test should call. */
+  const [draftModel, setDraftModel] = React.useState('');
+  const [draftTest, setDraftTest] = React.useState<{ ok: boolean; detail: string } | null>(null);
+  const [testingDraft, setTestingDraft] = React.useState(false);
   /** Per-provider fetches, so one row's spinner does not disable another. */
   const [providerFetches, setProviderFetches] = React.useState<Record<string, {
     loading: boolean; error: string | null; models: string[];
@@ -160,12 +170,17 @@ export function ModelsPanel({
   const keyStored = credentialStatus?.refs.includes(credRef) ?? false;
   // A loopback runtime (Ollama, LM Studio) needs no key; anything else does.
   const canFetch = baseUrl.trim().length > 0 && (effectiveLocal || secret.trim().length > 0 || keyStored);
+  // Fetching gives a candidate model for the test; typing one also works, so a
+  // person can test before (or without) listing.
+  const draftTestModel = draftModel.trim() || discovered?.models[0] || '';
+  const canTestDraft = canFetch && draftTestModel.length > 0;
 
   function applyPreset(id: string): void {
     setPresetId(id);
     setDiscovered(null);
     setSelectedModels(new Set());
     setFormError(null);
+    setDraftTest(null);
     if (id === CUSTOM_PRESET_ID) {
       setLabel('');
       setBaseUrl('');
@@ -239,9 +254,35 @@ export function ModelsPanel({
         return;
       }
       setDiscovered(result);
+      if (result.models[0]) setDraftModel((current) => current || result.models[0]!);
       if (isCustom && protocol === 'auto') setProtocol(result.protocol);
     } finally {
       setDiscovering(false);
+    }
+  }
+
+  /**
+   * Tests the form's URL + key against one model, before anything is saved.
+   *
+   * The key travels to the host only for this request; the panel never stores or
+   * echoes it. A success here says the endpoint, the key and the model id all work.
+   */
+  async function testDraft(): Promise<void> {
+    if (testingDraft || !draftTestModel) return;
+    setDraftTest(null);
+    setFormError(null);
+    setTestingDraft(true);
+    try {
+      const result = await onTestDraft({
+        baseUrl: baseUrl.trim(),
+        apiKey: secret.trim() || undefined,
+        credentialRef: secret.trim() ? undefined : credRef,
+        protocol: isCustom ? effectiveProtocol : preset?.protocol,
+        model: draftTestModel,
+      });
+      setDraftTest(result);
+    } finally {
+      setTestingDraft(false);
     }
   }
 
@@ -544,6 +585,34 @@ export function ModelsPanel({
               ))}
             </div>
           </div>
+        )}
+        <Field
+          label={t('models.testModel')}
+          hint={t('models.testModelHint')}
+        >
+          <input
+            className="input"
+            value={draftModel}
+            onChange={(e) => { setDraftModel(e.target.value); setDraftTest(null); }}
+            placeholder={discovered?.models[0] ?? 'gpt-4o-mini'}
+          />
+        </Field>
+        <Toolbar>
+          {/* Proves the URL and key can actually answer before any of it is saved;
+              the request is one short prompt and bills a handful of tokens at most. */}
+          <Button
+            variant="secondary"
+            disabled={testingDraft || !canTestDraft}
+            onClick={() => { void testDraft(); }}
+          >
+            {testingDraft ? t('models.testing') : t('models.test')}
+          </Button>
+          <span className="hint">{t('models.testHint')}</span>
+        </Toolbar>
+        {draftTest && (
+          <p className={`hint ${draftTest.ok ? '' : 'hint--danger'}`} role={draftTest.ok ? undefined : 'alert'}>
+            {draftTest.ok ? t('models.testOk') : t('models.testFailed')}: {draftTest.detail}
+          </p>
         )}
         <Toolbar>
           <Button

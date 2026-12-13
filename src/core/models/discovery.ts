@@ -232,7 +232,11 @@ export function parseModelIds(payload: unknown): string[] {
   return ids;
 }
 
-function normaliseBaseUrl(raw: string): string {
+/**
+ * Validates and canonicalises a provider URL. Shared with the draft connection
+ * test so a URL that discovery refuses cannot be reached by another door.
+ */
+export function normaliseBaseUrl(raw: string): string {
   let parsed: URL;
   try {
     parsed = new URL(raw.trim());

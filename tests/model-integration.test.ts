@@ -276,6 +276,23 @@ test('probe: reports ok and latency against a live endpoint', async () => {
   await fake.close();
 });
 
+test('probe: a one-off apiKey overrides the store and is never persisted', async () => {
+  const rec: Recorder = { requests: [] };
+  const fake = await startFakeProvider('openai', rec);
+  const creds = new MemoryCredentialStore();
+  const client = new ChatClient({ credentials: creds });
+  const r = new ModelRegistry();
+  // The provider names a ref that does not resolve: without the override this
+  // would fail closed with no-credential, before any request.
+  const p = r.addProvider({ label: 'Draft', protocol: 'openai-chat', baseUrl: fake.url, credentialRef: 'absent', local: true });
+  const result = await probeProvider(client, p, 'gpt-4o-mini', null, 'sk-typed-now');
+  assert.equal(result.ok, true, result.detail);
+  assert.equal(rec.requests[0]?.auth, 'Bearer sk-typed-now');
+  assert.deepEqual(creds.list(), [], 'the one-off key must not land in the credential store');
+  assert.equal(rec.requests[0]?.body['max_tokens'], 8);
+  await fake.close();
+});
+
 test('adapter: model adapter satisfies the AgentAdapter contract', async () => {
   const rec: Recorder = { requests: [] };
   const fake = await startFakeProvider('openai', rec);

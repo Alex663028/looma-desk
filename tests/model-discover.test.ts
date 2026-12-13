@@ -325,3 +325,54 @@ test('discover over the host: failures come back as values, never as an empty su
     assert.match(result.detail, /^auth:/);
   } finally { await server.close(); host.close(); }
 });
+
+test('providerTest over the host: a draft URL + key is tested without saving either', async () => {
+  const server = await startServer((_req, res) => {
+    sendJson(res, 200, {
+      model: 'gpt-4o-mini',
+      choices: [{ message: { content: 'pong' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 5, completion_tokens: 1 },
+    });
+  });
+  const host = new AppHost({ dbPath: ':memory:' });
+  try {
+    const result = await host.dispatch(IPC_CHANNELS.providerTest, {
+      baseUrl: server.url, apiKey: 'sk-typed-now', protocol: 'openai-chat', model: 'gpt-4o-mini',
+    }) as { ok: boolean; detail: string };
+    assert.equal(result.ok, true, result.detail);
+    assert.equal(server.seen[0]?.authorization, 'Bearer sk-typed-now');
+    assert.equal(server.seen[0]?.url, '/v1/chat/completions');
+    // Nothing was written: no provider row, no key.
+    assert.equal(host.registry.listProviders().length, 0);
+    assert.deepEqual(host.credentials.list(), []);
+  } finally { await server.close(); host.close(); }
+});
+
+test('providerTest over the host: a draft never reaches a URL saving would refuse', async () => {
+  let calls = 0;
+  const server = await startServer((_req, res) => { calls += 1; res.destroy(); });
+  const host = new AppHost({ dbPath: ':memory:' });
+  try {
+    // Plain http to a non-loopback host is rejected by the same policy that
+    // guards discovery and registry writes, before any socket is opened.
+    const result = await host.dispatch(IPC_CHANNELS.providerTest, {
+      baseUrl: 'http://example.com/v1', apiKey: 'sk-x', protocol: 'openai-chat', model: 'm',
+    }) as { ok: boolean; detail: string };
+    assert.equal(result.ok, false);
+    assert.match(result.detail, /^configuration:/);
+    assert.equal(calls, 0);
+    // A remote draft without a key is a credential refusal, not a request.
+    const noKey = await host.dispatch(IPC_CHANNELS.providerTest, {
+      baseUrl: 'https://example.com/v1', protocol: 'openai-chat', model: 'm',
+    }) as { ok: boolean; detail: string };
+    assert.equal(noKey.ok, false);
+    assert.match(noKey.detail, /^no-credential:/);
+    // An empty model id is rejected before any work.
+    const noModel = await host.dispatch(IPC_CHANNELS.providerTest, {
+      baseUrl: server.url, apiKey: 'sk-x', model: '   ',
+    }) as { ok: boolean; detail: string };
+    assert.equal(noModel.ok, false);
+    assert.match(noModel.detail, /^configuration:/);
+    assert.equal(calls, 0);
+  } finally { await server.close(); host.close(); }
+});

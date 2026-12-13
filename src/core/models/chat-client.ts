@@ -23,6 +23,11 @@ export interface CallOptions {
   retryDelayMs?: number;
   /** Model-specific declared price; overrides the global table for accounting. */
   price?: PriceEntry | null;
+  /**
+   * A one-off key for this call only, used by a draft connection test before any
+   * provider exists. It overrides the store lookup and is never persisted.
+   */
+  apiKey?: string;
 }
 
 export class ChatClient {
@@ -36,13 +41,15 @@ export class ChatClient {
     this.clock = options.clock ?? (() => Date.now());
   }
 
-  private authHeader(provider: ProviderConfig): Record<string, string> {
+  private authHeader(provider: ProviderConfig, apiKey?: string): Record<string, string> {
     const headers: Record<string, string> = { 'content-type': 'application/json' };
-    if (provider.credentialRef) {
-      const secret = this.credentials.get(provider.credentialRef);
-      if (!secret) {
-        throw new ModelErrorClass('no-credential', `no credential stored for ${provider.credentialRef}`);
-      }
+    // An explicit one-off key (a draft test) wins over the store; without one the
+    // saved credential ref is resolved exactly as before.
+    const secret = apiKey ?? (provider.credentialRef ? this.credentials.get(provider.credentialRef) : null);
+    if (provider.credentialRef && !secret) {
+      throw new ModelErrorClass('no-credential', `no credential stored for ${provider.credentialRef}`);
+    }
+    if (secret) {
       if (provider.protocol === 'anthropic-messages') {
         headers['x-api-key'] = secret;
         headers['anthropic-version'] = '2023-06-01';
@@ -101,7 +108,7 @@ export class ChatClient {
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       try {
-        const response = await this.once(provider, request, options.signal, options.price);
+        const response = await this.once(provider, request, options.signal, options.price, options.apiKey);
         if (abandonedInputTokens > 0) {
           const hint = provider.protocol === 'anthropic-messages' ? 'anthropic' : 'openai';
           const extra = costOf(request.model, abandonedInputTokens, 0, hint, options.price ?? null);
@@ -135,11 +142,12 @@ export class ChatClient {
     request: ChatRequest,
     signal?: AbortSignal,
     price?: PriceEntry | null,
+    apiKey?: string,
   ): Promise<ChatResponse> {
     // Cancellation wins even over credential validation: a pre-cancelled call
     // must not inspect secrets or start a request.
     if (signal?.aborted) throw new ModelErrorClass('cancelled', 'request cancelled', false);
-    const headers = this.authHeader(provider);
+    const headers = this.authHeader(provider, apiKey);
     const controller = new AbortController();
     let timedOut = false;
     const timeout = setTimeout(() => {
@@ -348,12 +356,18 @@ export class ChatClient {
   }
 }
 
-/** Probes a provider without spending many tokens: asks for a 1-token answer. */
+/**
+ * Probes a provider without spending many tokens: asks for a short answer.
+ *
+ * `apiKey` is for testing a form draft that has not been saved: the key is used
+ * for this one request and never written anywhere.
+ */
 export async function probeProvider(
   client: ChatClient,
   provider: ProviderConfig,
   model: string,
   price?: PriceEntry | null,
+  apiKey?: string,
 ): Promise<{ ok: boolean; detail: string; latencyMs: number; priceKnown: boolean }> {
   const started = Date.now();
   try {
@@ -361,7 +375,7 @@ export async function probeProvider(
       model,
       messages: [{ role: 'user', content: 'ping' }],
       maxTokens: 8,
-    }, { maxRetries: 0, price });
+    }, { maxRetries: 0, price, apiKey });
     return {
       ok: true,
       detail: `${r.model} answered in ${Date.now() - started}ms`,
