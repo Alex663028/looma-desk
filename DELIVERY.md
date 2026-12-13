@@ -7,7 +7,7 @@ What this is, how to run it, what has been verified, and what is honestly not do
   commit that contains this file (`git rev-parse HEAD`); it adds live agent activity on top
   of archive hardening, private-runtime pinning for pnpm/yarn and build provenance, after
   `21a505c`, `93a50ee` (UI probe fixes), `9e46c98` (local API) and `5e826dd` (sequential
-  repair). 235 tracked files; the working tree is clean when the release build runs. Tag
+  repair). 236 tracked files; the working tree is clean when the release build runs. Tag
   `pre-fix-snapshot` is the tree as received.
 - **Code:** 130 source files · 47 test files.
 - **Tests:** 702 run, 702 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-13) ·
@@ -22,8 +22,9 @@ What this is, how to run it, what has been verified, and what is honestly not do
   `dist/build-info.json`; `verify:release` compares that record with HEAD and proves the
   zip's build-info and `app.asar` are byte-identical to the unpacked tree. All three
   Windows distributables exist by exact name, and the bundle, checksum and clean-checkout
-  gates pass. They are still **unsigned**, and `verify:live` is still unrun (paid keys,
-  physical phone). The authoritative hashes are in `release/SHA256SUMS.txt`, regenerated
+  gates pass. They are still **unsigned**. The keyless `verify:live` suite and the
+  real-provider `verify:live:real` check both pass; a physical phone is still untested.
+  The authoritative hashes are in `release/SHA256SUMS.txt`, regenerated
   from the actual bytes; they are intentionally not copied into this tracked document.
 
 ---
@@ -71,7 +72,9 @@ pnpm run verify:source     # compliance, runtime, isolated tests, 5 typechecks, 
 pnpm run dist:release      # clean build: NSIS + portable .exe + .zip
 node scripts/checksum-release.mjs --require-all
 pnpm run verify:release    # clean git checkout + exact artifacts + strict bundle/checksum gates
-pnpm run verify:live       # live model, remote and phone protocol checks
+pnpm run verify:live       # keyless live model, remote and phone protocol checks
+# real provider: values come from the environment; never commit the key
+LOOMA_LIVE_API_KEY=... LOOMA_LIVE_BASE_URL=... LOOMA_LIVE_MODEL=... pnpm run verify:live:real
 ```
 
 `verify:release` deliberately refuses a dirty checkout. Commit only the intended repair

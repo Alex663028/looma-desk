@@ -12,6 +12,33 @@ TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3)
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
 
+## 2026-12-13 — real-provider live pass (`Claude`)
+
+ALEX supplied a live OpenAI-compatible endpoint and key for the one check the
+previous passes had to leave open. The key travelled through environment variables
+only: it is not in this tree, not in the smoke output, and the script refuses to
+print a report that contains it. The endpoint host and model are recorded below;
+the credential is redacted.
+
+| Check | Command | Result |
+|---|---|---|
+| Real provider, end to end | `LOOMA_LIVE_API_KEY=… LOOMA_LIVE_BASE_URL=… LOOMA_LIVE_MODEL=… pnpm run verify:live:real` | **PASS** — discovery listed 13 models with the target present, the probe answered in 536 ms, a bound agent's round completed against `api.agnes-ai.cn` (`agnes-3.0-flash`, 90 input / 5 output tokens), an unbound agent still used the offline mock, and the ledger recorded the provider's counts |
+| Live smoke suite | `pnpm run verify:live` | **PASS** — local model path (fake endpoint, cost arithmetic exact), remote pairing/revoke (`403` before the grant, `401 device was revoked`), mobile flow (shell `200`, `403` before the grant, success after it) |
+| Security live smoke | `node scripts/smoke-security-live.mjs` | **PASS** — unauthenticated/wrong token `401`, pairing `403`×5 then `429`, a long context trimmed by 186 messages to ~1428 tokens with the trim reported |
+| Complete source gate | `pnpm run verify` | **PASS**, exit 0 — compliance over **229 files**, 15 dependencies, 8 catalog entries, **702/702 tests**, five typechecks and icon |
+| Source + compiled bundles | `pnpm run verify:source` | **PASS**, exit 0 |
+| Packaging and release gate | `pnpm run dist:release` → checksums → `pnpm run verify:release` | **PASS**, from the commit containing this section — clean checkout, build-info commit/tree match HEAD, zip `app.asar` byte-identical to the unpacked tree |
+
+The new `scripts/smoke-model-real.mjs` reads `LOOMA_LIVE_API_KEY`,
+`LOOMA_LIVE_BASE_URL` and `LOOMA_LIVE_MODEL` from the environment. It stores the
+key only in the host's in-memory credential store and scrubs it from errors and
+from the JSON report; there is deliberately no default key and no fixture file.
+`pnpm run verify:live` stays offline and keyless, so the two remain separate: the
+fake-endpoint smoke checks cost arithmetic deterministically, and the real smoke
+checks that the same path works against a live provider.
+
+A physical phone and code signing are still open; neither is claimed by this pass.
+
 ## 2026-12-13 — live agent activity follow-up (`Claude`)
 
 This section records the pass that finishes the work left after the final audit: a

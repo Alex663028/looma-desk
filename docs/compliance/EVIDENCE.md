@@ -5,7 +5,8 @@ explicitly unverifiable**. If a row cannot be reproduced, the row is wrong and s
 be deleted rather than argued with.
 
 Every command is run from the repository root. Nothing below needs network access
-except the dependency audit, which reads the installed tree.
+except the dependency audit (which reads the installed tree) and the opt-in
+real-provider smoke, which reads its key from the environment and never writes it.
 
 ## 1. Reproducible in this tree
 
@@ -22,6 +23,7 @@ except the dependency audit, which reads the installed tree.
 | Remote access is off until asked for, then authenticated per device | `node scripts/smoke-remote-live.mjs` | pairing, signed requests, `401 device was revoked` on the next call, audit with 1 denied / 6 allowed |
 | A paired phone cannot write without a granted capability | `node scripts/smoke-mobile-live.mjs` | `403 capability not granted`, then success after the grant; the grant now has a product surface (`remote.grant` / **Allow sending**), not only a test call |
 | Pairing is rate limited, context trimming is reported | `node scripts/smoke-security-live.mjs` | five `403` then `429`; trimmed tokens shown to the user |
+| A real OpenAI-compatible provider answers through the whole product path | `LOOMA_LIVE_API_KEY=… LOOMA_LIVE_BASE_URL=… LOOMA_LIVE_MODEL=… pnpm run verify:live:real` | discovery, probe, a bound agent's real round and the token ledger all pass; the key is read from the environment, held in memory, and scrubbed from the report (2026-12-13: `api.agnes-ai.cn`, 13 models, 90 input / 5 output tokens) |
 | SHA-256 values published with the artifacts match the files, and the file is readable off Windows | `cd release && sha256sum -c SHA256SUMS.txt` | `OK` for all three artifacts. This is the command a downloader runs; `Get-FileHash` agrees with a BOM/CRLF file, `sha256sum -c` does not, which is how that defect was found |
 
 ## 2. Not reproducible here — engineering could not settle these

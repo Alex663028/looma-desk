@@ -106,11 +106,20 @@ Cost is computed from the provider's reported token counts against a price table
 than inventing a number, and a local provider costs zero. The per-turn usage is
 attached to the message and rolled into the Usage pane.
 
-To check the whole path without a real key, run the live smoke script against a
-running server:
+To check the whole path without a real key, run the self-contained live smoke; it
+starts its own host and a fake OpenAI-compatible endpoint:
 
 ```sh
-node scripts/smoke-model-live.mjs http://127.0.0.1:4310
+node scripts/smoke-model-live.mjs
+```
+
+To exercise the same path against a real provider, supply the values through the
+environment. The key is held in memory, never written to the tree, and scrubbed
+from the output:
+
+```sh
+LOOMA_LIVE_API_KEY=... LOOMA_LIVE_BASE_URL=https://... LOOMA_LIVE_MODEL=... \
+  pnpm run verify:live:real
 ```
 
 ## Remote access security model

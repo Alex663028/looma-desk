@@ -39,6 +39,7 @@
     "verify:source": "pnpm run verify && pnpm run build:icon && pnpm run build:ui && pnpm run build:main && pnpm run verify:bundle",
     "verify:release": "node scripts/verify-release.mjs",
     "verify:live": "node scripts/smoke-model-live.mjs && node scripts/smoke-remote-live.mjs && node scripts/smoke-mobile-live.mjs",
+    "verify:live:real": "node scripts/smoke-model-real.mjs",
     "verify:all": "pnpm run verify:source && pnpm run verify:live"
   },
   "dependencies": {},
