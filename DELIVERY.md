@@ -4,13 +4,13 @@ What this is, how to run it, what has been verified, and what is honestly not do
 
 - **Product:** Looma Desk — a local-first desktop control plane for a team of AI agents.
 - **Repository:** repair pass on branch `main`. The source of the current artifacts is the
-  commit that contains this file (`git rev-parse HEAD`); the working tree adds five
-  Orca-inspired capabilities (context compaction, native notifications, worktree
-  isolation, streaming output, provider failover) on top of live agent activity, archive
-  hardening, private-runtime pinning for pnpm/yarn and build provenance, after
-  `21a505c`, `93a50ee` (UI probe fixes), `9e46c98` (local API) and `5e826dd` (sequential
-  repair). 236 tracked files; rebuild and release only from a clean commit.
-- **Code:** 132 source files · 51 test files.
+  commit that contains this file (`git rev-parse HEAD`); it adds five Orca-inspired
+  capabilities (context compaction, native notifications, worktree isolation, streaming
+  output, provider failover) on top of live agent activity, archive hardening,
+  private-runtime pinning for pnpm/yarn and build provenance, after `21a505c`, `93a50ee`
+  (UI probe fixes), `9e46c98` (local API) and `5e826dd` (sequential repair). 236 files
+  scanned by the compliance gate; rebuild and release only from a clean commit.
+- **Code:** 133 source files · 51 test files.
 - **Tests:** 741 run, 741 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-13) ·
   five TypeScript projects typecheck clean (`base`, `renderer`, `desktop`, `electron`/host,
   and `node` for the two ESM entry points).
@@ -138,8 +138,8 @@ Commands and dated evidence are in [VERIFICATION.md](VERIFICATION.md).
 | Remote boundary | Canonical Ed25519 keys, session/device binding, signed-request shape and timestamp checks, nonce replay rejection, capability denial, revocation, proof throttling and audit coverage pass |
 | UI and reachability | Store-level asynchronous feedback, draft preservation, centralized navigation, locale wiring, diagnostics redaction, mobile refresh and stable error-code recovery pass |
 | Store and runtime safety | npm global installs target an explicit, probed prefix; pnpm and yarn are pinned to the private runtime with per-command env and PATH; archive entries must stay under the expected root and may only be regular files, directories or relative symlinks resolving inside it, with a 1 GiB / 200,000-entry ceiling; POSIX tar metadata is parsed and validated in-process; draft provider tests never persist a key |
-| Compiled bundles | **PASS** — `pnpm run verify:source` exit 0: compliance 236/15/8, 741/741 tests, five typechecks, icon, `vite build` (renderer 395 KB), `build:main` (1268 KB), bundle gate 22/22 against the existing unpacked build. Packaging was not re-run for this uncommitted tree |
-| Final artifacts and provenance | Built only after this file is committed: `pnpm run dist:release` → `node scripts/checksum-release.mjs --require-all` → `pnpm run verify:release`. The gate requires a clean checkout, matches `build-info.json` commit/tree to HEAD, checks the zip's build-info and `app.asar` byte-for-byte, then runs the strict bundle/checksum gates. Exact hashes: `release/SHA256SUMS.txt` |
+| Compiled bundles | **PASS** — `pnpm run verify:source` exit 0: compliance 236/15/8, 741/741 tests, five typechecks, icon, `vite build` (renderer 395 KB), `build:main` (1268 KB), bundle gate 22/22 |
+| Final artifacts and provenance | **PASS** — `pnpm run dist:release` → `node scripts/checksum-release.mjs --require-all` → `pnpm run verify:release` on the clean commit containing this file: version 0.5.0, `build-info` commit/tree match HEAD, the zip's build-info and `app.asar` are byte-identical to the unpacked tree, and the strict bundle/checksum gates pass (3/3 hashes). Exact hashes: `release/SHA256SUMS.txt` |
 
 Historical live-model, TLS, packaged-window and installer observations remain in
 `VERIFICATION.md`, but they belong to the builds named there. They are not final-tree

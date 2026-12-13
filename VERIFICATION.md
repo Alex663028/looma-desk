@@ -17,8 +17,9 @@ TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3)
 This pass implements the five items the Orca study had left open: context
 compaction, native notifications, per-agent worktree isolation, streaming output,
 and automatic provider failover. Design rationale is in `docs/REVIEW.md`. The
-rows below describe the current tree; the packaging gate was not re-run for this
-uncommitted tree, so no release artifact is claimed here.
+rows below describe the current tree; the release artifacts were rebuilt from the
+clean commit containing this section and the full artifact gate was re-run against
+them. The authoritative hashes remain `release/SHA256SUMS.txt`.
 
 | Check | Command | Result |
 |---|---|---|
@@ -29,7 +30,10 @@ uncommitted tree, so no release artifact is claimed here.
 | Failover end to end | `node --test tests/model-e2e.test.ts` | **PASS — 4 tests, 4 passed** — a real HTTP 401 on the primary is answered by the fallback, the round reports `failovers: 1` and the serving target, and removing the backup provider strips the dangling fallback |
 | Compaction | `node --test tests/security-context.test.ts` | **PASS** — trimmed history is folded into a labelled, budget-paid, deterministic digest; `digestMaxTokens: 0` disables it |
 | Typechecks | five `tsc --noEmit` projects in `verify` | **PASS** — `base`, `renderer`, `desktop`, `electron` (CJS host) and `node` (ESM entry points) |
-| Source + compiled bundles | `pnpm run verify:source` | **PASS**, exit 0 — source gate, `vite build` (renderer 395 KB), `build:main` (1268 KB), bundle gate 22/22; `build-info` records the working tree as dirty |
+| Source + compiled bundles | `pnpm run verify:source` | **PASS**, exit 0 — source gate, `vite build` (renderer 395 KB), `build:main` (1268 KB), bundle gate 22/22 |
+| Packaging | `pnpm run dist:release` | **PASS**, exit 0 — NSIS, ZIP and portable built from the clean commit containing this section; `build:main:release` recorded the commit with `dirty false` |
+| Manifest | `node scripts/checksum-release.mjs --require-all` | **PASS** — three entries, LF, no BOM, three required artifacts |
+| Clean-checkout release gate | `pnpm run verify:release` | **PASS**, exit 0 — clean checkout, `build-info` commit/tree match HEAD, zip `app.asar` and build-info byte-identical to the unpacked tree, strict bundle gate and 3/3 checksum hashes |
 
 The suite grew from 702 to 741 tests. The 39 new cases cover the digest
 (deterministic, labelled, budgeted, disable-able), streaming assembly and cancel,

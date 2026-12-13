@@ -1720,8 +1720,11 @@ contract types so the host, renderer and tests agree on one shape:
   plus four compaction cases in `tests/security-context.test.ts` and a real-HTTP
   failover journey in `tests/model-e2e.test.ts`.
 - `pnpm run verify:source`: **PASS** — renderer 395 KB, main 1268 KB, bundle gate
-  22/22. Packaging was not re-run for this uncommitted tree; rebuild from a clean
-  commit before claiming artifacts.
+  22/22. `pnpm run dist:release`, `node scripts/checksum-release.mjs --require-all`
+  and `pnpm run verify:release` then **PASS** from the clean commit containing this
+  section: build-info matches HEAD, the zip `app.asar` is byte-identical to the
+  unpacked tree, and all three artifact hashes match the manifest. Authoritative
+  hashes remain in `release/SHA256SUMS.txt`.
 
 ## 2026-12-13 — real-provider live pass (`Claude`)
 
