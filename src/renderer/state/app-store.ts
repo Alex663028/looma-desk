@@ -10,6 +10,15 @@ import { t } from '../view-model/i18n.ts';
 import type { BudgetUpdateResult } from '../view-model/budget.ts';
 import { errorMessage, failureDetail, type ActionResult } from '../view-model/action-feedback.ts';
 
+/**
+ * How often the UI asks the host who is mid-turn while a round runs.
+ *
+ * A round can take minutes, so a single read at start would never show the
+ * second and third agent working. 750 ms is short enough to feel live and long
+ * enough that the loopback read is negligible next to an inference call.
+ */
+const ACTIVITY_POLL_MS = 750;
+
 export interface RoundOutcome {
   /** Stable stop-reason identifier, kept separate so translation still works. */
   reason: string;
@@ -48,6 +57,13 @@ export interface AppState {
   ready: boolean;
   error: string | null;
   agents: Agent[];
+  /**
+   * Agents the host says are inside an adapter call right now.
+   *
+   * Separate from each agent's configured roster state: an agent can be
+   * configured idle and still be answering a turn this second.
+   */
+  activeAgentIds: Identifier[];
   groups: Group[];
   messagesByGroup: Record<Identifier, Message[]>;
   selectedGroupId: Identifier | null;
@@ -105,6 +121,7 @@ export const INITIAL_STATE: AppState = {
   ready: false,
   error: null,
   agents: [],
+  activeAgentIds: [],
   groups: [],
   messagesByGroup: {},
   selectedGroupId: null,
@@ -352,6 +369,21 @@ export class AppStore {
       this.set({ credentials: { refs: status.refs, persistent: status.persistent === true } });
     } catch {
       this.set({ credentials: null });
+    }
+  }
+
+  /**
+   * Reads who the host has inside an adapter call.
+   *
+   * Best-effort: a failed poll must not surface an error banner over a round
+   * that is still running, and the next tick will try again.
+   */
+  async refreshActivity(): Promise<void> {
+    try {
+      const r = (await this.invoke(IPC_CHANNELS.agentActivity, undefined)) as { active?: Identifier[] } | undefined;
+      this.set({ activeAgentIds: r?.active ?? [] });
+    } catch {
+      // ignored by design
     }
   }
 
@@ -636,6 +668,11 @@ export class AppStore {
 
   async runRound(groupId: Identifier, eventId: string, body: string): Promise<RoundOutcome> {
     this.set({ busy: true, error: null });
+    // `busy` is conversation-wide and stays true across turns, between speakers
+    // and while a stop unwinds. Only the host knows which agent is mid-call, so
+    // poll that view for the duration of the round.
+    const timer = setInterval(() => { void this.refreshActivity(); }, ACTIVITY_POLL_MS);
+    void this.refreshActivity();
     try {
       const r = (await this.invoke(IPC_CHANNELS.groupRunRound, { groupId, eventId, body })) as {
         reason: string; detail?: string | null;
@@ -654,7 +691,8 @@ export class AppStore {
       this.set({ error: msg });
       throw e;
     } finally {
-      this.set({ busy: false });
+      clearInterval(timer);
+      this.set({ busy: false, activeAgentIds: [] });
     }
   }
 

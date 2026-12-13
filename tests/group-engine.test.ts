@@ -190,6 +190,73 @@ test('budget: raising caps releases a stop only when existing usage fits', async
   assert.equal(engine.isBlockedByBudget(group.id), false);
 });
 
+test('activity: reports each agent around its adapter call, and balances every exit', async () => {
+  let enter!: () => void;
+  const entered = new Promise<void>((resolve) => { enter = resolve; });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let calls = 0;
+  const adapter: AgentAdapter = {
+    id: 'gated',
+    capabilities: () => [],
+    cancel: () => {},
+    invoke: async (invocation: AgentInvocation): Promise<AgentReply> => {
+      calls += 1;
+      if (calls === 1) enter();
+      await gate;
+      return { body: `from ${invocation.agentId}`, blocked: false, usage: { tokensIn: 1, tokensOut: 1, cost: 0 } };
+    },
+  };
+  const events: string[] = [];
+  const e = new GroupEngine({
+    adapter,
+    onAgentActivity: (agentId, active) => { events.push(`${agentId}:${active ? 'on' : 'off'}`); },
+  });
+  const g = e.createGroup({
+    title: 'activity',
+    agentIds: agents,
+    turnPolicy: { kind: 'round-robin', maxTurnsPerRound: 3, maxRelayDepth: 3, hostAgentId: null },
+  });
+
+  const round = e.runRound(g.id, human);
+  await entered;
+  assert.deepEqual(events, ['a1:on'], 'the first agent is reported while its call is still open');
+  release();
+  await round;
+
+  // Every "on" must be closed by an "off", in order, for every speaker.
+  assert.deepEqual(events, ['a1:on', 'a1:off', 'a2:on', 'a2:off', 'a3:on', 'a3:off']);
+});
+
+test('activity: a blocked adapter still reports the agent as finished', async () => {
+  const events: string[] = [];
+  const e = new GroupEngine({
+    adapter: {
+      id: 'throws',
+      capabilities: () => [],
+      cancel: () => {},
+      invoke: async (): Promise<AgentReply> => { throw new Error('no key'); },
+    },
+    onAgentActivity: (agentId, active) => { events.push(`${agentId}:${active ? 'on' : 'off'}`);
+    },
+  });
+  const g = e.createGroup({ title: 'boom', agentIds: agents });
+  const result = await e.runRound(g.id, human);
+  assert.equal(result.stopReason, 'adapter-blocked');
+  assert.deepEqual(events, ['a1:on', 'a1:off']);
+});
+
+test('activity: a throwing observer cannot break a paid turn', async () => {
+  const e = new GroupEngine({
+    adapter: new MockAgentAdapter(),
+    onAgentActivity: () => { throw new Error('observer bug'); },
+  });
+  const g = e.createGroup({ title: 'observer', agentIds: agents });
+  const result = await e.runRound(g.id, human);
+  assert.equal(result.stopReason, 'completed');
+  assert.equal(result.turns, 3);
+});
+
 test('budget: invalid caps are rejected without changing the stored budget', () => {
   const { engine, group } = makeEngine();
   for (const patch of [

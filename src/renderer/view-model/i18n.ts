@@ -120,6 +120,7 @@ const zh: Record<string, string> = {
   // ---- agents -------------------------------------------------------------
   'agents.title': '智能体',
   'agents.activeCount': '{n} 个活跃',
+  'agents.working': '工作中',
   'agents.empty.title': '还没有智能体',
   'agents.empty.hint': '在下面创建一个智能体，开始组建你的团队。',
   'agents.noPersona': '未设置角色描述',
@@ -139,6 +140,7 @@ const zh: Record<string, string> = {
   'groups.titlePlaceholder': '产品讨论组',
   'groups.create': '创建（{n}/6）',
   'groups.memberCount': '{n} 个智能体',
+  'groups.working': '正在回复：{names}',
   'groups.pickFirst': '请先选择一个会话',
   'groups.pickHint': '在左侧选择，或新建一个。',
   'groups.noMessages': '还没有消息',
@@ -707,6 +709,7 @@ const en: Record<string, string> = {
 
   'agents.title': 'Agents',
   'agents.activeCount': '{n} active',
+  'agents.working': 'Working',
   'agents.empty.title': 'No agents yet',
   'agents.empty.hint': 'Create an agent below to start building your team.',
   'agents.noPersona': 'No persona set',
@@ -725,6 +728,7 @@ const en: Record<string, string> = {
   'groups.titlePlaceholder': 'Product room',
   'groups.create': 'Create ({n}/6)',
   'groups.memberCount': '{n} agents',
+  'groups.working': 'Replying: {names}',
   'groups.pickFirst': 'No conversation selected',
   'groups.pickHint': 'Select one on the left, or create a new one.',
   'groups.noMessages': 'No messages yet',

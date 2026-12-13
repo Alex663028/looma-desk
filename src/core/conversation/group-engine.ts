@@ -87,6 +87,15 @@ export interface GroupEngineConfig {
   estimatedOutputTokens?: number;
   /** Persona text that the real adapter puts in its system prompt. */
   personaFor?: (agentId: Identifier) => string;
+  /**
+   * Reports when an agent actually enters and leaves an adapter call.
+   *
+   * The roster's `state` is configured by the person; it cannot tell the interface
+   * who is working right now. Bracketing the one awaited call gives the UI a
+   * truthful "working" signal without inferring it from the conversation-wide busy
+   * flag, which stays true between turns and while a stop is unwinding.
+   */
+  onAgentActivity?: (agentId: Identifier, active: boolean) => void;
 }
 
 const DEFAULT_POLICY: TurnPolicy = {
@@ -134,6 +143,7 @@ export class GroupEngine {
   personaFor: (agentId: Identifier) => string;
   /** Exact per-turn output ceiling exposed by the real model adapter. */
   outputTokensFor?: (agentId: Identifier) => number | null | undefined;
+  onAgentActivity: (agentId: Identifier, active: boolean) => void;
   estimatedOutputTokens: number;
   /** summary of the most recent context selection, for the UI */
   lastContext: { dropped: number; estimatedTokens: number; stopReason: string } | null;
@@ -156,8 +166,21 @@ export class GroupEngine {
     this.priceFor = config.priceFor ?? (() => null);
     this.personaFor = config.personaFor ?? (() => '');
     this.outputTokensFor = config.outputTokensFor;
+    this.onAgentActivity = config.onAgentActivity ?? (() => {});
     this.estimatedOutputTokens = config.estimatedOutputTokens ?? 512;
     this.lastContext = null;
+  }
+
+  /**
+   * Activity observers are presentation-only. One that throws must not turn a
+   * legitimate adapter call into a failed round, so failures are swallowed here.
+   */
+  private reportActivity(agentId: Identifier, active: boolean): void {
+    try {
+      this.onAgentActivity(agentId, active);
+    } catch {
+      // ignored by design
+    }
   }
 
   createGroup(input: CreateGroupInput): Group {
@@ -484,6 +507,7 @@ export class GroupEngine {
       const active = { agentId: nextSpeaker, token };
       this.active.set(groupId, active);
       let reply: AgentReply;
+      this.reportActivity(nextSpeaker, true);
       try {
         reply = await this.adapter.invoke(invocation, token);
       } catch (e) {
@@ -498,6 +522,9 @@ export class GroupEngine {
         break;
       } finally {
         if (this.active.get(groupId) === active) this.active.delete(groupId);
+        // Balance the `true` above on every exit path: success, adapter error,
+        // timeout and stop all unwind through here.
+        this.reportActivity(nextSpeaker, false);
       }
       if (reply.blocked) {
         stopDetail = 'the runtime refused this turn';

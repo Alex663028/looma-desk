@@ -10,6 +10,7 @@ import { runHeadlessSmoke } from '../src/host/main.ts';
 import { IPC_CHANNELS } from '../src/contracts/ipc.ts';
 import { generateIdentity } from '../src/core/remote/device-identity.ts';
 import type { TrustedDevice } from '../src/contracts/domain.ts';
+import type { AgentAdapter, AgentReply } from '../src/core/adapters/agent-adapter.ts';
 
 function tempDb(): string {
   return join(mkdtempSync(join(tmpdir(), 'looma-host-')), 'state.sqlite');
@@ -47,6 +48,45 @@ test('M2: full workflow through dispatch (agent → group → round → usage)',
   assert.equal(history.length, 4);
   const usage = await h.dispatch(IPC_CHANNELS.usageSummary, undefined) as { total: { tokensIn: number } };
   assert.ok(usage.total.tokensIn > 0);
+  h.close();
+});
+
+test('activity: dispatch reports who is mid-turn, and clears once the round ends', async () => {
+  let enter!: () => void;
+  const entered = new Promise<void>((resolve) => { enter = resolve; });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const gated: AgentAdapter = {
+    id: 'gated',
+    capabilities: () => [],
+    cancel: () => {},
+    invoke: async (invocation): Promise<AgentReply> => {
+      enter();
+      await gate;
+      return {
+        body: `from ${invocation.agentId}`,
+        blocked: false,
+        usage: { tokensIn: 1, tokensOut: 1, cost: 0 },
+      };
+    },
+  };
+  const h = new AppHost({ adapter: gated });
+  const ids: string[] = [];
+  for (const name of ['A', 'B']) {
+    const a = await h.dispatch(IPC_CHANNELS.agentCreate, { displayName: name, persona: name }) as { id: string };
+    ids.push(a.id);
+  }
+  const g = await h.dispatch(IPC_CHANNELS.groupCreate, { title: 'Live', agentIds: ids }) as { id: string };
+
+  const round = h.dispatch(IPC_CHANNELS.groupRunRound, { groupId: g.id, eventId: 'e1', body: 'Go' });
+  await entered;
+  const during = await h.dispatch(IPC_CHANNELS.agentActivity, undefined) as { active: string[] };
+  assert.deepEqual(during.active, [ids[0]], 'the first speaker is reported while its call is open');
+
+  release();
+  await round;
+  const after = await h.dispatch(IPC_CHANNELS.agentActivity, undefined) as { active: string[] };
+  assert.deepEqual(after.active, [], 'no agent stays reported after the round returns');
   h.close();
 });
 

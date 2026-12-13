@@ -360,6 +360,7 @@ export function App(): React.ReactElement {
               agents={state.agents}
               now={now}
               busy={state.busy}
+              activeAgentIds={state.activeAgentIds}
               onCreate={(n, p) => { void store.createAgent(n, p); }}
             />
           ) : pane === 'store' ? (
@@ -396,6 +397,7 @@ export function App(): React.ReactElement {
               selectedGroupId={state.selectedGroupId}
               now={now}
               busy={state.busy}
+              activeAgentIds={state.activeAgentIds}
               onSelect={(id) => { void store.selectGroup(id); }}
               onRunRound={(gid, eid, body) => store.runRound(gid, eid, body)}
               onStopRound={(gid) => store.stopRound(gid)}

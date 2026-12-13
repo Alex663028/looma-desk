@@ -20,6 +20,8 @@ export const appHandlers: HandlerTable = {
 
   [IPC_CHANNELS.agentList]: (host) => (host as AppHost).roster.list(),
 
+  [IPC_CHANNELS.agentActivity]: (host) => ({ active: (host as AppHost).activeAgentIds() }),
+
   [IPC_CHANNELS.agentCreate]: (host, payload) => {
     const p = payload as { displayName: string; persona: string };
     return (host as AppHost).roster.create({

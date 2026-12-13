@@ -162,6 +162,12 @@ export class AppHost {
   /** path of the state database, used to locate the toolchain settings file */
   dbPath: string;
   bindings = new Map<Identifier, { providerId: Identifier; model: string }>();
+  /**
+   * In-flight adapter calls per agent, refcounted rather than a set.
+   * The same agent can be speaking in two groups at once; a set would let the
+   * first group to finish clear the "working" badge while the second still waits.
+   */
+  private agentTurns = new Map<Identifier, number>();
   remoteController: RemoteController | null = null;
   clock: () => number;
   appName: string;
@@ -232,6 +238,7 @@ export class AppHost {
       priceFor: (agentId) => this.priceForAgent(agentId),
       personaFor: (agentId) => this.roster.get(agentId)?.persona ?? '',
       outputTokensFor: (agentId) => this.modelAdapter.outputTokensFor(agentId),
+      onAgentActivity: (agentId, active) => this.noteAgentActivity(agentId, active),
       skillsFor: (agentId) => this.skills.forAgent(agentId).map((s) => `${s.frontmatter.name}: ${s.body}`),
       // The query is the instruction the person just typed. Using the agent id made
       // retrieval score zero against every memory (no keyword overlap), so nothing
@@ -255,6 +262,18 @@ export class AppHost {
       codeFactory: config.pairingCodeFactory,
     });
     this.startedAt = this.clock();
+  }
+
+  /** Agents currently inside an adapter call, in stable order for the UI. */
+  activeAgentIds(): Identifier[] {
+    return [...this.agentTurns.keys()].sort();
+  }
+
+  private noteAgentActivity(agentId: Identifier, active: boolean): void {
+    const count = this.agentTurns.get(agentId) ?? 0;
+    if (active) this.agentTurns.set(agentId, count + 1);
+    else if (count <= 1) this.agentTurns.delete(agentId);
+    else this.agentTurns.set(agentId, count - 1);
   }
 
   /**

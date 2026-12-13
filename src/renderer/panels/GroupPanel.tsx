@@ -31,6 +31,7 @@ export function GroupPanel({
   selectedGroupId,
   now,
   busy,
+  activeAgentIds,
   onSelect,
   onRunRound,
   onStopRound,
@@ -47,6 +48,8 @@ export function GroupPanel({
   selectedGroupId: Identifier | null;
   now: number;
   busy: boolean;
+  /** agents mid-way through an adapter call, from the host's live view */
+  activeAgentIds: Identifier[];
   onSelect: (id: Identifier) => void;
   onRunRound: (groupId: Identifier, eventId: string, body: string) => Promise<RoundOutcome>;
   /** cancels the round that is running; resolves once the host accepted the request */
@@ -82,6 +85,12 @@ export function GroupPanel({
   const messages = group ? messagesByGroup[group.id] ?? [] : [];
   const latestAgentId = latestAgentMessageId(messages);
   const turns = groupTurns(messages);
+  // Who in this conversation is mid-turn right now. Filtering by membership keeps
+  // work in another conversation out of this card's label.
+  const workingNames = (group?.members ?? [])
+    .map((m) => m.agentId)
+    .filter((id) => activeAgentIds.includes(id))
+    .map((id) => names[id] ?? 'Agent');
 
   // The bound model for the agents in this conversation, surfaced in the composer.
   const modelLabel = (() => {
@@ -337,6 +346,9 @@ export function GroupPanel({
                   onChange={(e) => setFilter(e.target.value)}
                 />
                 <span>{summarizeGroup(group, messages, formatCost).budgetLabel}</span>
+                {workingNames.length > 0 && (
+                  <Badge tone="active">{t('groups.working', { names: workingNames.join(', ') })}</Badge>
+                )}
                 <Button variant="secondary" onClick={() => openBudget(false)} disabled={budgetSaving}>
                   {t('groups.budgetEdit')}
                 </Button>

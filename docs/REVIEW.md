@@ -1620,3 +1620,53 @@ Verification of this pass:
   not copied into this tracked document because rebuilding the same commit changes them.
   `pnpm run verify:release` is the acceptance gate and records the packaged
   `build-info.json` it checked.
+
+## 2026-12-13 — Orca study and live agent activity (`Claude`)
+
+ALEX asked for whatever codex left open, a study of `stablyai/orca`, and an
+optimisation informed by it. The audit stream itself was found complete: commit
+`de5ed8e` carries the final source and audit evidence, and the existing
+`release/` artifacts were built from that clean tree with matching provenance.
+What remained was project-level polish plus two pieces of stale documentation,
+which this pass closes.
+
+### What was studied
+
+Orca (MIT, TypeScript) is an "agent IDE" for running a fleet of coding agents. The
+transferable patterns are: isolated per-agent workspaces, a live view of which
+agent is working and which needs the person, changed-file quality gates and
+ratchets, a hidden-renderer CDP check, build identity carried inside artifacts, and
+golden end-to-end journeys.
+
+### What was applied: a truthful "who is working" view
+
+`AgentRoster` already defines `idle/running/awaiting-input/blocked/paused/archived`
+with legal transitions, but `GroupEngine` never drove them — a state changed only
+when a person pressed a control — and the conversation-wide `busy` flag cannot say
+*which* agent is mid-turn, because it stays true between speakers and while a stop
+unwinds. Writing roster states from the engine was rejected: manual transitions and
+the same agent speaking in two conversations would fight over one persisted field,
+and a crash would leave a stale `running`.
+
+Instead the engine now brackets the one awaited `adapter.invoke` with
+`onAgentActivity(agentId, boolean)`. `AppHost` refcounts those reports per agent,
+so the first conversation to finish cannot clear the badge while a second is still
+waiting, and exposes the result through the read-only `looma:agent.activity`
+channel (also added to the loopback allow-list). The renderer polls that channel at
+750 ms only while `runRound` is in flight and clears the list when the round
+returns. Agent rows and the conversation card show a "Working"/「工作中」badge next
+to — never instead of — the configured roster state.
+
+Deliberately not applied, because each needs its own spec and tests: context
+compaction/digests, native notifications, per-agent worktree isolation, streaming,
+and automatic provider failover. They are recorded here as studied, not promised.
+
+### Verification of this pass
+
+- `pnpm run typecheck` and the renderer project: **PASS**.
+- Targeted suites: `node --test tests/group-engine.test.ts tests/app-host.test.ts`
+  — **30/30 passed**, including the new activity bracket tests (balanced on success,
+  adapter failure and an observer that throws).
+- `pnpm run verify`: **PASS** — compliance over 228 files / 15 dependencies /
+  8 built-in agent catalog entries, runtime, **702/702 tests**, five TypeScript
+  projects and the icon gate. (`698` baseline plus four activity tests.)

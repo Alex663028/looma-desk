@@ -1,5 +1,5 @@
 import React from 'react';
-import type { Agent } from '../../contracts/domain.ts';
+import type { Agent, Identifier } from '../../contracts/domain.ts';
 import { Badge, Button, Card, EmptyState, Field, Toolbar } from '../components/primitives.tsx';
 import { formatAgentState, toneForAgentState, formatRelativeTime } from '../view-model/format.ts';
 import { t } from '../view-model/i18n.ts';
@@ -8,11 +8,14 @@ export function RosterPanel({
   agents,
   now,
   busy,
+  activeAgentIds,
   onCreate,
 }: {
   agents: Agent[];
   now: number;
   busy: boolean;
+  /** agents mid-way through an adapter call, from the host's live view */
+  activeAgentIds: Identifier[];
   onCreate: (displayName: string, persona: string) => void;
 }): React.ReactElement {
   const [name, setName] = React.useState('');
@@ -40,6 +43,10 @@ export function RosterPanel({
                   <span className="row__sub">{a.persona || t('agents.noPersona')}</span>
                 </div>
                 <div className="row__side">
+                  {/* Two badges on purpose: "working" is live work, not a
+                      configured state, and hiding the configured state would
+                      make a paused agent look like it had just been resumed. */}
+                  {activeAgentIds.includes(a.id) && <Badge tone="active">{t('agents.working')}</Badge>}
                   <Badge tone={toneForAgentState(a.state)}>{formatAgentState(a.state)}</Badge>
                   <span className="row__meta">{formatRelativeTime(a.updatedAt, now)}</span>
                 </div>

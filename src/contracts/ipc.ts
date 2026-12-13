@@ -15,6 +15,10 @@ import type {
 export const IPC_CHANNELS = {
   appInfo: 'looma:app.info',
   agentList: 'looma:agent.list',
+  // Which agents are inside a provider call right now. A read-only view of live
+  // work, kept separate from the roster's configured state: the same agent can be
+  // configured idle and still be answering a turn.
+  agentActivity: 'looma:agent.activity',
   agentCreate: 'looma:agent.create',
   agentTransition: 'looma:agent.transition',
   groupList: 'looma:group.list',
@@ -129,6 +133,7 @@ export interface UsageSummary {
 export interface IpcRequestMap {
   'looma:app.info': undefined;
   'looma:agent.list': undefined;
+  'looma:agent.activity': undefined;
   'looma:agent.create': { displayName: string; persona: string };
   'looma:agent.transition': { agentId: Identifier; to: string };
   'looma:group.list': undefined;
@@ -207,6 +212,8 @@ export interface IpcRequestMap {
 export interface IpcResponseMap {
   'looma:app.info': AppInfo;
   'looma:agent.list': Agent[];
+  /** agents currently waiting on an adapter; empty when no round is running */
+  'looma:agent.activity': { active: Identifier[] };
   'looma:agent.create': Agent;
   'looma:agent.transition': Agent;
   'looma:group.list': Group[];
