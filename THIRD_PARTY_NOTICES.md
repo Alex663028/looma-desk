@@ -52,6 +52,28 @@ through its public protocol. No runtime code is vendored in this repository. If 
 such code is vendored later, its copyright notice and license text must be added
 here before release.
 
+## Agent CLIs installed through the store
+
+The store can install agent command-line tools published by their own vendors
+(Claude Code, Codex CLI, Gemini CLI, OpenCode, Qwen Code, Kimi Code, Pi,
+CodeBuddy). They are **not** part of Looma Desk and are **not** redistributed with
+it:
+
+- Looma Desk only runs the machine's `npm`/`pnpm`/`yarn` to install the package
+  named in the catalog. The package code, install scripts and future updates come
+  from its publisher and run with the current user's permissions.
+- Each CLI keeps its publisher's license. Catalog entries name the tool; they do
+  not grant rights. Some publishers use proprietary or vendor-specific terms
+  (for example Claude Code and CodeBuddy); check each publisher's current license
+  and commercial-use terms before redistribution or commercial deployment.
+- Package names, versions, minimum Node.js versions, flags and license terms can
+  change or be discontinued by their publishers at any time. The store offers a
+  best-effort install recipe, without warranty, and is not responsible for a
+  third-party CLI's behavior. Unverified entries are marked and require explicit
+  confirmation.
+
+See `docs/COMMERCIAL.md` §4.1 for the operator-facing version of this statement.
+
 ## Attribution
 
 This is an independent implementation. It is not affiliated with, endorsed by, or
