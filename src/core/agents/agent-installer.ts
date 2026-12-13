@@ -180,6 +180,11 @@ export class AgentInstaller {
   /** cached manager detection; probing three managers per row is wasteful */
   private managerCache: DetectionResult | null = null;
   /**
+   * Cached answer to `npm prefix --global`, keyed by the manager epoch so a
+   * toolchain re-point invalidates it with the detection it belongs to.
+   */
+  private prefixCache: { epoch: number; promise: Promise<string | null> } | null = null;
+  /**
    * The detection currently probing, shared by every caller that asks while it runs.
    *
    * Reading the catalog asks for the latest version of every npm entry at once, so
@@ -229,6 +234,7 @@ export class AgentInstaller {
   resetManagerCache(): void {
     this.managerCache = null;
     this.managerPending = null;
+    this.prefixCache = null;
     this.managerEpoch += 1;
   }
 
@@ -336,6 +342,7 @@ export class AgentInstaller {
             const detected: DetectionResult = {
               manager: spec,
               found: [{ id: 'npm', version: parseVersion(`${result.stdout}${result.stderr}`) }],
+              source: 'runtime',
               suggestion: '',
             };
             if (cacheable()) this.managerCache = detected;
@@ -362,6 +369,58 @@ export class AgentInstaller {
     } finally {
       if (this.managerPending?.promise === probe) this.managerPending = null;
     }
+  }
+
+  /**
+   * The prefix a global npm install must target, or null when it cannot be known.
+   *
+   * The private runtime's own tree is known without asking anyone: its npm belongs
+   * to the app, and the binaries it installs must stay there for `locate()` to find
+   * them. For the system npm the value is asked from npm itself (`npm prefix
+   * --global`), because guessing from the executable path breaks the moment Node
+   * was installed by nvm, Homebrew, a portable zip, or with a `npm_config_prefix`
+   * override. An explicit `--prefix` is what makes that destination true rather
+   * than an inference npm is free to change.
+   *
+   * Returns null for pnpm/yarn (they reject npm-only flags) and when no answer can
+   * be obtained; callers then fall back to npm's own default.
+   */
+  async npmPrefix(detection: DetectionResult): Promise<string | null> {
+    if (detection.manager?.id !== 'npm') return null;
+    if (detection.source === 'runtime') {
+      return this.runtime?.installed()?.paths.prefix ?? null;
+    }
+    // An inherited override is authoritative: npm itself would read this value, so
+    // asking `npm prefix` would only echo it back after a subprocess.
+    const envPrefix = (this.env['npm_config_prefix'] ?? this.env['NPM_CONFIG_PREFIX'] ?? '').trim();
+    if (envPrefix) return envPrefix;
+    if (!this.prefixCache || this.prefixCache.epoch !== this.managerEpoch) {
+      const epoch = this.managerEpoch;
+      const promise = (async (): Promise<string | null> => {
+        const result = await this.runner.run('npm', ['prefix', '--global'], 10_000);
+        if (result.notFound || result.code !== 0) return null;
+        // npm may emit warnings before the answer; the last non-empty line is the path.
+        const lines = result.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+        const prefix = lines.length > 0 ? lines[lines.length - 1]! : '';
+        // A prefix is a directory. Anything else (a version banner from a misbehaving
+        // shim, empty output) would become a nonsense destination for npm, so accept
+        // the answer only when it is an absolute path.
+        return /^([A-Za-z]:[\\/]|\\\\|\/)/.test(prefix) ? prefix : null;
+      })();
+      this.prefixCache = { epoch, promise };
+      // A failed lookup must not pin the null forever: the next caller may run after
+      // the toolchain has been repaired. (A successful answer stays cached with the
+      // detection it belongs to; resetManagerCache clears both.) The rejection side
+      // is handled here as well so this bookkeeping callback never becomes an
+      // unhandled rejection; the awaiting caller still observes the error.
+      promise.then(
+        (prefix) => {
+          if (prefix === null && this.prefixCache?.promise === promise) this.prefixCache = null;
+        },
+        () => {},
+      );
+    }
+    return this.prefixCache.promise;
   }
 
   /** Optional diagnostic sink, injected by the host. */
@@ -433,8 +492,10 @@ export class AgentInstaller {
       if (result.notFound) return null;
     }
     const version = parseVersion(`${result.stdout}\n${result.stderr}`);
-    // A zero exit with unparseable output still means it is installed.
-    return version ?? (result.code === 0 ? '' : null);
+    // Any completed process proves the binary exists; '' means "installed, version
+    // unreadable". A non-zero exit is not proof of absence — and treating it as such
+    // would offer to install a package that is already on disk.
+    return version ?? '';
   }
 
   /** Asks the registry for the newest version. Null when the tool has no registry. */
@@ -453,16 +514,16 @@ export class AgentInstaller {
     return Promise.all(
       this.catalog.map(async (pkg) => {
         const installed = await this.installedVersion(pkg);
-        // A binary that refuses to print a version is installed but unreadable.
-        const normalised = installed === '' ? null : installed;
         const latest = pkg.kind === 'npm' ? await this.latestVersion(pkg) : null;
-        const state = deriveState(pkg, normalised, latest);
+        // '' is kept for the state decision: a binary that answered but printed no
+        // version is installed, not absent. Only the displayed version is nulled.
+        const state = deriveState(pkg, installed, latest);
         return {
           pkg,
           state,
-          installedVersion: normalised,
+          installedVersion: installed === '' ? null : installed,
           latestVersion: latest,
-          detail: state === 'unreadable' ? '版本号不可读' : '',
+          detail: state === 'unreadable' ? '已安装，但版本号不可读' : '',
         };
       }),
     );
@@ -488,7 +549,9 @@ export class AgentInstaller {
     if (!detection.manager) {
       return { ok: false, command: '', detail: detection.suggestion, version: null };
     }
-    const plan = planFor(detection.manager, 'install', pkg.packageName);
+    const plan = planFor(detection.manager, 'install', pkg.packageName, {
+      prefix: await this.npmPrefix(detection),
+    });
 
     // Fail before touching the filesystem if the toolchain is missing or too old
     // for this particular package.
@@ -547,7 +610,9 @@ export class AgentInstaller {
     if (!detection.manager) {
       return { ok: false, command: '', detail: detection.suggestion, version: null };
     }
-    const plan = planFor(detection.manager, 'uninstall', pkg.packageName);
+    const plan = planFor(detection.manager, 'uninstall', pkg.packageName, {
+      prefix: await this.npmPrefix(detection),
+    });
 
     const result = await this.lock.run(pkg.id, 'remove', () =>
       this.runner.run(plan.command, plan.args, 120_000),
@@ -575,7 +640,7 @@ export class AgentInstaller {
     if (pkg.kind !== 'npm' || !pkg.packageName) return null;
     const detection = await this.manager();
     const plan = detection.manager
-      ? planFor(detection.manager, action, pkg.packageName)
+      ? planFor(detection.manager, action, pkg.packageName, { prefix: await this.npmPrefix(detection) })
       : action === 'install' ? planInstall(pkg) : planUninstall(pkg);
     return plan ? plan.display : null;
   }

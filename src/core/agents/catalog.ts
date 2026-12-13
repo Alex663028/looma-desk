@@ -42,7 +42,7 @@ export type AgentState =
   | 'not-installed'
   | 'installed'
   | 'outdated'
-  /** installed, but its version could not be read */
+  /** the binary exists and answered, but printed no version we could read */
   | 'unreadable'
   /** the catalog has no automatic installer for it */
   | 'manual';
@@ -389,26 +389,18 @@ export function deriveState(
 ): AgentState {
   if (pkg.kind === 'manual') {
     // A manual package can still be *present*; we just cannot install it.
-    return installedVersion ? 'installed' : 'manual';
+    // An empty string still means the binary answered — with no readable version.
+    return installedVersion === null ? 'manual' : 'installed';
   }
   if (installedVersion === null) return 'not-installed';
-  if (latestVersion === null) return 'unreadable';
+  // '' is a binary that exists but printed no version: installed, version unknown.
+  // It must not fall through to "not installed", or the store would offer to install
+  // a package that is already there.
+  if (installedVersion === '') return 'unreadable';
+  // A missing latest version means the registry could not be reached. The installed
+  // version is still real, so the entry is installed; only the update check failed.
+  if (latestVersion === null) return 'installed';
   return compareVersions(installedVersion, latestVersion) < 0 ? 'outdated' : 'installed';
-}
-
-export function describeState(status: CatalogEntryStatus): string {
-  switch (status.state) {
-    case 'installed':
-      return status.installedVersion ? `已安装 ${status.installedVersion}` : '已安装';
-    case 'outdated':
-      return `可更新：${status.installedVersion ?? '?'} → ${status.latestVersion ?? '?'}`;
-    case 'unreadable':
-      return '已安装，但读不到版本号';
-    case 'manual':
-      return '需要手动安装';
-    default:
-      return '未安装';
-  }
 }
 
 // --- install plans -----------------------------------------------------------

@@ -78,15 +78,53 @@ function plan(spec: ManagerSpec, template: string[], packageName: string): Manag
   };
 }
 
-export function planFor(spec: ManagerSpec, action: 'install' | 'uninstall' | 'latest', packageName: string): ManagerPlan {
+export interface PlanOptions {
+  /**
+   * npm's global prefix, passed as `--prefix=<dir>`.
+   *
+   * npm otherwise derives the prefix from where its own executable sits, which is
+   * not a contract: a portable Node tree, a shim on PATH, or a `npm_config_prefix`
+   * inherited from the parent can each point somewhere else. An explicit prefix is
+   * the only way preview and execution can promise the same destination.
+   *
+   * Ignored for pnpm and yarn, whose global layouts are their own and which reject
+   * npm-only flags.
+   */
+  prefix?: string | null;
+}
+
+export function planFor(
+  spec: ManagerSpec,
+  action: 'install' | 'uninstall' | 'latest',
+  packageName: string,
+  options: PlanOptions = {},
+): ManagerPlan {
   const template = action === 'install' ? spec.install : action === 'uninstall' ? spec.uninstall : spec.latest;
-  return plan(spec, template, packageName);
+  const args = fillPackage(template, packageName);
+  if (spec.id === 'npm' && action !== 'latest' && options.prefix) {
+    // Keep `--prefix` in one argument so a path containing spaces survives the
+    // Windows cmd.exe hop as a single token; the runner quotes each argument.
+    const globalAt = args.indexOf('--global');
+    args.splice(globalAt >= 0 ? globalAt + 1 : args.length, 0, `--prefix=${options.prefix}`);
+  }
+  return {
+    manager: spec,
+    command: spec.id,
+    args,
+    display: formatCommand(spec.id, args),
+  };
 }
 
 export interface DetectionResult {
   manager: ManagerSpec | null;
   /** every manager that answered, with its version */
   found: { id: ManagerId; version: string | null }[];
+  /**
+   * Where the winning manager came from: the app's private runtime, the machine's
+   * own toolchain, or nowhere. The prefix an npm install must target depends on
+   * this — the private runtime's tree, not the system npm's.
+   */
+  source: 'runtime' | 'system' | null;
   /**
    * What a person should install when nothing answers.
    *
@@ -118,6 +156,7 @@ export async function detectManager(
   return {
     manager: found.length > 0 ? (findManager(found[0]!.id) ?? null) : null,
     found,
+    source: found.length > 0 ? 'system' : null,
     suggestion: found.length > 0
       ? ''
       : '没有找到 npm、pnpm 或 yarn。安装 Node.js 会一起装好 npm：https://nodejs.org',

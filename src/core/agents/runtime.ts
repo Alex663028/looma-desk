@@ -20,7 +20,7 @@ export function platformFor(platform: string, arch: string): PlatformSpec | null
   const normalizedArch = arch === 'arm64' ? 'arm64' : arch === 'x64' ? 'x64' : arch === 'ia32' ? 'x86' : null;
   if (!normalizedArch) return null;
   if (platform === 'win32') return { platform: 'win', arch: normalizedArch, ext: 'zip' };
-  if (platform === 'darwin') return { platform: 'darwin', arch: normalizedArch, ext: normalizedArch === 'x86' ? 'tar.gz' : 'tar.gz' };
+  if (platform === 'darwin') return { platform: 'darwin', arch: normalizedArch, ext: 'tar.gz' };
   if (platform === 'linux') return { platform: 'linux', arch: normalizedArch, ext: 'tar.gz' };
   return null;
 }
@@ -81,6 +81,16 @@ export interface RuntimePaths {
   npm: string | null;
   /** the directory to prepend to PATH */
   binDir: string;
+  /**
+   * The global npm prefix this runtime's npm installs into.
+   *
+   * It is the extracted archive's root on both platforms: on Windows npm lays the
+   * command shims directly in the Node install directory, and on POSIX it lays them
+   * in `<prefix>/bin` — which is exactly `binDir`. Passing this explicitly keeps a
+   * global install inside the runtime the app owns instead of trusting npm to infer
+   * a prefix from wherever its own executable happens to live.
+   */
+  prefix: string;
 }
 
 /**
@@ -91,10 +101,10 @@ export interface RuntimePaths {
 export function runtimePaths(root: string, version: string, spec: PlatformSpec, join: (...parts: string[]) => string): RuntimePaths {
   const base = join(root, extractedDirName(version, spec));
   if (spec.platform === 'win') {
-    return { node: join(base, 'node.exe'), npm: join(base, 'npm.cmd'), binDir: base };
+    return { node: join(base, 'node.exe'), npm: join(base, 'npm.cmd'), binDir: base, prefix: base };
   }
   const bin = join(base, 'bin');
-  return { node: join(bin, 'node'), npm: join(bin, 'npm'), binDir: bin };
+  return { node: join(bin, 'node'), npm: join(bin, 'npm'), binDir: bin, prefix: base };
 }
 
 export interface ReleaseEntry {

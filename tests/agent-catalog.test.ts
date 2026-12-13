@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CATALOG, findPackage, parseVersion, compareVersions, deriveState,
-  describeState, planInstall, planUninstall, planVersionCheck, planLatestVersion,
+  planInstall, planUninstall, planVersionCheck, planLatestVersion,
   formatCommand, requiresConfirmation, packageWarning, type AgentPackage,
 } from '../src/core/agents/catalog.ts';
 import {
@@ -92,22 +92,21 @@ test('catalog: state reflects installation and update availability', () => {
   assert.equal(deriveState(p, null, '1.0.0'), 'not-installed');
   assert.equal(deriveState(p, '1.0.0', '1.0.0'), 'installed');
   assert.equal(deriveState(p, '1.0.0', '1.1.0'), 'outdated');
-  assert.equal(deriveState(p, '1.0.0', null), 'unreadable');
+});
+
+test('catalog: a present binary with no readable version is installed, not absent', () => {
+  const p = pkg();
+  // '' means the binary answered but printed no version: it exists.
+  assert.equal(deriveState(p, '', '1.0.0'), 'unreadable');
+  // Without a registry answer, the installed version is still proof of installation.
+  assert.equal(deriveState(p, '1.0.0', null), 'installed');
 });
 
 test('catalog: a manual package reports manual when absent, installed when present', () => {
   const p = pkg({ kind: 'manual', packageName: null });
   assert.equal(deriveState(p, null, null), 'manual');
   assert.equal(deriveState(p, '1.0.0', null), 'installed');
-});
-
-test('catalog: every state reads as a sentence', () => {
-  const base = { pkg: pkg(), installedVersion: '1.0.0', latestVersion: '1.0.0', detail: '' };
-  for (const state of ['installed', 'outdated', 'unreadable', 'manual', 'not-installed'] as const) {
-    const text = describeState({ ...base, state });
-    assert.ok(text.length > 0, state);
-    assert.doesNotMatch(text, /undefined/, `${state} leaked undefined`);
-  }
+  assert.equal(deriveState(p, '', null), 'installed', 'a present manual binary is installed');
 });
 
 // --- plans -------------------------------------------------------------------
@@ -173,6 +172,26 @@ test('installer: a binary that prints nothing still counts as installed', async 
   const installer = new AgentInstaller({ runner, catalog: [pkg()] });
   // Zero exit but no parsable version: present, version unknown.
   assert.equal(await installer.installedVersion(pkg()), '');
+});
+
+test('installer: a non-zero exit is not proof the binary is absent', async () => {
+  const runner = scriptedRunner({ '--version': { code: 1, stdout: '', stderr: 'unknown option' } });
+  const installer = new AgentInstaller({ runner, catalog: [pkg()] });
+  // The process ran, so the binary exists; a version flag it rejects does not
+  // make the store offer a fresh install over the copy already on disk.
+  assert.equal(await installer.installedVersion(pkg()), '');
+});
+
+test('installer: status keeps unreadable binaries out of "not installed"', async () => {
+  const runner = scriptedRunner({
+    'test-cli --version': { code: 0, stdout: '' },
+    'view test-cli version': { stdout: '1.1.0' },
+  });
+  const installer = new AgentInstaller({ runner, catalog: [pkg()] });
+  const status = await installer.status();
+  assert.equal(status[0]?.state, 'unreadable');
+  assert.equal(status[0]?.installedVersion, null, 'no version to show');
+  assert.match(status[0]?.detail ?? '', /版本号不可读/);
 });
 
 test('installer: status covers the whole catalog including manual entries', async () => {

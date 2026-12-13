@@ -61,7 +61,11 @@ export function AgentsStorePanel(props: {
   } | null>(null);
   const [planError, setPlanError] = React.useState<string | null>(null);
 
-  const installed = entries.filter((e) => e.state === 'installed' || e.state === 'outdated');
+  // `unreadable` is an installed binary whose version could not be read; leaving it
+  // out of the count said "not installed" next to a row that offers Uninstall.
+  const installed = entries.filter(
+    (e) => e.state === 'installed' || e.state === 'outdated' || e.state === 'unreadable',
+  );
   const outdated = entries.filter((e) => e.state === 'outdated');
 
   async function ask(id: string, name: string, action: 'install' | 'update' | 'remove'): Promise<void> {
@@ -277,6 +281,7 @@ export function AgentsStorePanel(props: {
                     {e.installedVersion ? ` · ${t('store.installedVersion', { version: e.installedVersion })}` : ''}
                     {e.latestVersion ? ` · ${t('store.latestVersion', { version: e.latestVersion })}` : ''}
                   </span>
+                  {e.detail && <span className="hint">{e.detail}</span>}
                   {e.warning && <span className="hint hint--danger">{e.warning}</span>}
                 </div>
                 <div className="row__side">

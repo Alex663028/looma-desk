@@ -40,6 +40,24 @@ test('manager: each manager produces the right global command', () => {
   assert.equal(planFor(findManager('pnpm')!, 'uninstall', 'pkg').display, 'pnpm remove --global pkg');
 });
 
+test('manager: an explicit prefix is handed to npm, one argument and only npm', () => {
+  const npm = findManager('npm')!;
+  const install = planFor(npm, 'install', 'pkg', { prefix: 'C:\\Users\\Me\\App Data\\npm' });
+  assert.deepEqual(install.args, ['install', '--global', '--prefix=C:\\Users\\Me\\App Data\\npm', 'pkg']);
+  // Displayed as one quoted argument, exactly what the runner will hand cmd.exe.
+  assert.equal(install.display, 'npm install --global "--prefix=C:\\Users\\Me\\App Data\\npm" pkg');
+
+  const uninstall = planFor(npm, 'uninstall', 'pkg', { prefix: '/opt/node' });
+  assert.deepEqual(uninstall.args, ['uninstall', '--global', '--prefix=/opt/node', 'pkg']);
+
+  // The latest-version query is read-only and takes no prefix.
+  assert.deepEqual(planFor(npm, 'latest', 'pkg', { prefix: '/opt/node' }).args, ['view', 'pkg', 'version']);
+
+  // pnpm/yarn have their own global layouts and reject npm-only flags.
+  assert.deepEqual(planFor(findManager('pnpm')!, 'install', 'pkg', { prefix: '/opt/node' }).args, ['add', '--global', 'pkg']);
+  assert.deepEqual(planFor(findManager('yarn')!, 'install', 'pkg', { prefix: '/opt/node' }).args, ['global', 'add', 'pkg']);
+});
+
 // --- detection ---------------------------------------------------------------
 
 type Responder = (command: string, args: string[]) => { code: number; stdout?: string; stderr?: string; notFound?: boolean };
@@ -146,6 +164,65 @@ test('installer: installs with pnpm when npm is absent', async () => {
   assert.equal(outcome.ok, true);
   assert.equal(outcome.command, 'pnpm add --global test-cli');
   assert.ok(runner.calls.includes('pnpm add --global test-cli'));
+});
+
+test('installer: the system npm prefix is asked, not inferred, and is cached', async () => {
+  const runner = runnerFor((command, args) => {
+    if (command === 'node') return { code: 0, stdout: '20.11.0' };
+    if (command === 'npm' && args[0] === '--version') return { code: 0, stdout: '10.2.0' };
+    if (command === 'npm' && args[0] === 'prefix') return { code: 0, stdout: 'D:\\npm\\global\n' };
+    if (command === 'npm') return { code: 0, stdout: '' };
+    return { code: 1, notFound: true };
+  });
+  // An empty env keeps the host's own npm_config_prefix from leaking into the test.
+  const installer = new AgentInstaller({ runner, catalog: [pkg()], platform: 'linux', env: {} });
+  const preview = await installer.previewCommand(pkg(), 'install');
+  assert.equal(preview, 'npm install --global --prefix=D:\\npm\\global test-cli');
+
+  const outcome = await installer.install('test');
+  assert.equal(outcome.command, preview, 'the executed line is the confirmed line');
+  assert.ok(runner.calls.includes('npm install --global --prefix=D:\\npm\\global test-cli'));
+  const prefixProbes = runner.calls.filter((c) => c === 'npm prefix --global').length;
+  assert.equal(prefixProbes, 1, 'the prefix probe runs once, not once per row');
+});
+
+test('installer: npm_config_prefix is honoured without asking npm again', async () => {
+  const runner = runnerFor((command, args) => {
+    if (command === 'node') return { code: 0, stdout: '20.11.0' };
+    if (command === 'npm' && args[0] === '--version') return { code: 0, stdout: '10.2.0' };
+    if (command === 'npm' && args[0] === 'prefix') return { code: 0, stdout: '/wrong/answer' };
+    return { code: 0, stdout: '' };
+  });
+  const installer = new AgentInstaller({
+    runner, catalog: [pkg()], platform: 'linux', env: { npm_config_prefix: '/opt/node' },
+  });
+  const outcome = await installer.install('test');
+  assert.equal(outcome.command, 'npm install --global --prefix=/opt/node test-cli');
+  assert.ok(!runner.calls.includes('npm prefix --global'), 'the inherited prefix is authoritative');
+});
+
+test('installer: an unreadable prefix answer falls back to npm default rather than a bogus flag', async () => {
+  const runner = runnerFor((command, args) => {
+    if (command === 'node') return { code: 0, stdout: '20.11.0' };
+    if (command === 'npm' && args[0] === '--version') return { code: 0, stdout: '10.2.0' };
+    if (command === 'npm' && args[0] === 'prefix') return { code: 0, stdout: 'not a path\n' };
+    return { code: 0, stdout: '' };
+  });
+  const installer = new AgentInstaller({ runner, catalog: [pkg()], platform: 'linux' });
+  const outcome = await installer.install('test');
+  assert.equal(outcome.command, 'npm install --global test-cli');
+});
+
+test('installer: pnpm/yarn installs never receive an npm-only prefix flag', async () => {
+  const runner = runnerFor((command) => {
+    if (command === 'node') return { code: 0, stdout: '20.11.0' };
+    if (command === 'pnpm') return { code: 0, stdout: '9.1.0' };
+    return { code: 1, notFound: true };
+  });
+  const installer = new AgentInstaller({ runner, catalog: [pkg()], platform: 'linux' });
+  const outcome = await installer.install('test');
+  assert.equal(outcome.command, 'pnpm add --global test-cli');
+  assert.ok(!runner.calls.some((c) => c.includes('--prefix')), 'pnpm never sees the npm flag');
 });
 
 test('installer: with no manager at all, nothing is executed and the message is actionable', async () => {
@@ -304,7 +381,9 @@ test('installer: a bare node/npm runs from the private runtime when PATH has nei
   const outcome = await installer.install('test');
   rmSync(root, { recursive: true, force: true });
   assert.equal(outcome.ok, true, outcome.detail);
-  assert.equal(outcome.command, 'npm install --global test-cli');
+  // The install is pinned to the runtime's own prefix, so the binary lands where
+  // locate() searches instead of wherever npm's implicit prefix happens to be.
+  assert.equal(outcome.command, `npm install --global --prefix=${paths.prefix} test-cli`);
 });
 
 test('installer: without the runtime the same machine has no usable toolchain', {
