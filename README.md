@@ -53,7 +53,7 @@ pnpm run verify            # compliance + runtime + tests + 5 typechecks + icon
 | Phone protocol client | implemented + tested |
 | Local persistence — SQLite, frozen migrations, durable per turn | implemented + tested |
 | Renderer UI — nine panes, draft-safe composer, cost panel | implemented + tested |
-| Electron desktop app — window, single instance, remote gateway | window, DOM load and `/api/health` were observed on the earlier packaged build on 2026-12-12; the repair tree still needs a fresh packaged-window check |
+| Electron desktop app — window, single instance, remote gateway | window title, DOM load, `window shown` and `/api/health` → 200 observed on the packaged build of the 2026-12-13 tree; sealed `LOOMA_SMOKE=1` probe and `verify:release` provenance checks pass |
 | Storage runtime | requires `node:sqlite` (Node 24, the engine the package declares); confirmed in both host Node and the pinned Electron — see `EVIDENCE.md` |
 | QR pairing payload + SVG | implemented + tested |
 | Phone UI — inbox, agents, usage, settings over TLS | implemented + tested (not yet used on a physical phone) |
@@ -339,9 +339,10 @@ persistence layer or the remote surface.
   and gate the release artifacts`); the local-API surface fix as `9e46c98`, the two UI
   probe fixes as `93a50ee`, and the store/models/runtime follow-up as `21a505c`. The
   final audit adds archive hardening, private-runtime pinning for pnpm/yarn and
-  machine-checked build provenance; the commit containing this file is the source of the
-  current artifacts, with 235 tracked files and a clean working tree.
-- The source gate passes 698/698 tests. The release build records its commit and tree in
+  machine-checked build provenance, and the follow-up adds a live agent-activity view;
+  the commit containing this file is the source of the current artifacts, with 235
+  tracked files and a clean working tree.
+- The source gate passes 702/702 tests. The release build records its commit and tree in
   `dist/build-info.json`, embedded in the asar and in `resources/`; `pnpm run
   verify:release` compares that record with HEAD and proves the zip's build-info and
   `app.asar` are byte-identical to the unpacked tree. `docs/REVIEW.md` and the

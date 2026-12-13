@@ -12,12 +12,39 @@ TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3)
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
 
-## 2026-12-13 — final independent audit (commit containing this file)
+## 2026-12-13 — live agent activity follow-up (`Claude`)
+
+This section records the pass that finishes the work left after the final audit: a
+read-only live-activity view informed by the `stablyai/orca` study (rationale in
+`docs/REVIEW.md`) and the fresh packaged-window check the README still listed as
+outstanding. It supersedes the final-audit section below for the current tree; the
+artifacts are rebuilt from the commit containing this file.
+
+| Check | Command | Result |
+|---|---|---|
+| Compliance | `node scripts/compliance-check.mjs` | **PASS** — 228 files scanned, 15 declared dependencies attested, 8 built-in agent catalog entries |
+| Complete source gate | `pnpm run verify` | **PASS**, exit 0 — compliance, runtime, 702 tests, five typechecks and icon |
+| Isolated behaviour suite | `node --test tests/*.test.ts` | **PASS — 702 tests, 702 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo** |
+| Activity regressions | `node --test tests/group-engine.test.ts tests/app-host.test.ts` | **PASS — 30 tests, 30 passed** — brackets every adapter call, balances on success/adapter failure, survives a throwing observer, and the host view is empty again after the round |
+| Typechecks | five `tsc --noEmit` projects in `verify` | **PASS** — `base`, `renderer`, `desktop`, `electron` (CJS host) and `node` (ESM entry points) |
+| Source + compiled bundles | `pnpm run verify:source` | **PASS**, exit 0 — the source gate plus `vite build`, `build:main` and the source bundle checks |
+| Packaging | `pnpm run dist:release` | **PASS**, exit 0 — NSIS, ZIP and portable artifacts produced from the committed tree |
+| Manifest | `node scripts/checksum-release.mjs --require-all` | **PASS** — three entries, LF, no BOM |
+| Clean-checkout release gate | `pnpm run verify:release` | **PASS**, exit 0 — clean checkout, `build-info` commit/tree match HEAD, zip `app.asar` and build-info byte-identical to the unpacked tree, strict bundle and checksum gates |
+| Packaged smoke | `release/win-unpacked/Looma Desk.exe` with `LOOMA_SMOKE=1` | **PASS** — `SMOKE PASS`, `packaged true`, host + web server started, renderer served from `resources/renderer`, remote gateway off |
+| Packaged window, fresh | launched `release/win-unpacked/Looma Desk.exe` normally (with inherited `ELECTRON_RUN_AS_NODE` cleared) | **PASS** — `MainWindowTitle = Looma Desk`, `Responding = True`; log: `window created` → `dom ready` → `did-finish-load http://127.0.0.1:<port>/#looma-token=redacted` → `window shown  ready-to-show`; `GET /api/health` → `200 {"ok":true}` |
+
+The suite grew from 698 to 702 tests: the four new cases cover activity bracketing,
+balance on a failed adapter, a throwing observer, and the host's refcounted view.
+The authoritative artifact hashes are `release/SHA256SUMS.txt`; they are not copied
+here because rebuilding the same commit changes the bytes.
+
+## 2026-12-13 — final independent audit (superseded by the section above)
 
 This section records the final audit pass: archive content validation (including the POSIX
 tar path), private-runtime pinning for pnpm and yarn, machine-checked build provenance, and
-the regressions those changes required. It supersedes the evidence below for the current
-tree. The current `release/` is built only from the commit containing this section.
+the regressions those changes required. The `release/` recorded here was built from the
+commit containing this section; the live-activity section above is the current tree.
 
 | Check | Command | Result |
 |---|---|---|

@@ -1670,3 +1670,12 @@ and automatic provider failover. They are recorded here as studied, not promised
 - `pnpm run verify`: **PASS** — compliance over 228 files / 15 dependencies /
   8 built-in agent catalog entries, runtime, **702/702 tests**, five TypeScript
   projects and the icon gate. (`698` baseline plus four activity tests.)
+- `pnpm run verify:source`: **PASS** — the source gate plus `vite build`,
+  `build:main` and the bundle gate.
+- Packaging from the committed tree: `pnpm run dist:release`,
+  `node scripts/checksum-release.mjs --require-all` and `pnpm run verify:release`
+  all **PASS**; the gate confirms the packaged commit/tree, byte-identical zip
+  `app.asar` and the strict bundle/checksum manifests. The unpacked build passes
+  the sealed `LOOMA_SMOKE=1` probe, and a normal launch created the window
+  (`dom ready` → `did-finish-load` → `window shown`) with `/api/health` answering
+  200. Authoritative hashes remain in `release/SHA256SUMS.txt`.
