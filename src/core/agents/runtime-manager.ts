@@ -4,13 +4,16 @@
 // in runtime.ts. Every dependency is injectable so the download, verification and
 // extraction paths can be tested without touching nodejs.org or a 30 MB archive.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  archiveName, digestMatches, distUrl, extractedDirName, normalizeRelease, parseIndex,
-  parseShasums, pickLatestLts, platformFor, runtimePaths, shasumsUrl,
+  archiveName, compareRelease, digestMatches, distUrl, extractedDirName, normalizeRelease,
+  parseIndex, parseShasums, pickLatestLts, platformFor, runtimePaths, shasumsUrl,
   type PlatformSpec, type RuntimePaths, type RuntimeStatus,
 } from './runtime.ts';
+import {
+  extractRuntimeArchive, listRuntimeArchiveEntries, validateRuntimeEntries,
+} from './runtime-extract.ts';
 
 export interface FetchResult {
   ok: boolean;
@@ -25,6 +28,8 @@ export interface RuntimeDeps {
   fetchBytes?: (url: string) => Promise<FetchResult>;
   /** extracts an archive into `dest`; throws on failure */
   extract?: (archivePath: string, dest: string) => Promise<void>;
+  /** lists archive entry names; injectable for tests, defaults to the real readers */
+  listEntries?: (archivePath: string) => Promise<string[]> | string[];
   /** runs a command, for verifying the extracted runtime */
   run?: (command: string, args: string[]) => Promise<{ code: number; stdout: string }>;
   log?: (step: string, detail?: string) => void;
@@ -70,12 +75,33 @@ export class RuntimeManager {
     this.deps.log?.(step, detail);
   }
 
+  /**
+   * HTTP GET returning bytes.
+   *
+   * A headless host constructs the manager without a network client; the global
+   * fetch is the fallback so a runtime download works without every caller having
+   * to remember to pass one. Tests always inject, so they never touch the network.
+   */
   private async fetch(url: string): Promise<FetchResult> {
-    if (!this.deps.fetchBytes) throw new Error('no fetch implementation');
+    if (!this.deps.fetchBytes) {
+      const response = await globalThis.fetch(url);
+      return {
+        ok: response.ok,
+        status: response.status,
+        body: new Uint8Array(await response.arrayBuffer()),
+      };
+    }
     return this.deps.fetchBytes(url);
   }
 
-  /** A version already extracted under the runtime root, if any. */
+  /**
+   * A version already extracted under the runtime root, if any.
+   *
+   * When several were downloaded over time (an upgrade leaves the old tree unless
+   * it was removed), the newest one wins: `readdir` order is filesystem order, not
+   * version order, and returning the first match could silently keep running the
+   * old runtime after an upgrade.
+   */
   installed(): { version: string; paths: RuntimePaths } | null {
     if (!this.spec || !existsSync(this.deps.root)) return null;
     let entries: string[] = [];
@@ -84,15 +110,18 @@ export class RuntimeManager {
     } catch {
       return null;
     }
+    const candidates: { version: string; paths: RuntimePaths }[] = [];
     for (const entry of entries) {
       const match = /^node-(v\d+\.\d+\.\d+)-/.exec(entry);
       if (!match) continue;
       if (!entry.endsWith(`-${this.spec.platform}-${this.spec.arch}`)) continue;
       const version = match[1]!;
       const paths = runtimePaths(this.deps.root, version, this.spec, join);
-      if (existsSync(paths.node)) return { version, paths };
+      if (existsSync(paths.node)) candidates.push({ version, paths });
     }
-    return null;
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => compareRelease(a.version, b.version));
+    return candidates[candidates.length - 1]!;
   }
 
   async status(): Promise<RuntimeStatus> {
@@ -185,16 +214,32 @@ export class RuntimeManager {
     }
     this.log('runtime checksum ok', actual.slice(0, 16));
 
-    // 4. Extract.
+    // 4. Extract. Every entry name is validated against the release's own directory
+    // before an extractor runs; a substituted archive that still matched a checksum
+    // (or a future, weaker digest) cannot write outside it.
+    const archivePath = join(this.deps.root, file);
     try {
       mkdirSync(this.deps.root, { recursive: true });
-      const archivePath = join(this.deps.root, file);
       writeFileSync(archivePath, archive.body);
-      if (!this.deps.extract) throw new Error('no extract implementation');
-      await this.deps.extract(archivePath, this.deps.root);
-      rmSync(archivePath, { force: true });
+      const expectedRoot = extractedDirName(release, this.spec);
+      // The entry list is read from the archive itself; a test injects this only
+      // because its archive is a stub, exactly as it injects the extractor.
+      const entries = this.deps.listEntries
+        ? await this.deps.listEntries(archivePath)
+        : await listRuntimeArchiveEntries(archivePath);
+      const problem = validateRuntimeEntries(entries, expectedRoot);
+      if (problem) throw new Error(problem);
+      if (this.deps.extract) {
+        await this.deps.extract(archivePath, this.deps.root);
+      } else {
+        await extractRuntimeArchive(archivePath, this.deps.root, expectedRoot, { entries });
+      }
     } catch (e) {
       return { ok: false, detail: `解压失败：${e instanceof Error ? e.message : String(e)}`, version: release, path: null };
+    } finally {
+      // The downloaded bytes were already verified and written; a failed attempt
+      // must not leave a 30 MB archive behind for every retry to accumulate.
+      rmSync(archivePath, { force: true });
     }
 
     // 5. Prove it runs.
@@ -234,16 +279,8 @@ export class RuntimeManager {
     }
   }
 
-  /** Reads a downloaded runtime's version file, for display. */
+  /** The version of the runtime that would run, for display. */
   versionFromDisk(): string | null {
-    const installed = this.installed();
-    if (!installed) return null;
-    try {
-      const text = readFileSync(join(this.deps.root, `${extractedDirName(installed.version, this.spec!)}`, 'README.md'), 'utf8');
-      void text;
-    } catch {
-      // A README is not guaranteed; the directory name is the source of truth.
-    }
-    return installed.version;
+    return this.installed()?.version ?? null;
   }
 }

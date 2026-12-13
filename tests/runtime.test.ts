@@ -1,11 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import {
   platformFor, normalizeRelease, archiveName, extractedDirName, distUrl, shasumsUrl,
   parseShasums, digestMatches, runtimePaths, pickLatestLts, compareRelease, parseIndex,
   describeRuntime,
 } from '../src/core/agents/runtime.ts';
 import { RuntimeManager, sha256 } from '../src/core/agents/runtime-manager.ts';
+import {
+  extractRuntimeArchive, validateRuntimeEntries, type ArchiveRunner,
+} from '../src/core/agents/runtime-extract.ts';
 
 const join = (...parts: string[]): string => parts.join('/');
 
@@ -158,16 +162,25 @@ function responses(overrides: Record<string, { ok?: boolean; status?: number; bo
 
 function tempRoot(): { root: string; cleanup: () => void } {
   const root = join(process.env['TEMP'] ?? '/tmp', `looma-rt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
-  return { root, cleanup: () => { try { require('node:fs').rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ } } };
+  return { root, cleanup: () => { try { rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ } } };
 }
 
-function manager(overrides: Parameters<typeof responses>[0] = {}, options: { extract?: () => Promise<void>; run?: () => Promise<{ code: number; stdout: string }> } = {}) {
+function manager(
+  overrides: Parameters<typeof responses>[0] = {},
+  options: {
+    extract?: () => Promise<void>;
+    /** entry names the fake archive claims to contain; defaults to a valid runtime tree */
+    entries?: () => string[] | Promise<string[]>;
+    run?: () => Promise<{ code: number; stdout: string }>;
+  } = {},
+) {
   const { root, cleanup } = tempRoot();
   const m = new RuntimeManager({
     root,
     platform: 'win32',
     arch: 'x64',
     fetchBytes: responses(overrides),
+    listEntries: options.entries ?? (() => ['node-v22.14.0-win-x64/', 'node-v22.14.0-win-x64/node.exe']),
     extract: options.extract ?? (async () => { /* the fake archive writes nothing */ }),
     run: options.run ?? (async () => ({ code: 0, stdout: 'v22.14.0' })),
   });
@@ -255,10 +268,154 @@ test('manager: removing an absent runtime is refused, not silently ignored', () 
   cleanup();
 });
 
+test('manager: the newest extracted runtime wins when several are present', () => {
+  const { root, cleanup } = tempRoot();
+  // Two runtimes downloaded over time; readdir order is not version order, so the
+  // manager must compare versions rather than return whichever came first.
+  for (const version of ['v22.9.0', 'v22.10.0']) {
+    const dir = join(root, `node-${version}-win-x64`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'node.exe'), '');
+  }
+  const m = new RuntimeManager({ root, platform: 'win32', arch: 'x64' });
+  assert.equal(m.installed()?.version, 'v22.10.0', '22.10 must beat 22.9, not sort lexically');
+  assert.equal(m.versionFromDisk(), 'v22.10.0');
+  cleanup();
+});
+
+test('manager: platform and arch narrow the runtime candidates', () => {
+  const { root, cleanup } = tempRoot();
+  const mk = (name: string): void => {
+    mkdirSync(join(root, name), { recursive: true });
+    writeFileSync(join(root, name, 'node.exe'), '');
+  };
+  mk('node-v22.14.0-win-x64');
+  mk('node-v24.1.0-win-arm64');
+  mk('node-v25.0.0-linux-x64');
+  const m = new RuntimeManager({ root, platform: 'win32', arch: 'x64' });
+  assert.equal(m.installed()?.version, 'v22.14.0');
+  cleanup();
+});
+
 test('manager: an invalid version is refused', () => {
   const { manager: m, cleanup } = manager();
   const result = m.remove('nonsense');
   assert.equal(result.ok, false);
   assert.match(result.detail, /无效/);
+  cleanup();
+});
+
+// --- archive entry validation ------------------------------------------------
+
+const ROOT = 'node-v22.14.0-win-x64';
+
+test('archive: entries may live only under the release directory', () => {
+  assert.equal(validateRuntimeEntries([`${ROOT}/`, `${ROOT}/node.exe`], ROOT), null);
+  assert.equal(validateRuntimeEntries([`${ROOT}/node_modules/npm/bin/npm-cli.js`], ROOT), null);
+
+  // A sibling whose name merely starts with the expected root must not pass: a
+  // prefix check without the separator would accept node-v22.14.0-win-x64-evil/.
+  assert.match(validateRuntimeEntries([`${ROOT}-evil/`], ROOT) ?? '', /不在/);
+  assert.match(validateRuntimeEntries(['../escape.txt'], ROOT) ?? '', /不安全|不在/);
+  assert.match(validateRuntimeEntries([`${ROOT}/../escape`], ROOT) ?? '', /不安全/);
+  assert.match(validateRuntimeEntries([`${ROOT}//double`], ROOT) ?? '', /不安全/);
+  assert.match(validateRuntimeEntries(['/etc/passwd'], ROOT) ?? '', /绝对路径/);
+  assert.match(validateRuntimeEntries(['C:/Windows/system32'], ROOT) ?? '', /绝对路径/);
+  assert.match(validateRuntimeEntries([`${ROOT}\\node.exe`], ROOT) ?? '', /反斜杠/);
+  assert.match(validateRuntimeEntries([], ROOT) ?? '', /空的/);
+  assert.match(validateRuntimeEntries(['node-v99.0.0-win-x64/'], ROOT) ?? '', /不在/);
+  assert.match(validateRuntimeEntries([`${ROOT}/dup`, `${ROOT}/dup`], ROOT) ?? '', /重复/);
+  // The root itself is a release-metadata value, never something read from the archive.
+  assert.match(validateRuntimeEntries([`${ROOT}/node.exe`], '../x') ?? '', /无效/);
+});
+
+test('archive: extraction validates before tar runs', async () => {
+  const calls: string[][] = [];
+  const run: ArchiveRunner = async (_command, args) => {
+    calls.push(args);
+    return { code: 0, stdout: '', stderr: '' };
+  };
+
+  // A hostile name aborts the whole extraction: tar must not have run at all.
+  await assert.rejects(
+    extractRuntimeArchive('node.zip', 'D:/runtime', ROOT, { entries: [`${ROOT}/../../evil.sh`], run }),
+    /不安全的路径段/,
+  );
+  assert.equal(calls.length, 0, 'no extractor may start before validation passes');
+
+  await extractRuntimeArchive('node.zip', 'D:/runtime', ROOT, { entries: [`${ROOT}/node.exe`], run });
+  assert.deepEqual(calls[0], ['-xf', 'node.zip', '-C', 'D:/runtime']);
+});
+
+test('archive: a failed extractor is reported, not swallowed', async () => {
+  const run: ArchiveRunner = async () => ({ code: 2, stdout: '', stderr: 'corrupt archive' });
+  await assert.rejects(
+    extractRuntimeArchive('node.zip', 'D:/runtime', ROOT, { entries: [`${ROOT}/node.exe`], run }),
+    /corrupt archive/,
+  );
+});
+
+/** A ZIP with a central directory only; readZipEntryNames never reads local records. */
+function writeCentralOnlyZip(path: string, names: string[]): void {
+  const records: Buffer[] = [];
+  for (const name of names) {
+    const nameBytes = Buffer.from(name, 'utf8');
+    const record = Buffer.alloc(46);
+    record.writeUInt32LE(0x02014b50, 0);
+    record.writeUInt16LE(0x0800, 8);
+    record.writeUInt16LE(nameBytes.length, 28);
+    records.push(record, nameBytes);
+  }
+  const directory = Buffer.concat(records);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(names.length, 8);
+  end.writeUInt16LE(names.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(0, 16);
+  writeFileSync(path, Buffer.concat([directory, end]));
+}
+
+test('archive: the real ZIP reader feeds the same validation', async () => {
+  const { root, cleanup } = tempRoot();
+  mkdirSync(root, { recursive: true });
+  const good = join(root, 'good.zip');
+  const bad = join(root, 'bad.zip');
+  writeCentralOnlyZip(good, [`${ROOT}/`, `${ROOT}/node.exe`, `${ROOT}/node_modules/npm/package.json`]);
+  writeCentralOnlyZip(bad, [`${ROOT}/node.exe`, '../escape.sh']);
+
+  const calls: string[][] = [];
+  const run: ArchiveRunner = async (_command, args) => {
+    calls.push(args);
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  // No `entries`/`list` provided: this exercises the central-directory parser path.
+  await extractRuntimeArchive(good, root, ROOT, { run });
+  assert.deepEqual(calls[0], ['-xf', good, '-C', root]);
+
+  await assert.rejects(extractRuntimeArchive(bad, root, ROOT, { run }), /不安全的路径段/);
+  assert.equal(calls.length, 1, 'the hostile zip never reaches tar');
+  cleanup();
+});
+
+test('manager: a hostile entry name aborts before the injected extractor runs', async () => {
+  let extracted = false;
+  const { manager: m, cleanup } = manager({}, {
+    entries: () => [`${ROOT}/node.exe`, '/etc/passwd'],
+    extract: async () => { extracted = true; },
+  });
+  const result = await m.install('v22.14.0');
+  assert.equal(result.ok, false);
+  assert.match(result.detail, /解压失败.*绝对路径/);
+  assert.equal(extracted, false, 'validation must happen before extraction, even for an injected extractor');
+  cleanup();
+});
+
+test('manager: a refused archive leaves no runtime and no downloaded bytes', async () => {
+  const { manager: m, root, cleanup } = manager({}, { entries: () => ['wrong-root/file'] });
+  const result = await m.install('v22.14.0');
+  assert.equal(result.ok, false);
+  assert.equal(m.installed(), null, 'a refused archive must not become a runtime');
+  assert.equal(readdirSync(root).length, 0, 'the downloaded archive is cleaned up in every outcome');
   cleanup();
 });
