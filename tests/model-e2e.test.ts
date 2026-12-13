@@ -131,9 +131,13 @@ test('e2e: provider config and bindings survive a restart, keys do not', async (
     label: 'Fake', protocol: 'openai-chat', baseUrl: fake.url, credentialRef: 'default', local: true,
   }) as { providerId: string };
   await h1.dispatch(IPC_CHANNELS.modelAdd, { providerId: p.providerId, model: 'gpt-4o-mini' });
+  await h1.dispatch(IPC_CHANNELS.modelAdd, { providerId: p.providerId, model: 'gpt-4o' });
   const a = await h1.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'Real', persona: 'x' }) as { id: string };
   await h1.dispatch(IPC_CHANNELS.agentBindModel, {
     agentId: a.id, providerId: p.providerId, model: 'gpt-4o-mini',
+  });
+  await h1.dispatch(IPC_CHANNELS.agentBindFallback, {
+    agentId: a.id, providerId: p.providerId, model: 'gpt-4o',
   });
   h1.close();
 
@@ -147,8 +151,13 @@ test('e2e: provider config and bindings survive a restart, keys do not', async (
   assert.equal(providers.providers[0]?.label, 'Fake');
   assert.equal(providers.providers[0]?.hasCredential, false, 'no key on disk, as designed');
 
-  const bindings = await h2.dispatch(IPC_CHANNELS.agentBindings, undefined) as { bindings: Record<string, unknown> };
+  const bindings = await h2.dispatch(IPC_CHANNELS.agentBindings, undefined) as {
+    bindings: Record<string, { fallback?: { providerId: string; model: string } }>;
+  };
   assert.ok(bindings.bindings[a.id], 'binding is restored');
+  assert.deepEqual(bindings.bindings[a.id]?.fallback, {
+    providerId: p.providerId, model: 'gpt-4o',
+  }, 'the fallback is persisted with the primary, not only in memory');
 
   // With no key the call must fail closed with a clear code, not hang or send.
   assert.equal((await h2.dispatch(IPC_CHANNELS.credentialStatus, undefined) as { refs: string[] }).refs.length, 0);
@@ -164,6 +173,76 @@ test('e2e: provider config and bindings survive a restart, keys do not', async (
 
   h2.close();
   await fake.close();
+  cleanup();
+});
+
+test('e2e: a rejected primary model is served by the configured fallback', async () => {
+  const primaryCalls = { n: 0 };
+  const primary = createServer((_req: IncomingMessage, res: ServerResponse) => {
+    primaryCalls.n += 1;
+    const body = JSON.stringify({ error: { message: 'Incorrect API key provided' } });
+    res.writeHead(401, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
+    res.end(body);
+  });
+  await new Promise<void>((r) => primary.listen(0, '127.0.0.1', () => r()));
+  const primaryAddr = primary.address() as AddressInfo;
+  const backup = await fakeOpenAi(['served by the backup']);
+
+  const { path, cleanup } = tempDb();
+  const host = new AppHost({ dbPath: path });
+  await host.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-test-key' });
+  const p1 = await host.dispatch(IPC_CHANNELS.providerAdd, {
+    label: 'Primary', protocol: 'openai-chat', baseUrl: `http://127.0.0.1:${primaryAddr.port}/v1`,
+    credentialRef: 'default', local: true,
+  }) as { providerId: string };
+  const p2 = await host.dispatch(IPC_CHANNELS.providerAdd, {
+    label: 'Backup', protocol: 'openai-chat', baseUrl: backup.url,
+    credentialRef: 'default', local: true,
+  }) as { providerId: string };
+  await host.dispatch(IPC_CHANNELS.modelAdd, { providerId: p1.providerId, model: 'gpt-4o-mini' });
+  await host.dispatch(IPC_CHANNELS.modelAdd, { providerId: p2.providerId, model: 'gpt-4o-mini' });
+
+  const a = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'Resilient', persona: 'x' }) as { id: string };
+  await host.dispatch(IPC_CHANNELS.agentBindModel, {
+    agentId: a.id, providerId: p1.providerId, model: 'gpt-4o-mini',
+  });
+  await host.dispatch(IPC_CHANNELS.agentBindFallback, {
+    agentId: a.id, providerId: p2.providerId, model: 'gpt-4o-mini',
+  });
+  const bindings = await host.dispatch(IPC_CHANNELS.agentBindings, undefined) as {
+    bindings: Record<string, { fallback?: { providerId: string; model: string } }>;
+  };
+  assert.deepEqual(bindings.bindings[a.id]?.fallback, { providerId: p2.providerId, model: 'gpt-4o-mini' });
+
+  const g = await host.dispatch(IPC_CHANNELS.groupCreate, {
+    title: 'Resilient room', agentIds: [a.id, 'stub-2'],
+  }) as { id: string };
+  const round = await host.dispatch(IPC_CHANNELS.groupRunRound, {
+    groupId: g.id, eventId: 'e2e-failover-1', body: 'Say something',
+  }) as {
+    reason: string;
+    failovers: number;
+    servedBy: { providerId: string; model: string } | null;
+    messages: { body: string; author: { kind: string } }[];
+  };
+
+  assert.equal(round.reason, 'completed');
+  assert.equal(round.failovers, 1, 'the fallback answered exactly one turn');
+  assert.deepEqual(round.servedBy, { providerId: p2.providerId, model: 'gpt-4o-mini' });
+  assert.ok(round.messages.some((m) => m.author.kind === 'agent' && m.body === 'served by the backup'));
+  assert.equal(primaryCalls.n, 1, 'the primary was tried once and not retried');
+  assert.equal(backup.calls(), 1);
+
+  // Removing the backup endpoint must not leave a fallback pointing at nothing.
+  await host.dispatch(IPC_CHANNELS.providerRemove, { providerId: p2.providerId });
+  const after = await host.dispatch(IPC_CHANNELS.agentBindings, undefined) as {
+    bindings: Record<string, { providerId: string; model: string; fallback?: unknown }>;
+  };
+  assert.deepEqual(after.bindings[a.id], { providerId: p1.providerId, model: 'gpt-4o-mini' });
+
+  host.close();
+  await backup.close();
+  await new Promise<void>((r) => primary.close(() => r()));
   cleanup();
 });
 

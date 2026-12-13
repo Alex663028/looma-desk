@@ -30,7 +30,18 @@ export const conversationHandlers: HandlerTable = {
     const r = await h.engine.runRound(p.groupId, {
       eventId: p.eventId, author: { kind: 'human' }, body: p.body, mentions: p.mentions ?? [],
     });
-    return { messages: r.messages, reason: r.stopReason, detail: r.stopDetail ?? null };
+    return {
+      messages: r.messages,
+      reason: r.stopReason,
+      detail: r.stopDetail ?? null,
+      failovers: r.failovers ?? 0,
+      servedBy: r.servedBy ?? null,
+    };
+  },
+
+  [IPC_CHANNELS.groupStream]: (host, payload) => {
+    const p = payload as { groupId: Identifier };
+    return (host as AppHost).engine.liveFor(p.groupId);
   },
 
   [IPC_CHANNELS.groupStop]: (host, payload) => {

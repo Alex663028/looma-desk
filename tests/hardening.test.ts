@@ -358,4 +358,7 @@ test('storage: the frozen migrations still add up to the current schema', async 
   assert.equal(MIGRATIONS[0]!.name, 'initial schema');
   assert.ok(MIGRATIONS[0]!.statements.some((s) => s.includes('CREATE TABLE IF NOT EXISTS agents')));
   assert.ok(!MIGRATIONS[0]!.statements.some((s) => s.includes('ledger_hard_stops')));
+  // v3 adds worktrees without rewriting any earlier version.
+  assert.ok(MIGRATIONS[2]!.statements.some((s) => s.includes('CREATE TABLE IF NOT EXISTS worktrees')));
+  assert.ok(!MIGRATIONS[0]!.statements.some((s) => s.includes('worktrees')));
 });

@@ -351,7 +351,10 @@ persistence layer or the remote surface.
   machine-checked build provenance, and the follow-up adds a live agent-activity view;
   the commit containing this file is the source of the current artifacts, with 235
   tracked files and a clean working tree.
-- The source gate passes 702/702 tests. The release build records its commit and tree in
+- The source gate passes 741/741 tests. The working tree adds five Orca-inspired
+  capabilities (context compaction, native notifications, worktree isolation, streaming,
+  provider failover); `release/` has not been rebuilt from that uncommitted tree, so
+  rebuild and re-run the release gate after committing. The release build records its commit and tree in
   `dist/build-info.json`, embedded in the asar and in `resources/`; `pnpm run
   verify:release` compares that record with HEAD and proves the zip's build-info and
   `app.asar` are byte-identical to the unpacked tree. `docs/REVIEW.md` and the

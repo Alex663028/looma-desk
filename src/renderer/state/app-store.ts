@@ -1,6 +1,6 @@
 // Minimal external store. No state library: the renderer only needs
 // subscribe/snapshot semantics, and React 19's useSyncExternalStore covers it.
-import type { Agent, Group, GroupBudget, Message, Skill, MemoryRecord, AuditRecord, TrustedDevice, Identifier, UsageEntry } from '../../contracts/domain.ts';
+import type { Agent, AgentWorktree, Group, GroupBudget, Message, Skill, MemoryRecord, AuditRecord, TrustedDevice, Identifier, UsageEntry, AgentModelBinding } from '../../contracts/domain.ts';
 import type { IpcChannel, ToolchainStatus, UsageSummary } from '../../contracts/ipc.ts';
 import { IPC_CHANNELS } from '../../contracts/ipc.ts';
 import type { CatalogEntry, CatalogActionOutcome } from '../view-model/catalog-view.ts';
@@ -19,11 +19,23 @@ import { errorMessage, failureDetail, type ActionResult } from '../view-model/ac
  */
 const ACTIVITY_POLL_MS = 750;
 
+/**
+ * How often the UI asks for the answer text being streamed.
+ *
+ * Short enough for a model's tokens to appear as they arrive, long enough that the
+ * loopback read is negligible next to the provider call it is observing.
+ */
+const STREAM_POLL_MS = 250;
+
 export interface RoundOutcome {
   /** Stable stop-reason identifier, kept separate so translation still works. */
   reason: string;
   /** Adapter-specific explanation; never folded into the reason identifier. */
   detail: string | null;
+  /** How many turns the configured fallback model answered for this round. */
+  failovers: number;
+  /** The model behind the latest committed reply, after any failover. */
+  servedBy: { providerId: Identifier; model: string } | null;
 }
 
 export interface ProviderView {
@@ -64,6 +76,13 @@ export interface AppState {
    * configured idle and still be answering a turn this second.
    */
   activeAgentIds: Identifier[];
+  /**
+   * The answer a model is producing right now, per running group.
+   *
+   * Cleared when the round settles: the committed message then carries the same
+   * text, and keeping both would render the reply twice.
+   */
+  liveByGroup: Record<Identifier, { agentId: Identifier; text: string }>;
   groups: Group[];
   messagesByGroup: Record<Identifier, Message[]>;
   selectedGroupId: Identifier | null;
@@ -82,7 +101,12 @@ export interface AppState {
   providers: ProviderView[];
   models: ModelView[];
   presets: PresetView[];
-  bindings: Record<Identifier, { providerId: Identifier; model: string }>;
+  bindings: Record<Identifier, AgentModelBinding>;
+  /** per-agent git worktrees, as the host persisted them */
+  worktrees: AgentWorktree[];
+  /** the worktree form's last failure; kept off the page-wide banner */
+  worktreeError: string | null;
+  worktreeBusy: boolean;
   /** installable agent CLIs and their local state; loaded on demand */
   catalog: CatalogEntry[];
   catalogError: string | null;
@@ -122,6 +146,7 @@ export const INITIAL_STATE: AppState = {
   error: null,
   agents: [],
   activeAgentIds: [],
+  liveByGroup: {},
   groups: [],
   messagesByGroup: {},
   selectedGroupId: null,
@@ -139,6 +164,9 @@ export const INITIAL_STATE: AppState = {
   models: [],
   presets: [],
   bindings: {},
+  worktrees: [],
+  worktreeError: null,
+  worktreeBusy: false,
   catalog: [],
   catalogError: null,
   catalogBusyId: null,
@@ -387,9 +415,28 @@ export class AppStore {
     }
   }
 
+  /**
+   * Reads the answer text currently being streamed for one group.
+   *
+   * Best-effort for the same reason as activity: a missed poll must not put an
+   * error banner over a round that is still running.
+   */
+  async refreshStream(groupId: Identifier): Promise<void> {
+    try {
+      const r = (await this.invoke(IPC_CHANNELS.groupStream, { groupId })) as
+        { agentId: Identifier; text: string } | null;
+      const next = { ...this.state.liveByGroup };
+      if (r && r.text) next[groupId] = r;
+      else delete next[groupId];
+      this.set({ liveByGroup: next });
+    } catch {
+      // ignored by design
+    }
+  }
+
   async refresh(): Promise<void> {
     try {
-      const [agents, groups, skills, memories, usage, remote, providers, models, presets, devices] = await Promise.all([
+      const [agents, groups, skills, memories, usage, remote, providers, models, presets, devices, worktrees] = await Promise.all([
         this.invoke(IPC_CHANNELS.agentList, undefined),
         this.invoke(IPC_CHANNELS.groupList, undefined),
         this.invoke(IPC_CHANNELS.skillList, undefined),
@@ -405,6 +452,7 @@ export class AppStore {
         this.invoke(IPC_CHANNELS.remoteDevices, undefined)
           .then((r) => (r as { devices?: TrustedDevice[] } | undefined) ?? { devices: [] })
           .catch(() => ({ devices: [] })),
+        this.invoke(IPC_CHANNELS.worktreeList, undefined),
       ]);
       const groupList = groups as Group[];
       const selected = this.state.selectedGroupId ?? groupList[0]?.id ?? null;
@@ -443,6 +491,7 @@ export class AppStore {
         models: modelPayload.models,
         presets: (presets as { presets: PresetView[] }).presets,
         bindings: (await this.invoke(IPC_CHANNELS.agentBindings, undefined) as { bindings: AppState['bindings'] }).bindings,
+        worktrees: worktrees as AgentWorktree[],
       });
     } catch (e) {
       this.set({ error: e instanceof Error ? e.message : String(e), ready: true });
@@ -631,6 +680,21 @@ export class AppStore {
     }
   }
 
+  /** Sets or clears the second model an agent may be served by. */
+  async bindFallbackModel(agentId: Identifier, providerId: Identifier | null, model: string | null): Promise<void> {
+    try {
+      await this.invoke(IPC_CHANNELS.agentBindFallback, { agentId, providerId, model });
+      await this.refresh();
+      this.set({
+        notice: providerId
+          ? t('models.fallbackNotice', { model: model ?? '' })
+          : t('models.fallbackCleared'),
+      });
+    } catch (e) {
+      this.set({ error: errorMessage(e) });
+    }
+  }
+
   async selectGroup(groupId: Identifier): Promise<void> {
     this.set({ selectedGroupId: groupId });
   }
@@ -653,6 +717,32 @@ export class AppStore {
     }
   }
 
+  async createWorktree(agentId: Identifier, repoPath: string): Promise<void> {
+    this.set({ worktreeBusy: true, worktreeError: null });
+    try {
+      await this.invoke(IPC_CHANNELS.worktreeCreate, { agentId, repoPath });
+      await this.refresh();
+      this.set({ notice: t('worktrees.created') });
+    } catch (e) {
+      this.set({ worktreeError: errorMessage(e) });
+    } finally {
+      this.set({ worktreeBusy: false });
+    }
+  }
+
+  async removeWorktree(worktreeId: Identifier): Promise<void> {
+    this.set({ worktreeBusy: true, worktreeError: null });
+    try {
+      await this.invoke(IPC_CHANNELS.worktreeRemove, { worktreeId });
+      await this.refresh();
+      this.set({ notice: t('worktrees.removed') });
+    } catch (e) {
+      this.set({ worktreeError: errorMessage(e) });
+    } finally {
+      this.set({ worktreeBusy: false });
+    }
+  }
+
   async createGroup(title: string, agentIds: Identifier[]): Promise<void> {
     this.set({ busy: true });
     try {
@@ -672,15 +762,23 @@ export class AppStore {
     // and while a stop unwinds. Only the host knows which agent is mid-call, so
     // poll that view for the duration of the round.
     const timer = setInterval(() => { void this.refreshActivity(); }, ACTIVITY_POLL_MS);
+    const streamTimer = setInterval(() => { void this.refreshStream(groupId); }, STREAM_POLL_MS);
     void this.refreshActivity();
     try {
       const r = (await this.invoke(IPC_CHANNELS.groupRunRound, { groupId, eventId, body })) as {
         reason: string; detail?: string | null;
+        failovers?: number;
+        servedBy?: { providerId: Identifier; model: string } | null;
       };
       // The detail says *why* an adapter blocked — a bad key, a dead URL, no key at
       // all. Keep it separate: `formatStopReason` must still receive a stable reason
       // identifier it can translate, not a concatenated reason-and-detail string.
-      const outcome: RoundOutcome = { reason: r.reason, detail: r.detail ?? null };
+      const outcome: RoundOutcome = {
+        reason: r.reason,
+        detail: r.detail ?? null,
+        failovers: r.failovers ?? 0,
+        servedBy: r.servedBy ?? null,
+      };
       await this.refresh();
       this.set({
         lastRoundByGroup: { ...this.state.lastRoundByGroup, [groupId]: outcome },
@@ -692,7 +790,12 @@ export class AppStore {
       throw e;
     } finally {
       clearInterval(timer);
-      this.set({ busy: false, activeAgentIds: [] });
+      clearInterval(streamTimer);
+      // The committed reply carries the same text the preview showed; keeping the
+      // preview would render that answer twice.
+      const liveByGroup = { ...this.state.liveByGroup };
+      delete liveByGroup[groupId];
+      this.set({ busy: false, activeAgentIds: [], liveByGroup });
     }
   }
 

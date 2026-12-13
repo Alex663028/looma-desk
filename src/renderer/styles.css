@@ -156,6 +156,7 @@ body {
 .row--active { background: var(--bg-selected); box-shadow: inset var(--msg-accent-width) 0 0 var(--status-accent); }
 .row__main { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; flex: 1; }
 .row__side { display: flex; align-items: center; gap: var(--space-3); flex-shrink: 0; }
+.row__side--stack { flex-direction: column; align-items: stretch; gap: var(--space-2); min-width: 14rem; }
 .row__name { font-weight: var(--weight-medium); color: var(--text-primary); }
 .row__sub {
   color: var(--text-secondary); font-size: var(--text-sm);
@@ -259,6 +260,7 @@ body {
 
 .hint { margin: 0; font-size: var(--text-sm); color: var(--text-tertiary); line-height: var(--leading-relaxed); }
 .hint--danger { color: var(--status-danger); }
+.hint--attention { color: var(--status-warning); }
 .lede { margin: 0; color: var(--text-primary); font-size: var(--text-md); }
 
 /* ==== transcript =========================================================== */
@@ -274,6 +276,9 @@ body {
 .msg--turn-start { margin-top: var(--space-5); }
 .msg--human { border-left-color: var(--status-info); }
 .msg--agent { border-left-color: var(--status-accent); }
+/* A reply still being written: the dashed edge distinguishes it from committed
+   transcript entries without pretending the message already exists. */
+.msg--live { margin-top: var(--space-3); border-left-style: dashed; }
 .msg--system { border-left-color: var(--border-strong); }
 .msg--tool-call, .msg--tool-result { border-left-color: var(--status-warning); }
 .msg__head {

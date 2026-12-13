@@ -4,13 +4,14 @@ What this is, how to run it, what has been verified, and what is honestly not do
 
 - **Product:** Looma Desk — a local-first desktop control plane for a team of AI agents.
 - **Repository:** repair pass on branch `main`. The source of the current artifacts is the
-  commit that contains this file (`git rev-parse HEAD`); it adds live agent activity on top
-  of archive hardening, private-runtime pinning for pnpm/yarn and build provenance, after
+  commit that contains this file (`git rev-parse HEAD`); the working tree adds five
+  Orca-inspired capabilities (context compaction, native notifications, worktree
+  isolation, streaming output, provider failover) on top of live agent activity, archive
+  hardening, private-runtime pinning for pnpm/yarn and build provenance, after
   `21a505c`, `93a50ee` (UI probe fixes), `9e46c98` (local API) and `5e826dd` (sequential
-  repair). 236 tracked files; the working tree is clean when the release build runs. Tag
-  `pre-fix-snapshot` is the tree as received.
-- **Code:** 130 source files · 47 test files.
-- **Tests:** 702 run, 702 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-13) ·
+  repair). 236 tracked files; rebuild and release only from a clean commit.
+- **Code:** 132 source files · 51 test files.
+- **Tests:** 741 run, 741 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-13) ·
   five TypeScript projects typecheck clean (`base`, `renderer`, `desktop`, `electron`/host,
   and `node` for the two ESM entry points).
 - **Runtime:** state needs `node:sqlite` — Node 24 for source runs, Electron 45.4.1
@@ -129,14 +130,15 @@ Commands and dated evidence are in [VERIFICATION.md](VERIFICATION.md).
 
 | Claim | Current evidence |
 |---|---|
-| Source gate | `pnpm run verify` — **PASS**: compliance over 228 files / 15 declared dependencies / 8 built-in agent catalog entries; runtime; 702/702 tests; five typechecks; icon |
-| Behaviour suite | **702/702 passed**, 0 failed/skipped/cancelled/todo |
+| Source gate | `pnpm run verify` — **PASS**: compliance over 236 files / 15 declared dependencies / 8 built-in agent catalog entries; runtime; 741/741 tests; five typechecks; icon |
+| Behaviour suite | **741/741 passed**, 0 failed/skipped/cancelled/todo |
+| Orca-inspired capabilities | Context compaction folds trimmed history into a labelled, budget-paid digest; native notifications fire only when the window is not focused; per-agent worktrees are created, persisted and removed under a managed root; streaming deltas reach the live group view; a configured fallback model answers only on operational failures. 34 tests in the four new suites plus compaction, engine-aggregation and real-HTTP failover cases |
 | Live agent activity | The engine brackets each awaited adapter call; the host refcounts per agent and exposes a read-only view; the UI shows a working badge without overwriting the configured state. Four regression tests cover success, adapter failure, a throwing observer and the cleared view |
 | Persistence safety | Fault-injected SQLite transactions, unchanged-row snapshots, adopted deletion baselines and restart recovery tests pass |
 | Remote boundary | Canonical Ed25519 keys, session/device binding, signed-request shape and timestamp checks, nonce replay rejection, capability denial, revocation, proof throttling and audit coverage pass |
 | UI and reachability | Store-level asynchronous feedback, draft preservation, centralized navigation, locale wiring, diagnostics redaction, mobile refresh and stable error-code recovery pass |
 | Store and runtime safety | npm global installs target an explicit, probed prefix; pnpm and yarn are pinned to the private runtime with per-command env and PATH; archive entries must stay under the expected root and may only be regular files, directories or relative symlinks resolving inside it, with a 1 GiB / 200,000-entry ceiling; POSIX tar metadata is parsed and validated in-process; draft provider tests never persist a key |
-| Compiled bundles | **PASS** — `pnpm run verify:source` exit 0: compliance 228/15/8, 702/702 tests, five typechecks, icon, `vite build`, `build:main`; the source bundle checks pass, while packaged and artifact checks are SKIP until `release/` is built |
+| Compiled bundles | **PASS** — `pnpm run verify:source` exit 0: compliance 236/15/8, 741/741 tests, five typechecks, icon, `vite build` (renderer 395 KB), `build:main` (1268 KB), bundle gate 22/22 against the existing unpacked build. Packaging was not re-run for this uncommitted tree |
 | Final artifacts and provenance | Built only after this file is committed: `pnpm run dist:release` → `node scripts/checksum-release.mjs --require-all` → `pnpm run verify:release`. The gate requires a clean checkout, matches `build-info.json` commit/tree to HEAD, checks the zip's build-info and `app.asar` byte-for-byte, then runs the strict bundle/checksum gates. Exact hashes: `release/SHA256SUMS.txt` |
 
 Historical live-model, TLS, packaged-window and installer observations remain in

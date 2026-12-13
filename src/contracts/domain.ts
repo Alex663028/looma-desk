@@ -145,6 +145,36 @@ export interface RoundResult {
    * to fix a key, a URL or the network.
    */
   stopDetail?: string | null;
+  /**
+   * How many committed turns were served by the configured fallback model.
+   *
+   * A non-zero count is not a failure: the round completed, on a different
+   * endpoint than the primary. The interface says so instead of hiding it.
+   */
+  failovers?: number;
+  /**
+   * The model behind the most recent reply that came from a provider, after any
+   * failover. Offline mock replies report no target, so this can name an earlier
+   * reply in a group that mixes model-backed and mock agents.
+   */
+  servedBy?: ModelTarget | null;
+}
+
+/** One model on one provider: the target a binding or a failover points at. */
+export interface ModelTarget {
+  providerId: Identifier;
+  model: string;
+}
+
+/**
+ * What an agent's provider registry entry says to call: the primary target plus
+ * an optional second target to try when the first fails.
+ *
+ * Distinct from `ModelBinding` above, which is the agent's own declared model
+ * descriptor and is not tied to the provider registry.
+ */
+export interface AgentModelBinding extends ModelTarget {
+  fallback?: ModelTarget | null;
 }
 
 export interface SkillFrontmatter {
@@ -243,4 +273,24 @@ export interface TrustedDevice {
   lastSeenAt: Timestamp;
   revoked: boolean;
   grants: RemoteCapability[];
+}
+
+/**
+ * A git worktree reserved for one agent.
+ *
+ * This is an isolation primitive, not a sandbox: it keeps an agent's file changes
+ * out of the repository the person is working in. Nothing in the current build
+ * executes an agent CLI inside it yet; the record exists so the work can be
+ * inspected, kept, or removed deliberately.
+ */
+export interface AgentWorktree {
+  id: Identifier;
+  agentId: Identifier;
+  /** absolute path of the linked worktree */
+  path: string;
+  /** absolute path of the repository that owns it */
+  repoPath: string;
+  /** commit or branch the detached worktree starts from */
+  baseRef: string;
+  createdAt: Timestamp;
 }

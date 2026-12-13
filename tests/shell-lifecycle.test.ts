@@ -74,11 +74,12 @@ test('F0: bundled runtime descriptor retains its permissive license notice', () 
 test('F0: migration planner is contiguous and refuses skips', () => {
   assert.equal(SCHEMA_VERSION, MIGRATIONS.length);
   assert.equal(planMigrations([]).length, MIGRATIONS.length);
-  assert.deepEqual(planMigrations([1]).map((migration) => migration.version), [2]);
-  assert.equal(planMigrations([1, 2]).length, 0);
+  assert.deepEqual(planMigrations([1]).map((migration) => migration.version), [2, 3]);
+  assert.equal(planMigrations([1, 2, 3]).length, 0);
   assert.ok(TABLES.includes('paired_devices'));
+  assert.ok(TABLES.includes('worktrees'));
   assert.ok(DDLHasAuditTable());
-  assert.throws(() => planMigrations([3]), MigrationPlanError);
+  assert.throws(() => planMigrations([4]), MigrationPlanError);
   assert.throws(() => planMigrations([99]), MigrationPlanError);
 });
 

@@ -9,6 +9,7 @@ import { conversationHandlers } from './conversation.ts';
 import { knowledgeHandlers } from './knowledge.ts';
 import { modelHandlers } from './models.ts';
 import { remoteHandlers } from './remote.ts';
+import { worktreesHandlers } from './worktrees.ts';
 import { mergeHandlers, type ChannelHandler } from './registry.ts';
 
 let table: Map<string, ChannelHandler> | null = null;
@@ -28,6 +29,7 @@ export function channelHandlers(): Map<string, ChannelHandler> {
     remoteHandlers,
     modelHandlers,
     agentsHandlers,
+    worktreesHandlers,
   );
   return table;
 }

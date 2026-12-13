@@ -1,18 +1,22 @@
 // AgentAdapter backed by a real model. This is what replaces the mock once a
 // provider is configured; the group engine cannot tell the difference.
-import type { Identifier, UsageEntry } from '../../contracts/domain.ts';
+import type { AgentModelBinding, Identifier, ModelTarget, UsageEntry } from '../../contracts/domain.ts';
 import type { AgentAdapter, AgentInvocation, AgentReply, CancelToken } from '../adapters/agent-adapter.ts';
 import { buildAgentMessages } from '../adapters/agent-request.ts';
 import { ChatClient } from './chat-client.ts';
 import type { ModelRegistry } from './registry.ts';
 import { priceForModel } from './pricing.ts';
-import { ModelError, type ProviderConfig } from './types.ts';
+import { ModelError, type ChatResponse, type ProviderConfig } from './types.ts';
 
 export interface ModelAdapterConfig {
   registry: ModelRegistry;
   client: ChatClient;
-  /** Resolve which model an agent should use. Returning null marks it unconfigured. */
-  modelFor: (agentId: Identifier) => { providerId: Identifier; model: string } | null;
+  /**
+   * Resolve which model an agent should use. Returning null marks it unconfigured.
+   * A returned binding may name a fallback target; resolving the fallback is this
+   * adapter's job, because only it sees the primary's failure.
+   */
+  modelFor: (agentId: Identifier) => AgentModelBinding | null;
   /** Persona/system prompt for an agent. */
   personaFor?: (agentId: Identifier) => string;
   /** Hard ceiling for output tokens per turn. */
@@ -25,7 +29,30 @@ export interface ModelAdapterConfig {
 export interface ModelAdapterStats {
   calls: number;
   failures: number;
+  /** Turns that were completed by the fallback after the primary failed. */
+  failovers: number;
   lastError: string | null;
+}
+
+/**
+ * Failure codes worth trying another endpoint for.
+ *
+ * `bad-response` is absent on purpose: the provider answered, so the endpoint
+ * works and a different model would only hide a parsing or compatibility fault.
+ * `cancelled` is absent because a person (or the round deadline) asked to stop;
+ * quietly spending money elsewhere would ignore that.
+ */
+const FAILOVER_CODES: ReadonlySet<ModelError['code']> = new Set<ModelError['code']>([
+  'auth',
+  'rate-limit',
+  'timeout',
+  'network',
+  'configuration',
+  'no-credential',
+]);
+
+export function canFailover(error: unknown): boolean {
+  return error instanceof ModelError && FAILOVER_CODES.has(error.code);
 }
 
 /** One in-flight request. Keyed by request id, not agent id: two requests for the
@@ -36,10 +63,15 @@ interface InflightEntry {
   controller: AbortController;
 }
 
+interface AttemptResult {
+  response: ChatResponse;
+  usage: UsageEntry;
+}
+
 export class ModelAgentAdapter implements AgentAdapter {
   id = 'model';
   config: ModelAdapterConfig;
-  stats: ModelAdapterStats = { calls: 0, failures: 0, lastError: null };
+  stats: ModelAdapterStats = { calls: 0, failures: 0, failovers: 0, lastError: null };
   inflight = new Map<Identifier, InflightEntry>();
   /** Request ids are per-instance and monotonic; they are never reused. */
   private requestSeq = 0;
@@ -49,27 +81,22 @@ export class ModelAgentAdapter implements AgentAdapter {
   }
 
   capabilities(): string[] {
-    return ['chat', 'streaming:false', 'real-models'];
+    return ['chat', 'streaming:true', 'real-models', 'failover:true'];
   }
 
   async invoke(request: AgentInvocation, token?: CancelToken): Promise<AgentReply> {
-    let provider: ProviderConfig;
+    let binding: AgentModelBinding | null;
     try {
-      const binding = this.config.modelFor(request.agentId);
-      if (!binding) {
-        throw new ModelError('configuration', `agent ${request.agentId} has no model bound`);
-      }
-      provider = this.config.registry.getProvider(binding.providerId);
+      binding = this.config.modelFor(request.agentId);
     } catch (e) {
       if (e instanceof ModelError) throw e;
       throw new ModelError('configuration', e instanceof Error ? e.message : String(e));
     }
+    if (!binding) {
+      throw new ModelError('configuration', `agent ${request.agentId} has no model bound`);
+    }
 
-    const binding = this.config.modelFor(request.agentId)!;
-    const info = this.config.registry.findModel(binding.providerId, binding.model);
-    const price = priceForModel(binding.model, provider, info);
     const messages = buildAgentMessages(request, this.config.personaFor?.(request.agentId) ?? '');
-    const maxTokens = this.outputTokensFor(request.agentId);
     // A caller-supplied token wins: it lets the group engine cancel exactly its
     // own turn. Without one (or when the caller asks again later) the agent-wide
     // entry still tracks this request for cancel(agentId).
@@ -81,21 +108,49 @@ export class ModelAgentAdapter implements AgentAdapter {
     this.inflight.set(requestId, { agentId: request.agentId, controller });
     this.stats.calls += 1;
 
-    try {
-      const response = await this.config.client.chat(provider, {
-        model: binding.model,
-        messages,
-        maxTokens,
-        temperature: this.config.temperature,
-      }, { signal: controller.signal, price });
+    // Once any text has reached the person, switching targets would show two
+    // different answers glued together; the primary's failure is reported instead.
+    let emitted = false;
+    const forward = request.onDelta;
+    const onDelta = forward
+      ? (delta: string): void => {
+        emitted = true;
+        forward(delta);
+      }
+      : undefined;
 
-      const usage: UsageEntry = {
-        tokensIn: response.usage.tokensIn,
-        tokensOut: response.usage.tokensOut,
-        cost: response.usage.cost,
-        costEstimated: response.usage.costEstimated,
-      };
-      return { body: response.text, usage, blocked: false };
+    try {
+      try {
+        const first = await this.attempt(request.agentId, binding, messages, controller.signal, onDelta);
+        return {
+          body: first.response.text,
+          usage: first.usage,
+          blocked: false,
+          servedBy: targetOf(binding),
+        };
+      } catch (error) {
+        const fallback = binding.fallback ?? null;
+        if (
+          fallback === null
+          || emitted
+          || sameTarget(binding, fallback)
+          || !canFailover(error)
+        ) {
+          throw error;
+        }
+        const second = await this.attempt(request.agentId, fallback, messages, controller.signal, onDelta);
+        // Count only a fallback that actually produced the reply: incrementing
+        // before the attempt would report a completed failover when both targets
+        // failed.
+        this.stats.failovers += 1;
+        return {
+          body: second.response.text,
+          usage: second.usage,
+          blocked: false,
+          servedBy: targetOf(fallback),
+          servedByFallback: targetOf(binding),
+        };
+      }
     } catch (e) {
       this.stats.failures += 1;
       this.stats.lastError = e instanceof Error ? e.message : String(e);
@@ -103,6 +158,59 @@ export class ModelAgentAdapter implements AgentAdapter {
     } finally {
       this.inflight.delete(requestId);
     }
+  }
+
+  /** One provider call for one target. Throws the provider-facing error as-is. */
+  private async attempt(
+    agentId: Identifier,
+    target: ModelTarget,
+    messages: ReturnType<typeof buildAgentMessages>,
+    signal: AbortSignal,
+    onDelta: ((delta: string) => void) | undefined,
+  ): Promise<AttemptResult> {
+    let provider: ProviderConfig;
+    let maxTokens: number;
+    let price: ReturnType<typeof priceForModel>;
+    try {
+      provider = this.config.registry.getProvider(target.providerId);
+      const info = this.config.registry.findModel(target.providerId, target.model);
+      if (!info) throw new ModelError('configuration', `unknown model ${target.model} on provider ${target.providerId}`);
+      price = priceForModel(target.model, provider, info);
+      maxTokens = this.maxTokensFor(agentId, info.maxOutputTokens);
+    } catch (e) {
+      if (e instanceof ModelError) throw e;
+      // RegistryError and friends are configuration faults, not provider faults.
+      throw new ModelError('configuration', e instanceof Error ? e.message : String(e));
+    }
+
+    const response = await this.config.client.chat(provider, {
+      model: target.model,
+      messages,
+      maxTokens,
+      temperature: this.config.temperature,
+    }, {
+      signal,
+      price,
+      ...(onDelta ? { onDelta } : {}),
+    });
+
+    const usage: UsageEntry = {
+      tokensIn: response.usage.tokensIn,
+      tokensOut: response.usage.tokensOut,
+      cost: response.usage.cost,
+      costEstimated: response.usage.costEstimated,
+    };
+    return { response, usage };
+  }
+
+  /**
+   * The request ceiling for one target: the configured ceiling, capped by the
+   * model's documented maximum. The fallback can be a smaller model, so the cap
+   * is applied per attempt rather than once from the primary.
+   */
+  private maxTokensFor(agentId: Identifier, modelMax: number | null): number {
+    const chosen = this.config.outputTokensFor?.(agentId) ?? this.config.maxOutputTokens ?? 1024;
+    return modelMax !== null ? Math.min(chosen, modelMax) : chosen;
   }
 
   /** The actual request ceiling; the group engine uses this for preflight too. */
@@ -123,4 +231,12 @@ export class ModelAgentAdapter implements AgentAdapter {
     for (const entry of this.inflight.values()) entry.controller.abort();
     this.inflight.clear();
   }
+}
+
+function targetOf(target: ModelTarget): ModelTarget {
+  return { providerId: target.providerId, model: target.model };
+}
+
+function sameTarget(a: ModelTarget, b: ModelTarget): boolean {
+  return a.providerId === b.providerId && a.model === b.model;
 }

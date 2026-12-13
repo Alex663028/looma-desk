@@ -207,4 +207,56 @@ test('context: defaults are bounded and leave room for a reply', () => {
   assert.ok(DEFAULT_CONTEXT_BUDGET.maxTokens > 1000);
   assert.ok(DEFAULT_CONTEXT_BUDGET.reserveForReply < DEFAULT_CONTEXT_BUDGET.maxTokens);
   assert.ok(DEFAULT_CONTEXT_BUDGET.keepRecent > 0);
+  assert.ok(DEFAULT_CONTEXT_BUDGET.digestMaxTokens > 0, 'compaction gets its own small budget');
+});
+
+// --- context compaction -----------------------------------------------------
+
+test('context: trimmed history is summarized instead of silently vanishing', () => {
+  const messages = Array.from({ length: 40 }, (_, i) =>
+    msg(i, `topic-${i} ${'detail '.repeat(60)}`, i === 0 ? { kind: 'human' } : undefined));
+  const selection = selectContext(messages, NAMES, {
+    maxTokens: 800, keepRecent: 2, reserveForReply: 100, digestMaxTokens: 120,
+  });
+
+  assert.ok(selection.dropped > 0);
+  assert.ok(selection.summarized > 0, 'the dropped prefix contributes to the digest');
+  assert.ok(selection.digestTokens > 0);
+  assert.ok(selection.digestTokens <= 120, `digest used ${selection.digestTokens} tokens`);
+  assert.match(selection.text, /^\[earlier context summary\]/, 'the digest is labelled, not passed off as verbatim');
+  assert.match(selection.text, /topic-0/, 'the oldest message is at least referenced');
+  assert.ok(selection.text.includes('topic-39'), 'the newest message stays verbatim');
+  assert.match(describeSelection(selection), /summarized/);
+  // The digest is paid for from the same budget, not bolted on top of it.
+  assert.ok(selection.estimatedTokens <= 800 - 100, `total ${selection.estimatedTokens} exceeded the budget`);
+});
+
+test('context: compaction is deterministic', () => {
+  const messages = Array.from({ length: 30 }, (_, i) => msg(i, `line-${i} ${'x'.repeat(300)}`));
+  const config = { maxTokens: 600, keepRecent: 2, reserveForReply: 50, digestMaxTokens: 100 };
+  const first = selectContext(messages, NAMES, config);
+  const second = selectContext(messages, NAMES, config);
+  assert.equal(first.text, second.text);
+  assert.equal(first.summarized, second.summarized);
+  assert.equal(first.digestTokens, second.digestTokens);
+});
+
+test('context: a history that fits is never rewritten', () => {
+  const messages = [msg(1, 'one'), msg(2, 'two')];
+  const selection = selectContext(messages, NAMES, { maxTokens: 10_000 });
+  assert.equal(selection.summarized, 0);
+  assert.equal(selection.digestTokens, 0);
+  assert.doesNotMatch(selection.text, /earlier context summary/);
+  assert.equal(selection.text, 'Ada: one\nAda: two');
+});
+
+test('context: the digest budget can be switched off', () => {
+  const messages = Array.from({ length: 30 }, (_, i) => msg(i, 'z'.repeat(400)));
+  const selection = selectContext(messages, NAMES, {
+    maxTokens: 500, keepRecent: 2, reserveForReply: 100, digestMaxTokens: 0,
+  });
+  assert.ok(selection.dropped > 0);
+  assert.equal(selection.summarized, 0);
+  assert.equal(selection.digestTokens, 0);
+  assert.equal(selection.text, selection.messages.map((m) => `Ada: ${m.body}`).join('\n'));
 });

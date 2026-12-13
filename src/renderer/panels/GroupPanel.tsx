@@ -32,6 +32,7 @@ export function GroupPanel({
   now,
   busy,
   activeAgentIds,
+  live,
   onSelect,
   onRunRound,
   onStopRound,
@@ -50,6 +51,8 @@ export function GroupPanel({
   busy: boolean;
   /** agents mid-way through an adapter call, from the host's live view */
   activeAgentIds: Identifier[];
+  /** answer text being streamed for the selected conversation, if any */
+  live: { agentId: Identifier; text: string } | null;
   onSelect: (id: Identifier) => void;
   onRunRound: (groupId: Identifier, eventId: string, body: string) => Promise<RoundOutcome>;
   /** cancels the round that is running; resolves once the host accepted the request */
@@ -366,7 +369,9 @@ export function GroupPanel({
         >
           {group === null ? (
             <EmptyState title={t('groups.pickFirst')} hint={t('groups.pickHint')} />
-          ) : visible.length === 0 ? (
+          ) : (
+            <>
+          {visible.length === 0 ? (
             <EmptyState
               title={filter ? t('groups.noMatch') : t('groups.noMessages')}
               hint={filter ? t('groups.noMatchHint') : t('groups.noMessagesHint')}
@@ -438,6 +443,19 @@ export function GroupPanel({
               })}
             </ol>
           )}
+              {live && (
+                <div className="msg msg--agent msg--text msg--live" aria-live="polite">
+                  <div className="msg__head">
+                    <span className="msg__author">{names[live.agentId] ?? 'Agent'}</span>
+                    <Badge tone="active">{t('groups.streaming')}</Badge>
+                  </div>
+                  <div className="msg__body">
+                    <Markdown source={live.text} />
+                  </div>
+                </div>
+              )}
+            </>
+          )}
           {actionError && <p className="hint hint--danger">{actionError}</p>}
           {/* Shown once the stop control is armed, so the second press is informed. */}
           {busy && group && confirmGate.key === `stop:${group.id}` && (
@@ -448,6 +466,12 @@ export function GroupPanel({
               {t('groups.lastRound')} {formatStopReason(lastRound.reason)}
               {lastRound.detail && <span className="hint hint--danger"> · {lastRound.detail}</span>}
             </p>
+          )}
+          {/* A fallback answered, so the round worked — but on another endpoint.
+              Saying so is the difference between a silent substitution and a
+              deliberate one the person can act on. */}
+          {lastRound && lastRound.failovers > 0 && lastRound.servedBy && (
+            <p className="hint hint--attention">{t('groups.failover', { model: lastRound.servedBy.model })}</p>
           )}
         </Card>
 

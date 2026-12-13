@@ -2,6 +2,10 @@
 // protocol; a model binding names one model on one provider.
 import type { Identifier } from '../../contracts/domain.ts';
 
+// The binding shape is shared with the host and the renderer, so it lives in the
+// contracts layer and is re-exported here where model code expects it.
+export type { AgentModelBinding, ModelTarget } from '../../contracts/domain.ts';
+
 export type WireProtocol = 'openai-chat' | 'anthropic-messages';
 
 export interface ProviderConfig {

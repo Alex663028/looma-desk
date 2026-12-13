@@ -1,4 +1,4 @@
-import type { Identifier, UsageEntry } from '../../contracts/domain.ts';
+import type { Identifier, ModelTarget, UsageEntry } from '../../contracts/domain.ts';
 import { estimateAgentInputTokens } from './agent-request.ts';
 
 export interface AgentInvocation {
@@ -16,12 +16,30 @@ export interface AgentInvocation {
    * cost and reading to the model as two identical requests.
    */
   promptInContext?: boolean;
+  /**
+   * Receives answer text as the model produces it.
+   *
+   * Presentation-only: the committed reply is still the value `invoke` resolves
+   * with. Adapters that cannot stream simply never call it.
+   */
+  onDelta?: (delta: string) => void;
 }
 
 export interface AgentReply {
   body: string;
   usage: UsageEntry;
   blocked: boolean;
+  /**
+   * The model that actually produced this reply. Present on adapters that can
+   * choose a target per call; absent on the offline mock.
+   */
+  servedBy?: ModelTarget;
+  /**
+   * Set only when a configured fallback produced the reply because the primary
+   * target failed. The primary's target is kept, so the interface can say which
+   * one broke without re-reading configuration that may have changed since.
+   */
+  servedByFallback?: ModelTarget | null;
 }
 
 /**

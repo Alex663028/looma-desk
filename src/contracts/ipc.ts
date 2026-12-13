@@ -10,6 +10,8 @@ import type {
   MemoryRecord,
   UsageEntry,
   AuditRecord,
+  AgentWorktree,
+  AgentModelBinding,
 } from './domain.ts';
 
 export const IPC_CHANNELS = {
@@ -28,6 +30,9 @@ export const IPC_CHANNELS = {
   groupRunRound: 'looma:group.run-round',
   groupStop: 'looma:group.stop',
   groupUpdateBudget: 'looma:group.update-budget',
+  // The answer text a model is producing right now. Polled only while a round is
+  // running; read-only and scoped to one group.
+  groupStream: 'looma:group.stream',
   skillList: 'looma:skill.list',
   skillInstall: 'looma:skill.install',
   memoryList: 'looma:memory.list',
@@ -62,8 +67,15 @@ export const IPC_CHANNELS = {
   credentialSet: 'looma:credential.set',
   credentialClear: 'looma:credential.clear',
   agentBindModel: 'looma:agent.bind-model',
+  // The second model tried when the primary fails for an operational reason.
+  // Separate from bind-model so changing the primary cannot silently drop it.
+  agentBindFallback: 'looma:agent.bind-fallback',
   agentBindings: 'looma:agent.bindings',
   modelPresets: 'looma:model.presets',
+  // Per-agent git worktrees: an isolation primitive for file-editing agents.
+  worktreeList: 'looma:worktree.list',
+  worktreeCreate: 'looma:worktree.create',
+  worktreeRemove: 'looma:worktree.remove',
   // The catalog of installable agent CLIs.
   agentCatalogList: 'looma:catalog.list',
   agentCatalogInstall: 'looma:catalog.install',
@@ -149,6 +161,7 @@ export interface IpcRequestMap {
     maxTurns?: number | null;
     timeoutMs?: number | null;
   };
+  'looma:group.stream': { groupId: Identifier };
   'looma:skill.list': undefined;
   'looma:skill.install': { document: string; source: string };
   'looma:memory.list': undefined;
@@ -193,8 +206,12 @@ export interface IpcRequestMap {
   'looma:credential.set': { ref: string; secret: string };
   'looma:credential.clear': { ref: string };
   'looma:agent.bind-model': { agentId: Identifier; providerId: Identifier | null; model: string | null };
+  'looma:agent.bind-fallback': { agentId: Identifier; providerId: Identifier | null; model: string | null };
   'looma:agent.bindings': undefined;
   'looma:model.presets': undefined;
+  'looma:worktree.list': { agentId?: Identifier } | undefined;
+  'looma:worktree.create': { agentId: Identifier; repoPath: string; baseRef?: string };
+  'looma:worktree.remove': { worktreeId: Identifier };
   'looma:catalog.list': undefined;
   'looma:catalog.install': { id: string };
   'looma:catalog.update': { id: string };
@@ -220,9 +237,18 @@ export interface IpcResponseMap {
   'looma:group.create': Group;
   'looma:group.history': Message[];
   'looma:group.submit': Message;
-  'looma:group.run-round': { messages: Message[]; reason: string; detail: string | null };
+  'looma:group.run-round': {
+    messages: Message[];
+    reason: string;
+    detail: string | null;
+    /** Turns answered by the configured fallback model; 0 when none was needed. */
+    failovers: number;
+    /** The model behind the latest committed reply, after any failover. */
+    servedBy: { providerId: Identifier; model: string } | null;
+  };
   'looma:group.stop': { stopped: boolean };
   'looma:group.update-budget': { groupId: Identifier; maxTokens: number | null; maxCost: number | null; maxTurns: number | null; timeoutMs: number | null; blocked: boolean };
+  'looma:group.stream': { agentId: Identifier; text: string } | null;
   'looma:skill.list': Skill[];
   'looma:skill.install': Skill;
   'looma:memory.list': MemoryRecord[];
@@ -276,7 +302,11 @@ export interface IpcResponseMap {
   'looma:credential.set': { ok: boolean; persistent: boolean };
   'looma:credential.clear': { ok: boolean; persistent: boolean };
   'looma:agent.bind-model': { agentId: Identifier; providerId: Identifier | null; model: string | null };
-  'looma:agent.bindings': { bindings: Record<Identifier, { providerId: Identifier; model: string }> };
+  'looma:agent.bind-fallback': { agentId: Identifier; providerId: Identifier | null; model: string | null };
+  'looma:agent.bindings': { bindings: Record<Identifier, AgentModelBinding> };
+  'looma:worktree.list': AgentWorktree[];
+  'looma:worktree.create': AgentWorktree;
+  'looma:worktree.remove': { removed: boolean };
   'looma:catalog.list': {
     entries: {
       id: string; name: string; publisher: string; description: string;

@@ -11,7 +11,7 @@
 // created, so a fresh database and an upgraded one differed forever. Add a new
 // version instead of editing an old one.
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const TABLES = [
   'agents',
@@ -28,6 +28,7 @@ export const TABLES = [
   'providers',
   'models',
   'model_bindings',
+  'worktrees',
   'schema_migrations',
 ] as const;
 
@@ -69,13 +70,16 @@ const V1_STATEMENTS: string[] = [
 /** v2: budget hard stops survived a restart only in memory before this table. */
 const V2_STATEMENTS: string[] = [entityTable('ledger_hard_stops')];
 
+/** v3: per-agent worktree records, so isolation survives a restart. */
+const V3_STATEMENTS: string[] = [entityTable('worktrees')];
+
 /**
  * Every statement the current schema consists of, newest last.
  *
  * Useful for inspection and for a test that proves the frozen versions add up to
  * this list; it is not what `open()` runs.
  */
-export const DDL: string[] = [...V1_STATEMENTS, ...V2_STATEMENTS];
+export const DDL: string[] = [...V1_STATEMENTS, ...V2_STATEMENTS, ...V3_STATEMENTS];
 
 export interface Migration {
   version: number;
@@ -86,4 +90,5 @@ export interface Migration {
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'initial schema', statements: V1_STATEMENTS },
   { version: 2, name: 'persist ledger hard stops', statements: V2_STATEMENTS },
+  { version: 3, name: 'persist agent worktrees', statements: V3_STATEMENTS },
 ];

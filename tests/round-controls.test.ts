@@ -97,7 +97,7 @@ test('store: retry re-asks with a new event id, or the host would replay and do 
   store.refresh = async () => {};
 
   const outcome = await store.retryRound('g1', 'the question');
-  assert.deepEqual(outcome, { reason: 'completed', detail: null });
+  assert.deepEqual(outcome, { reason: 'completed', detail: null, failovers: 0, servedBy: null });
 
   const round = calls.find((c) => c.channel === IPC_CHANNELS.groupRunRound);
   const payload = round?.payload as { groupId: string; eventId: string; body: string };
@@ -246,7 +246,7 @@ test('store: round reason and detail stay separate and switching groups cannot l
   store.refresh = async () => {};
 
   const first = await store.runRound('g1', 'event-1', 'first question');
-  assert.deepEqual(first, { reason: 'adapter-blocked', detail: 'bad key for g1' });
+  assert.deepEqual(first, { reason: 'adapter-blocked', detail: 'bad key for g1', failovers: 0, servedBy: null });
   // This helper now delegates to the locale dictionary; select the locale whose
   // sentence this assertion is about instead of inheriting process-global state.
   setLocale('en');
@@ -259,9 +259,9 @@ test('store: round reason and detail stay separate and switching groups cannot l
   await store.runRound('g2', 'event-2', 'second question');
   await store.selectGroup('g1');
   assert.deepEqual(store.lastRoundFor(store.state.selectedGroupId), {
-    reason: 'adapter-blocked', detail: 'bad key for g1',
+    reason: 'adapter-blocked', detail: 'bad key for g1', failovers: 0, servedBy: null,
   });
-  assert.deepEqual(store.lastRoundFor('g2'), { reason: 'budget', detail: 'cost cap for g2' });
+  assert.deepEqual(store.lastRoundFor('g2'), { reason: 'budget', detail: 'cost cap for g2', failovers: 0, servedBy: null });
 
   // Selecting a group is not a round outcome and must not create a new one.
   await store.selectGroup('g3');

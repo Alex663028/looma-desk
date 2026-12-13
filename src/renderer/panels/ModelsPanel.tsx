@@ -1,5 +1,5 @@
 import React from 'react';
-import type { Agent, Identifier } from '../../contracts/domain.ts';
+import type { Agent, AgentModelBinding, Identifier } from '../../contracts/domain.ts';
 import { Badge, Button, Card, EmptyState, Field, Toolbar } from '../components/primitives.tsx';
 import { t } from '../view-model/i18n.ts';
 import { describeKeyStorage } from '../view-model/credential-view.ts';
@@ -86,13 +86,14 @@ export function ModelsPanel({
   onTest,
   onTestDraft,
   onBind,
+  onBindFallback,
   onDiscover,
 }: {
   providers: ProviderRow[];
   models: ModelRow[];
   presets: PresetRow[];
   agents: Agent[];
-  bindings: Record<Identifier, { providerId: Identifier; model: string }>;
+  bindings: Record<Identifier, AgentModelBinding>;
   busy: boolean;
   testResult: { ok: boolean; detail: string } | null;
   credentialStatus: { refs: string[]; persistent: boolean } | null;
@@ -110,6 +111,8 @@ export function ModelsPanel({
     protocol?: string; model: string;
   }) => Promise<{ ok: boolean; detail: string }>;
   onBind: (agentId: Identifier, providerId: Identifier | null, model: string | null) => void;
+  /** Sets the second model tried when the primary fails; nulls clear it. */
+  onBindFallback: (agentId: Identifier, providerId: Identifier | null, model: string | null) => void;
   onDiscover: (input: {
     baseUrl?: string; apiKey?: string; credentialRef?: string | null;
     providerId?: Identifier; protocol?: string;
@@ -647,9 +650,10 @@ export function ModelsPanel({
                       {current ? `${current.providerId} · ${current.model}` : t('models.unbound')}
                     </span>
                   </div>
-                  <div className="row__side">
+                  <div className="row__side row__side--stack">
                     <select
                       className="input"
+                      aria-label={t('models.primary')}
                       value={current ? `${current.providerId}::${current.model}` : ''}
                       onChange={(e) => {
                         const v = e.target.value;
@@ -665,6 +669,31 @@ export function ModelsPanel({
                         </option>
                       ))}
                     </select>
+                    {/* Only meaningful with a primary: a fallback is tried after
+                        that one fails, not on its own. */}
+                    {current && (
+                      <select
+                        className="input"
+                        aria-label={t('models.fallback')}
+                        title={t('models.fallbackHint')}
+                        value={current.fallback ? `${current.fallback.providerId}::${current.fallback.model}` : ''}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (!v) { onBindFallback(a.id, null, null); return; }
+                          const [providerId, model] = v.split('::');
+                          if (providerId && model) onBindFallback(a.id, providerId, model);
+                        }}
+                      >
+                        <option value="">{t('models.noFallback')}</option>
+                        {models
+                          .filter((m) => !(m.providerId === current.providerId && m.model === current.model))
+                          .map((m) => (
+                            <option key={`${m.providerId}::${m.model}`} value={`${m.providerId}::${m.model}`}>
+                              {m.label} ({m.priceLabel})
+                            </option>
+                          ))}
+                      </select>
+                    )}
                   </div>
                 </li>
               );

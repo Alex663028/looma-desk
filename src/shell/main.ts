@@ -3,10 +3,12 @@
 // The main process is compiled to CommonJS (see tsconfig.electron.json), which is
 // the loader Electron fully supports for process APIs. Under CommonJS the API comes
 // from the plain `electron` specifier; the `electron/main` subpath is ESM-only.
-import { app, BrowserWindow, Tray, Menu, nativeImage, shell, dialog, safeStorage } from 'electron';
+import { app, BrowserWindow, Tray, Menu, nativeImage, shell, dialog, safeStorage, Notification } from 'electron';
 import { dirname, join } from 'node:path';
 import { mkdirSync, existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { AppHost, type RemoteController } from '../host/app-host.ts';
+import type { RoundEndedSummary } from '../core/conversation/group-engine.ts';
+import { shouldNotify, formatRoundNotice } from '../core/notifications/policy.ts';
 import { WebServer } from '../host/web-server.ts';
 import { SecureGateway, buildPairingOffer } from '../host/secure-gateway.ts';
 import { loadOrCreateTls } from '../host/tls-context.ts';
@@ -190,6 +192,44 @@ function lanAddresses(): string[] {
   return out;
 }
 
+/**
+ * Announces a finished round when the window cannot already show it.
+ *
+ * The policy is pure and tested; this function only supplies the live facts the
+ * policy can't know (OS support, focus, visibility) and the click behaviour.
+ */
+function notifyRound(summary: RoundEndedSummary): void {
+  const win = ctx?.window ?? null;
+  const payload = {
+    groupTitle: summary.groupTitle,
+    reason: summary.reason,
+    detail: summary.detail,
+    lastReply: summary.lastReply,
+  };
+  const state = {
+    // Smoke runs are unattended evidence collection, not a person waiting.
+    enabled: process.env['LOOMA_NOTIFY'] !== '0' && process.env['LOOMA_SMOKE'] !== '1',
+    supported: Notification.isSupported(),
+    windowVisible: win !== null && win.isVisible() && !win.isMinimized(),
+    windowFocused: win !== null && win.isFocused(),
+  };
+  if (!shouldNotify(state, payload)) return;
+
+  const notice = formatRoundNotice(payload);
+  const notification = new Notification({ title: notice.title, body: notice.body });
+  notification.on('click', () => {
+    const current = ctx?.window;
+    if (!current || current.isDestroyed()) {
+      if (ctx) ctx.window = createWindow(ctx);
+      return;
+    }
+    if (current.isMinimized()) current.restore();
+    current.show();
+    current.focus();
+  });
+  notification.show();
+}
+
 async function startServices(): Promise<AppContext> {
   trace('startServices: resolving data dir');
   // In smoke mode the userData API may need an initialised GUI session, so an
@@ -214,6 +254,7 @@ async function startServices(): Promise<AppContext> {
     // the person is told to re-enter rather than left with a plaintext key on disk.
     credentialsPath: join(dataDir, 'credentials.json'),
     secretsCodec: osKeyCodec(),
+    notify: (summary) => notifyRound(summary),
   });
   host.restore();
   trace('startServices: host restored');

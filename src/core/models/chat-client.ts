@@ -28,6 +28,14 @@ export interface CallOptions {
    * provider exists. It overrides the store lookup and is never persisted.
    */
   apiKey?: string;
+  /**
+   * Receive the answer as the provider produces it.
+   *
+   * When set, the request asks for a streamed response and every text delta is
+   * passed through this callback. A runtime that ignores `stream` and answers with
+   * ordinary JSON still works: the whole text arrives as a single delta.
+   */
+  onDelta?: (delta: string) => void;
 }
 
 export class ChatClient {
@@ -75,7 +83,8 @@ export class ChatClient {
     return provider.protocol === 'anthropic-messages' ? `${base}/messages` : `${base}/chat/completions`;
   }
 
-  private body(provider: ProviderConfig, request: ChatRequest): Record<string, unknown> {
+  private body(provider: ProviderConfig, request: ChatRequest, stream = false): Record<string, unknown> {
+    const streamed = stream ? { stream: true } : {};
     if (provider.protocol === 'anthropic-messages') {
       const system = request.messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
       const rest = request.messages.filter((m) => m.role !== 'system');
@@ -85,6 +94,7 @@ export class ChatClient {
         ...(system ? { system } : {}),
         ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
         ...(request.stop ? { stop_sequences: request.stop } : {}),
+        ...streamed,
         messages: rest.map((m) => ({ role: m.role, content: m.content })),
       };
     }
@@ -94,6 +104,7 @@ export class ChatClient {
       ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
       ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
       ...(request.stop ? { stop: request.stop } : {}),
+      ...streamed,
     };
   }
 
@@ -105,10 +116,21 @@ export class ChatClient {
     // timeout is exactly the case where it usually did. Only the successful
     // attempt's usage was recorded, so retried input vanished from the ledger.
     let abandonedInputTokens = 0;
+    // Once visible text has been emitted a retry would append a second answer to
+    // the first. The failed attempt stays failed; the caller sees the error and the
+    // partial text the person already read.
+    let emitted = false;
+    const onDelta = options.onDelta
+      ? (delta: string): void => {
+        emitted = true;
+        options.onDelta?.(delta);
+      }
+      : undefined;
+    const callOptions: CallOptions = { ...options, onDelta };
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       try {
-        const response = await this.once(provider, request, options.signal, options.price, options.apiKey);
+        const response = await this.once(provider, request, callOptions);
         if (abandonedInputTokens > 0) {
           const hint = provider.protocol === 'anthropic-messages' ? 'anthropic' : 'openai';
           const extra = costOf(request.model, abandonedInputTokens, 0, hint, options.price ?? null);
@@ -120,7 +142,7 @@ export class ChatClient {
       } catch (e) {
         lastError = e;
         const err = e as ModelErrorClass;
-        if (!(e instanceof ModelErrorClass) || !e.retryable || attempt === maxRetries) throw e;
+        if (!(e instanceof ModelErrorClass) || !e.retryable || attempt === maxRetries || emitted) throw e;
         // The request body was sent, so its input tokens are the honest estimate of
         // what a retry costs on top of the eventual answer.
         abandonedInputTokens += this.estimateInputTokens(request);
@@ -140,10 +162,9 @@ export class ChatClient {
   private async once(
     provider: ProviderConfig,
     request: ChatRequest,
-    signal?: AbortSignal,
-    price?: PriceEntry | null,
-    apiKey?: string,
+    options: CallOptions,
   ): Promise<ChatResponse> {
+    const { signal, price, apiKey, onDelta } = options;
     // Cancellation wins even over credential validation: a pre-cancelled call
     // must not inspect secrets or start a request.
     if (signal?.aborted) throw new ModelErrorClass('cancelled', 'request cancelled', false);
@@ -174,7 +195,7 @@ export class ChatClient {
         res = await this.fetchImpl(this.endpoint(provider), {
           method: 'POST',
           headers,
-          body: JSON.stringify(this.body(provider, request)),
+          body: JSON.stringify(this.body(provider, request, onDelta !== undefined)),
           signal: controller.signal,
         });
       } catch (e) {
@@ -184,16 +205,22 @@ export class ChatClient {
 
       if (!res.ok) throw await this.mapHttpError(res, provider, signal, () => timedOut);
 
-      let json: unknown;
-      try {
-        // The deadline covers the body as well as the headers. A provider can send
-        // a 200 response and then stall forever halfway through the JSON payload.
-        json = await res.json();
-      } catch (e) {
-        throw this.requestError(e, provider, signal, timedOut)
-          ?? new ModelErrorClass('bad-response', `provider returned non-JSON: ${describe(e)}`, false);
+      if (onDelta) {
+        const type = (res.headers.get('content-type') ?? '').toLowerCase();
+        if (!type.includes('text/event-stream')) {
+          // Compatible runtimes may ignore `stream` and send one ordinary JSON body.
+          // Deliver it as a single delta rather than failing a working endpoint.
+          const json = await this.readJson(res, provider, signal, () => timedOut);
+          const parsed = provider.protocol === 'anthropic-messages'
+            ? this.parseAnthropic(json, provider, request, price)
+            : this.parseOpenAi(json, provider, request, price);
+          this.emitDelta(onDelta, parsed.text);
+          return parsed;
+        }
+        return await this.readStream(res, provider, request, price, onDelta, signal, () => timedOut);
       }
 
+      const json = await this.readJson(res, provider, signal, () => timedOut);
       return provider.protocol === 'anthropic-messages'
         ? this.parseAnthropic(json, provider, request, price)
         : this.parseOpenAi(json, provider, request, price);
@@ -201,6 +228,176 @@ export class ChatClient {
       clearTimeout(timeout);
       signal?.removeEventListener('abort', onAbort);
     }
+  }
+
+  /**
+   * Reads a non-streamed body inside the request deadline.
+   *
+   * The deadline covers the body as well as the headers. A provider can send a 200
+   * response and then stall forever halfway through the JSON payload.
+   */
+  private async readJson(
+    res: Response,
+    provider: ProviderConfig,
+    signal: AbortSignal | undefined,
+    timedOut: () => boolean,
+  ): Promise<unknown> {
+    try {
+      return await res.json();
+    } catch (e) {
+      throw this.requestError(e, provider, signal, timedOut())
+        ?? new ModelErrorClass('bad-response', `provider returned non-JSON: ${describe(e)}`, false);
+    }
+  }
+
+  /** View callbacks are presentation-only; one that throws must not break a stream. */
+  private emitDelta(onDelta: (delta: string) => void, delta: string): void {
+    if (!delta) return;
+    try {
+      onDelta(delta);
+    } catch {
+      // ignored by design
+    }
+  }
+
+  /**
+   * Consumes an SSE answer and assembles the same ChatResponse a JSON body yields.
+   *
+   * Two dialects arrive here: OpenAI emits `choices[0].delta.content` chunks and a
+   * `[DONE]` sentinel; Anthropic emits typed events, with text in
+   * `content_block_delta`, output tokens in `message_delta` and the end in
+   * `message_stop`. Both are normalised into text plus the existing usage estimate.
+   */
+  private async readStream(
+    res: Response,
+    provider: ProviderConfig,
+    request: ChatRequest,
+    price: PriceEntry | null | undefined,
+    onDelta: (delta: string) => void,
+    signal: AbortSignal | undefined,
+    timedOut: () => boolean,
+  ): Promise<ChatResponse> {
+    if (!res.body) {
+      throw new ModelErrorClass('bad-response', `${provider.label} returned an empty stream`, false);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let pending = '';
+    let text = '';
+    let finishReason: string | null = null;
+    let model = request.model;
+    let reportedIn: number | undefined;
+    let reportedOut: number | undefined;
+
+    const handleEvent = (raw: string): boolean => {
+      let eventName = '';
+      const data: string[] = [];
+      for (const line of raw.split('\n')) {
+        // `:` starts an SSE comment (providers send keep-alives this way).
+        if (line.startsWith(':')) continue;
+        const colon = line.indexOf(':');
+        const field = colon === -1 ? line : line.slice(0, colon);
+        let value = colon === -1 ? '' : line.slice(colon + 1);
+        if (value.startsWith(' ')) value = value.slice(1);
+        if (field === 'event') eventName = value;
+        else if (field === 'data') data.push(value);
+      }
+      const payload = data.join('\n').trim();
+      if (!payload) return false;
+      if (payload === '[DONE]') return true;
+      let json: unknown;
+      try {
+        json = JSON.parse(payload);
+      } catch {
+        throw new ModelErrorClass('bad-response', `${provider.label} sent an unreadable stream event`, false);
+      }
+      const j = json as {
+        type?: string;
+        model?: string;
+        error?: { message?: string };
+        message?: { model?: string; usage?: { input_tokens?: number; output_tokens?: number } };
+        delta?: { type?: string; text?: string; stop_reason?: string };
+        usage?: { input_tokens?: number; output_tokens?: number; prompt_tokens?: number; completion_tokens?: number };
+        choices?: { delta?: { content?: string | null }; finish_reason?: string | null }[];
+      };
+      if (j?.error?.message) {
+        throw new ModelErrorClass('bad-response', `${provider.label}: ${j.error.message}`, false);
+      }
+      if (provider.protocol === 'anthropic-messages') {
+        const type = j.type ?? eventName;
+        if (type === 'message_start') {
+          if (j.message?.model) model = j.message.model;
+          if (typeof j.message?.usage?.input_tokens === 'number') reportedIn = j.message.usage.input_tokens;
+        } else if (type === 'content_block_delta') {
+          if (j.delta?.type === 'text_delta' && typeof j.delta.text === 'string') {
+            text += j.delta.text;
+            this.emitDelta(onDelta, j.delta.text);
+          }
+        } else if (type === 'message_delta') {
+          if (j.delta?.stop_reason) finishReason = j.delta.stop_reason;
+          if (typeof j.usage?.output_tokens === 'number') reportedOut = j.usage.output_tokens;
+        } else if (type === 'message_stop') {
+          return true;
+        } else if (type === 'error') {
+          throw new ModelErrorClass('bad-response', `${provider.label}: ${j.error?.message ?? 'stream error'}`, false);
+        }
+        return false;
+      }
+      if (j.model) model = j.model;
+      const choice = j.choices?.[0];
+      const delta = choice?.delta?.content;
+      if (typeof delta === 'string' && delta) {
+        text += delta;
+        this.emitDelta(onDelta, delta);
+      }
+      if (choice?.finish_reason) finishReason = choice.finish_reason;
+      if (typeof j.usage?.prompt_tokens === 'number') reportedIn = j.usage.prompt_tokens;
+      if (typeof j.usage?.completion_tokens === 'number') reportedOut = j.usage.completion_tokens;
+      return false;
+    };
+
+    let ended = false;
+    try {
+      while (!ended) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        pending += decoder.decode(value, { stream: true }).replace(/\r\n?/g, '\n');
+        let split = pending.indexOf('\n\n');
+        while (split !== -1) {
+          const raw = pending.slice(0, split);
+          pending = pending.slice(split + 2);
+          if (handleEvent(raw)) {
+            ended = true;
+            break;
+          }
+          split = pending.indexOf('\n\n');
+        }
+      }
+      if (!ended) {
+        pending += decoder.decode();
+        if (pending.trim()) handleEvent(pending);
+      }
+    } catch (e) {
+      if (e instanceof ModelErrorClass) throw e;
+      throw this.requestError(e, provider, signal, timedOut())
+        ?? new ModelErrorClass('network', `stream from ${provider.label} failed: ${describe(e)}`, false);
+    } finally {
+      try {
+        await reader.cancel();
+      } catch {
+        // already closed
+      }
+    }
+
+    if (!text) {
+      throw new ModelErrorClass('bad-response', `${provider.label} returned no text content`, false);
+    }
+    return {
+      text,
+      usage: this.usageFrom(provider, model, price, request, text, reportedIn, reportedOut),
+      finishReason,
+      model,
+    };
   }
 
   /** Classifies aborts consistently for headers, bodies and retry delays. */

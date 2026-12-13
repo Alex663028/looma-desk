@@ -96,6 +96,30 @@ export interface GroupEngineConfig {
    * flag, which stays true between turns and while a stop is unwinding.
    */
   onAgentActivity?: (agentId: Identifier, active: boolean) => void;
+  /**
+   * Reports answer text while a model is still producing it.
+   *
+   * `text` is the whole answer so far, not the latest fragment, so a polling view
+   * never has to reassemble a stream it may have missed between ticks.
+   */
+  onAgentDelta?: (agentId: Identifier, text: string) => void;
+  /**
+   * Called once per round, after the round-ended event and after any reply has
+   * been committed. The host uses it for the native notification: the UI may be
+   * hidden, minimized, or behind another app when a long round finishes.
+   */
+  onRoundEnded?: (summary: RoundEndedSummary) => void;
+}
+
+/** What a finished round looked like to a presentation layer. */
+export interface RoundEndedSummary {
+  groupId: Identifier;
+  groupTitle: string;
+  reason: StopReason;
+  detail: string | null;
+  turns: number;
+  /** the last agent reply in the round, for a one-line preview */
+  lastReply: string | null;
 }
 
 const DEFAULT_POLICY: TurnPolicy = {
@@ -144,9 +168,21 @@ export class GroupEngine {
   /** Exact per-turn output ceiling exposed by the real model adapter. */
   outputTokensFor?: (agentId: Identifier) => number | null | undefined;
   onAgentActivity: (agentId: Identifier, active: boolean) => void;
+  onAgentDelta: (agentId: Identifier, text: string) => void;
+  onRoundEnded: (summary: RoundEndedSummary) => void;
   estimatedOutputTokens: number;
+  /** answer text being produced right now, one entry per running group */
+  private live = new Map<Identifier, { agentId: Identifier; text: string }>();
   /** summary of the most recent context selection, for the UI */
-  lastContext: { dropped: number; estimatedTokens: number; stopReason: string } | null;
+  lastContext: {
+    dropped: number;
+    estimatedTokens: number;
+    stopReason: string;
+    /** dropped messages folded into the digest */
+    summarized: number;
+    /** estimated tokens of the digest block */
+    digestTokens: number;
+  } | null;
   /**
    * The request currently running for each group, so stop() can reach it.
    * Each group owns its own cancellation token: the same agent can be mid-turn
@@ -167,6 +203,8 @@ export class GroupEngine {
     this.personaFor = config.personaFor ?? (() => '');
     this.outputTokensFor = config.outputTokensFor;
     this.onAgentActivity = config.onAgentActivity ?? (() => {});
+    this.onAgentDelta = config.onAgentDelta ?? (() => {});
+    this.onRoundEnded = config.onRoundEnded ?? (() => {});
     this.estimatedOutputTokens = config.estimatedOutputTokens ?? 512;
     this.lastContext = null;
   }
@@ -181,6 +219,35 @@ export class GroupEngine {
     } catch {
       // ignored by design
     }
+  }
+
+  /**
+   * Appends a streamed fragment and publishes the whole answer so far.
+   *
+   * Presentation-only, like activity: a throwing observer must not fail a turn that
+   * the provider is billing for.
+   */
+  private reportDelta(groupId: Identifier, agentId: Identifier, delta: string): void {
+    if (!delta) return;
+    const current = this.live.get(groupId);
+    const text = (current && current.agentId === agentId ? current.text : '') + delta;
+    this.live.set(groupId, { agentId, text });
+    try {
+      this.onAgentDelta(agentId, text);
+    } catch {
+      // ignored by design
+    }
+  }
+
+  /**
+   * The answer being streamed for a group, or null when nothing is in flight.
+   *
+   * Read by the host's local API so the interface can render a live bubble without
+   * holding an event stream open across the renderer/host boundary.
+   */
+  liveFor(groupId: Identifier): { agentId: Identifier; text: string } | null {
+    const current = this.live.get(groupId);
+    return current ? { ...current } : null;
   }
 
   createGroup(input: CreateGroupInput): Group {
@@ -295,6 +362,8 @@ export class GroupEngine {
       dropped: selection.dropped,
       estimatedTokens: selection.estimatedTokens,
       stopReason: selection.stopReason,
+      summarized: selection.summarized,
+      digestTokens: selection.digestTokens,
     };
     // Remote-origin content is inert: it is included as plain text only, never parsed.
     return { text: selection.text, includedIds: new Set(selection.messages.map((m) => m.id)) };
@@ -404,6 +473,12 @@ export class GroupEngine {
     let reason: StopReason = 'completed';
     /** why this round's adapter failed, scoped to this round rather than the engine */
     let stopDetail: string | null = null;
+    /** the most recent committed agent reply, for the notification preview */
+    let lastReply: string | null = null;
+    /** committed turns that a configured fallback model answered instead */
+    let failovers = 0;
+    /** the model behind the latest committed reply, after any failover */
+    let servedBy: { providerId: Identifier; model: string } | null = null;
 
     const humanMessage = this.submit(groupId, humanInput);
     roundMessages.push(humanMessage);
@@ -472,6 +547,7 @@ export class GroupEngine {
         // memory used to lose the keyword comparison and nothing was ever injected.
         memories: this.memoriesFor(nextSpeaker, groupId, humanInput.body),
         remainingTokens: this.ledger.remainingTokens(groupId),
+        onDelta: (delta) => this.reportDelta(groupId, nextSpeaker, delta),
       };
       const tokensIn = estimateAgentInputTokens(invocation, this.personaFor(nextSpeaker));
       const tokensOut = this.outputTokensFor?.(nextSpeaker) ?? this.estimatedOutputTokens;
@@ -506,6 +582,9 @@ export class GroupEngine {
       const token = createCancelToken();
       const active = { agentId: nextSpeaker, token };
       this.active.set(groupId, active);
+      // A retried or new turn starts its preview empty rather than appending to the
+      // previous speaker's unfinished text.
+      this.live.delete(groupId);
       let reply: AgentReply;
       this.reportActivity(nextSpeaker, true);
       try {
@@ -522,6 +601,7 @@ export class GroupEngine {
         break;
       } finally {
         if (this.active.get(groupId) === active) this.active.delete(groupId);
+        if (this.live.get(groupId)?.agentId === nextSpeaker) this.live.delete(groupId);
         // Balance the `true` above on every exit path: success, adapter error,
         // timeout and stop all unwind through here.
         this.reportActivity(nextSpeaker, false);
@@ -553,7 +633,10 @@ export class GroupEngine {
         mentions: [],
       });
       replyMessage.usage = reply.usage;
+      lastReply = replyMessage.body;
       roundMessages.push(replyMessage);
+      if (reply.servedByFallback) failovers += 1;
+      if (reply.servedBy) servedBy = { providerId: reply.servedBy.providerId, model: reply.servedBy.model };
       turns += 1;
       lastSpeakerId = nextSpeaker;
       relayDepth += 1;
@@ -576,10 +659,29 @@ export class GroupEngine {
     } finally {
       if (deadline !== null) clearTimeout(deadline);
       this.active.delete(groupId);
+      // A stream that never settled must not leave a preview behind for the next
+      // round to inherit.
+      this.live.delete(groupId);
     }
 
     this.clearStop(groupId);
     this.sink.emit({ type: 'group.round-ended', at: this.clock(), groupId, reason });
+
+    // Presentation-only, like activity: a failing notification must not turn a
+    // round that actually succeeded into a thrown error.
+    try {
+      this.onRoundEnded({
+        groupId,
+        groupTitle: group.title,
+        reason,
+        detail: reason === 'adapter-blocked' ? stopDetail : null,
+        turns,
+        lastReply,
+      });
+    } catch {
+      // ignored by design
+    }
+
     return {
       groupId,
       messages: roundMessages,
@@ -587,6 +689,8 @@ export class GroupEngine {
       stopReason: reason,
       usage: totalUsage,
       stopDetail: reason === 'adapter-blocked' ? stopDetail : null,
+      failovers,
+      servedBy,
     };
   }
 

@@ -10,13 +10,15 @@ import type {
   AuditRecord,
   UsageEntry,
   Identifier,
+  AgentModelBinding,
 } from '../contracts/domain.ts';
 import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import type { IpcChannel, ToolchainStatus } from '../contracts/ipc.ts';
 import { IPC_CHANNELS } from '../contracts/ipc.ts';
 import { PersistenceError } from './persistence-error.ts';
 import { AgentRoster } from '../core/roster/agent-roster.ts';
-import { GroupEngine } from '../core/conversation/group-engine.ts';
+import { GroupEngine, type RoundEndedSummary } from '../core/conversation/group-engine.ts';
 import { SkillRegistry } from '../core/capabilities/skill-registry.ts';
 import { MemoryService } from '../core/recall/memory-service.ts';
 import { BudgetLedger } from '../core/ledger/budget-ledger.ts';
@@ -28,8 +30,9 @@ import { CollectingEventSink } from '../core/events.ts';
 import { LocalDatabase } from '../core/storage/database.ts';
 import { IncrementalWriter } from './persistence.ts';
 import { channelHandlers } from './handlers/index.ts';
-import { AgentInstaller } from '../core/agents/agent-installer.ts';
+import { AgentInstaller, type CommandRunner } from '../core/agents/agent-installer.ts';
 import { RuntimeManager } from '../core/agents/runtime-manager.ts';
+import { WorktreeManager, worktreeRootFor } from '../core/agents/worktree-manager.ts';
 import { nodeInstallCandidates, resolveCommand } from '../core/agents/binary-locator.ts';
 import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, chmodSync } from 'node:fs';
 import { newId, now } from '../core/util.ts';
@@ -83,6 +86,16 @@ export interface HostConfig {
    * can point us at it once; it is remembered beside the database.
    */
   toolchainDirs?: string[];
+  /** root for per-agent worktrees; defaults to a directory beside the database */
+  worktreeRoot?: string;
+  /** injectable process runner for git, so tests never spawn one */
+  worktreeRunner?: CommandRunner;
+  /**
+   * Presentation hook for a finished round. The desktop shell plugs the native
+   * notification in here; headless runs simply leave it out. It is advisory and
+   * must never affect the round itself.
+   */
+  notify?: (summary: RoundEndedSummary) => void;
 }
 
 export interface HostSnapshot {
@@ -130,6 +143,9 @@ const MUTATING_CHANNELS = new Set<string>([
   IPC_CHANNELS.modelAdd,
   IPC_CHANNELS.modelRemove,
   IPC_CHANNELS.agentBindModel,
+  IPC_CHANNELS.agentBindFallback,
+  IPC_CHANNELS.worktreeCreate,
+  IPC_CHANNELS.worktreeRemove,
 ]);
 
 export class AppHost {
@@ -157,11 +173,13 @@ export class AppHost {
   runtimeManager: RuntimeManager | null;
   /** installs, updates and removes agent CLIs; the runner is injectable for tests */
   agentInstaller: AgentInstaller;
+  /** per-agent git worktrees; see worktree-manager.ts */
+  worktrees: WorktreeManager;
   /** directories searched for node/npm before PATH; persisted beside the database */
   toolchainDirs: string[];
   /** path of the state database, used to locate the toolchain settings file */
   dbPath: string;
-  bindings = new Map<Identifier, { providerId: Identifier; model: string }>();
+  bindings = new Map<Identifier, AgentModelBinding>();
   /**
    * In-flight adapter calls per agent, refcounted rather than a set.
    * The same agent can be speaking in two groups at once; a set would let the
@@ -192,6 +210,16 @@ export class AppHost {
     // it every "package manager: none found" line is dropped before it exists.
     this.agentInstaller.log = (step, detail) => this.log(step, detail ?? '');
     this.log = config.log ?? (() => {});
+    // The same runner that installs agents also shells out for git, so a test that
+    // injects a fake never spawns a process for worktree operations either.
+    this.worktrees = new WorktreeManager({
+      runner: config.worktreeRunner ?? this.agentInstaller.runner,
+      root: config.worktreeRoot
+        ?? (this.dbPath === ':memory:'
+          ? join(tmpdir(), 'looma-desk-worktrees', String(process.pid))
+          : worktreeRootFor(dirname(this.dbPath))),
+      clock: this.clock,
+    });
     this.runtimeManager = config.runtimeDir
       ? new RuntimeManager({ root: config.runtimeDir, log: (step, detail) => this.log(step, detail ?? '') })
       : null;
@@ -239,6 +267,13 @@ export class AppHost {
       personaFor: (agentId) => this.roster.get(agentId)?.persona ?? '',
       outputTokensFor: (agentId) => this.modelAdapter.outputTokensFor(agentId),
       onAgentActivity: (agentId, active) => this.noteAgentActivity(agentId, active),
+      onRoundEnded: (summary) => {
+        try {
+          config.notify?.(summary);
+        } catch {
+          // A missing tray/notification service is not a conversation failure.
+        }
+      },
       skillsFor: (agentId) => this.skills.forAgent(agentId).map((s) => `${s.frontmatter.name}: ${s.body}`),
       // The query is the instruction the person just typed. Using the agent id made
       // retrieval score zero against every memory (no keyword overlap), so nothing
@@ -409,6 +444,11 @@ export class AppHost {
       'model_bindings',
       [...this.bindings].map(([agentId, b]) => ({ id: agentId, data: b })),
       () => ({ kind: 'binding' }),
+    );
+    w.write(
+      'worktrees',
+      this.worktrees.export().map((record) => ({ id: record.id, data: record })),
+      () => ({ kind: 'worktree' }),
     );
   }
 
@@ -744,12 +784,32 @@ export class AppHost {
       models: this.db.list<ReturnType<ModelRegistry['listModels']>[number]>('models'),
     });
     this.bindings.clear();
-    for (const entry of this.db.entries<{ providerId: Identifier; model: string }>('model_bindings')) {
+    for (const entry of this.db.entries<AgentModelBinding>('model_bindings')) {
       // The row id is the agent id; the binding itself holds the model target.
-      if (this.registry.findModel(entry.data.providerId, entry.data.model)) {
-        this.bindings.set(entry.id, entry.data);
-      }
+      if (!this.registry.findModel(entry.data.providerId, entry.data.model)) continue;
+      const fallback = entry.data.fallback;
+      const usable = fallback
+        && this.registry.findModel(fallback.providerId, fallback.model) !== null
+        && !(fallback.providerId === entry.data.providerId && fallback.model === entry.data.model)
+        ? fallback
+        : null;
+      // A fallback whose model was removed while this file was closed is dropped
+      // rather than kept as a promise that every turn would fail to keep.
+      this.bindings.set(entry.id, {
+        providerId: entry.data.providerId,
+        model: entry.data.model,
+        ...(usable ? { fallback: usable } : {}),
+      });
     }
+    // Worktree rows are adopted even when stale on disk: the record is still the
+    // only way the person can see and remove it from the interface.
+    const worktreeRows = this.db.entries<ReturnType<WorktreeManager['export']>[number]>('worktrees');
+    const restoredWorktrees = this.worktrees.restore(worktreeRows.map((row) => row.data));
+    this.writer.adopt('worktrees', worktreeRows.map((row) => row.id));
+    if (restoredWorktrees < worktreeRows.length) {
+      this.log('worktrees pruned', `${worktreeRows.length - restoredWorktrees} invalid rows`);
+    }
+    n += restoredWorktrees;
     return n;
   }
 

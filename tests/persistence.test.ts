@@ -17,9 +17,9 @@ test('M2: migrations apply once against a real SQLite file', () => {
   const db = new LocalDatabase(path);
   assert.deepEqual(db.appliedVersions(), []);
   const first = db.open();
-  assert.equal(first.length, 2);
-  assert.deepEqual(first.map((migration) => migration.version), [1, 2]);
-  assert.deepEqual(db.appliedVersions(), [1, 2]);
+  assert.equal(first.length, 3);
+  assert.deepEqual(first.map((migration) => migration.version), [1, 2, 3]);
+  assert.deepEqual(db.appliedVersions(), [1, 2, 3]);
   assert.equal(db.open().length, 0, 'idempotent on reopen');
   assert.equal(db.schemaVersion(), SCHEMA_VERSION);
   db.close();
@@ -154,9 +154,9 @@ test('persistence: an adopted deletion survives a failed save and retry', () => 
 });
 
 test('M2: migration planner validates gaps', () => {
-  assert.equal(planMigrations([], MIGRATIONS).length, 2);
-  assert.deepEqual(planMigrations([1], MIGRATIONS).map((migration) => migration.version), [2]);
-  assert.throws(() => planMigrations([3], MIGRATIONS), MigrationPlanError);
+  assert.equal(planMigrations([], MIGRATIONS).length, 3);
+  assert.deepEqual(planMigrations([1], MIGRATIONS).map((migration) => migration.version), [2, 3]);
+  assert.throws(() => planMigrations([4], MIGRATIONS), MigrationPlanError);
 });
 
 test('M2: a v1 database upgrades in place without losing existing data', () => {
@@ -168,9 +168,10 @@ test('M2: a v1 database upgrades in place without losing existing data', () => {
 
   const upgraded = new LocalDatabase(path);
   const pending = upgraded.open();
-  assert.deepEqual(pending.map((migration) => migration.version), [2]);
-  assert.deepEqual(upgraded.appliedVersions(), [1, 2]);
+  assert.deepEqual(pending.map((migration) => migration.version), [2, 3]);
+  assert.deepEqual(upgraded.appliedVersions(), [1, 2, 3]);
   assert.equal(upgraded.tableExists('ledger_hard_stops'), true);
+  assert.equal(upgraded.tableExists('worktrees'), true);
   assert.deepEqual(upgraded.get('agents', 'a1'), { displayName: 'Writer' });
   upgraded.close();
   rmSync(path, { force: true });

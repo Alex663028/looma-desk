@@ -1657,11 +1657,41 @@ channel (also added to the loopback allow-list). The renderer polls that channel
 returns. Agent rows and the conversation card show a "Working"/「工作中」badge next
 to — never instead of — the configured roster state.
 
-Deliberately not applied, because each needs its own spec and tests: context
-compaction/digests, native notifications, per-agent worktree isolation, streaming,
-and automatic provider failover. They are recorded here as studied, not promised.
+### Follow-up: the five studied features were built
 
-### Verification of this pass
+The items left open above were implemented in a later pass, each behind the
+contract types so the host, renderer and tests agree on one shape:
+
+- **Context compaction.** `selectContext` now reserves a slice of the history
+  budget for a deterministic, extractive digest of the messages it cannot send
+  verbatim. The digest is labelled `[earlier context summary]`, paid for from the
+  same budget rather than added on top, clipped per line so every dropped message
+  stays represented, and reported through `describeSelection` so truncation is
+  visible instead of silent. `digestMaxTokens: 0` disables it.
+- **Native notifications.** The engine emits one `onRoundEnded` summary per
+  round; `AppHost` forwards it through a notification service that posts an OS
+  notification only when the window is not focused. Nothing is posted while the
+  person is looking at the app, and a round that ended because of a stop or a
+  budget is labelled as such.
+- **Worktree isolation.** `WorktreeManager` creates, lists and removes one git
+  worktree per agent under a managed root, persists the association, and refuses
+  paths outside it. The host exposes the operations over typed IPC and the roster
+  panel shows the allocation.
+- **Streaming output.** `ChatClient` consumes SSE for both wire protocols and
+  reports deltas; `ModelAgentAdapter` forwards them; `GroupEngine` keeps a
+  per-agent "answer so far" map; the host exposes it on a polling channel and the
+  group panel renders the live preview. The committed message is still the final
+  result, so a dropped stream cannot leave a partial reply in history.
+- **Automatic provider failover.** A binding may carry one `fallback` target. It
+  is tried only for `auth`, `rate-limit`, `timeout`, `network`, `configuration`
+  and `no-credential`; never after a cancellation, never after a bad response,
+  never once a delta has reached the person, and never when it equals the primary.
+  The reply reports `servedBy`/`servedByFallback`, the round aggregates
+  `failovers`, and the UI shows the model that actually answered. Removing a
+  provider or model strips a now-dangling fallback instead of leaving a binding
+  that looks configured and fails every turn.
+
+### Verification of the activity pass
 
 - `pnpm run typecheck` and the renderer project: **PASS**.
 - Targeted suites: `node --test tests/group-engine.test.ts tests/app-host.test.ts`
@@ -1679,6 +1709,19 @@ and automatic provider failover. They are recorded here as studied, not promised
   the sealed `LOOMA_SMOKE=1` probe, and a normal launch created the window
   (`dom ready` → `did-finish-load` → `window shown`) with `/api/health` answering
   200. Authoritative hashes remain in `release/SHA256SUMS.txt`.
+
+### Verification of the feature pass
+
+- `pnpm run verify`: **PASS** — compliance over 236 files / 15 dependencies /
+  8 catalog entries, runtime, **741/741 tests**, five TypeScript projects and the
+  icon gate. The suite grew from 702 to 741 tests.
+- New suites: `tests/failover.test.ts`, `tests/streaming.test.ts`,
+  `tests/notifications.test.ts`, `tests/worktrees.test.ts` — **34/34 passed** —
+  plus four compaction cases in `tests/security-context.test.ts` and a real-HTTP
+  failover journey in `tests/model-e2e.test.ts`.
+- `pnpm run verify:source`: **PASS** — renderer 395 KB, main 1268 KB, bundle gate
+  22/22. Packaging was not re-run for this uncommitted tree; rebuild from a clean
+  commit before claiming artifacts.
 
 ## 2026-12-13 — real-provider live pass (`Claude`)
 

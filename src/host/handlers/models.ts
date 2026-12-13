@@ -62,7 +62,14 @@ export const modelHandlers: HandlerTable = {
     // otherwise, and with a persistent store that leaves a live API key sealed on
     // disk for an endpoint nobody can see any more.
     const ref = h.registry.providers.get(p.providerId)?.credentialRef ?? null;
-    for (const [agentId, b] of h.bindings) if (b.providerId === p.providerId) h.bindings.delete(agentId);
+    for (const [agentId, b] of h.bindings) {
+      if (b.providerId === p.providerId) {
+        h.bindings.delete(agentId);
+      } else if (b.fallback?.providerId === p.providerId) {
+        // Keep the agent's primary; only the now-dangling second choice goes.
+        h.bindings.set(agentId, { providerId: b.providerId, model: b.model });
+      }
+    }
     const removed = h.registry.removeProvider(p.providerId);
     const releasedRef = ref ? h.releaseCredentialIfUnused(ref) : null;
     return { removed, releasedCredentialRef: releasedRef };
@@ -144,7 +151,19 @@ export const modelHandlers: HandlerTable = {
   [IPC_CHANNELS.modelRemove]: (host, payload) => {
     const h = host as AppHost;
     const p = payload as { providerId: Identifier; model: string };
-    return { removed: h.registry.removeModel(p.providerId, p.model) };
+    const removed = h.registry.removeModel(p.providerId, p.model);
+    if (removed) {
+      // A binding that outlives its model looks configured but fails every turn.
+      // Drop the primary binding, or just the fallback when that is the one gone.
+      for (const [agentId, b] of h.bindings) {
+        if (b.providerId === p.providerId && b.model === p.model) {
+          h.bindings.delete(agentId);
+        } else if (b.fallback && b.fallback.providerId === p.providerId && b.fallback.model === p.model) {
+          h.bindings.set(agentId, { providerId: b.providerId, model: b.model });
+        }
+      }
+    }
+    return { removed };
   },
 
   [IPC_CHANNELS.modelDiscover]: async (host, payload) => {
@@ -210,7 +229,40 @@ export const modelHandlers: HandlerTable = {
     } else {
       // Throws when the model is not registered, so a binding cannot point at nothing.
       h.registry.getModel(p.providerId, p.model);
-      h.bindings.set(p.agentId, { providerId: p.providerId, model: p.model });
+      // Changing the primary keeps a distinct fallback: it is a separate choice,
+      // not part of the primary. A fallback equal to the new primary is dropped.
+      const existing = h.bindings.get(p.agentId);
+      const fallback = existing?.fallback
+        && !(existing.fallback.providerId === p.providerId && existing.fallback.model === p.model)
+        ? existing.fallback
+        : null;
+      h.bindings.set(p.agentId, {
+        providerId: p.providerId,
+        model: p.model,
+        ...(fallback ? { fallback } : {}),
+      });
+    }
+    return { agentId: p.agentId, providerId: p.providerId, model: p.model };
+  },
+
+  [IPC_CHANNELS.agentBindFallback]: (host, payload) => {
+    const h = host as AppHost;
+    const p = payload as { agentId: Identifier; providerId: Identifier | null; model: string | null };
+    const current = h.bindings.get(p.agentId);
+    // A fallback without a primary has nothing to fall back from.
+    if (!current) throw new Error('bind a primary model before choosing a fallback');
+    if (p.providerId === null || p.model === null) {
+      h.bindings.set(p.agentId, { providerId: current.providerId, model: current.model });
+    } else {
+      h.registry.getModel(p.providerId, p.model);
+      if (p.providerId === current.providerId && p.model === current.model) {
+        throw new Error('the fallback must be a different model from the primary');
+      }
+      h.bindings.set(p.agentId, {
+        providerId: current.providerId,
+        model: current.model,
+        fallback: { providerId: p.providerId, model: p.model },
+      });
     }
     return { agentId: p.agentId, providerId: p.providerId, model: p.model };
   },

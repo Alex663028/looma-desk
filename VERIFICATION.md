@@ -12,6 +12,31 @@ TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3)
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
 
+## 2026-12-13 — five Orca-inspired capabilities (`Claude`)
+
+This pass implements the five items the Orca study had left open: context
+compaction, native notifications, per-agent worktree isolation, streaming output,
+and automatic provider failover. Design rationale is in `docs/REVIEW.md`. The
+rows below describe the current tree; the packaging gate was not re-run for this
+uncommitted tree, so no release artifact is claimed here.
+
+| Check | Command | Result |
+|---|---|---|
+| Compliance | `node scripts/compliance-check.mjs` | **PASS** — 236 files scanned, 15 declared dependencies attested, 8 built-in agent catalog entries |
+| Complete source gate | `pnpm run verify` | **PASS**, exit 0 — compliance, runtime, **741/741 tests**, five typechecks and icon |
+| Isolated behaviour suite | `node --test tests/*.test.ts` | **PASS — 741 tests, 741 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo**, 1784 ms |
+| New feature suites | `node --test tests/failover.test.ts tests/streaming.test.ts tests/notifications.test.ts tests/worktrees.test.ts` | **PASS — 34 tests, 34 passed** — failover eligibility/refusal, SSE delta order, focus suppression, managed-root persistence |
+| Failover end to end | `node --test tests/model-e2e.test.ts` | **PASS — 4 tests, 4 passed** — a real HTTP 401 on the primary is answered by the fallback, the round reports `failovers: 1` and the serving target, and removing the backup provider strips the dangling fallback |
+| Compaction | `node --test tests/security-context.test.ts` | **PASS** — trimmed history is folded into a labelled, budget-paid, deterministic digest; `digestMaxTokens: 0` disables it |
+| Typechecks | five `tsc --noEmit` projects in `verify` | **PASS** — `base`, `renderer`, `desktop`, `electron` (CJS host) and `node` (ESM entry points) |
+| Source + compiled bundles | `pnpm run verify:source` | **PASS**, exit 0 — source gate, `vite build` (renderer 395 KB), `build:main` (1268 KB), bundle gate 22/22; `build-info` records the working tree as dirty |
+
+The suite grew from 702 to 741 tests. The 39 new cases cover the digest
+(deterministic, labelled, budgeted, disable-able), streaming assembly and cancel,
+focus-suppressed notifications, worktree create/list/remove plus restore
+validation, failover eligibility and refusal paths, engine aggregation, and the
+real-HTTP fallback journey.
+
 ## 2026-12-13 — real-provider live pass (`Claude`)
 
 ALEX supplied a live OpenAI-compatible endpoint and key for the one check the

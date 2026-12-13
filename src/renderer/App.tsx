@@ -361,7 +361,12 @@ export function App(): React.ReactElement {
               now={now}
               busy={state.busy}
               activeAgentIds={state.activeAgentIds}
+              worktrees={state.worktrees}
+              worktreeBusy={state.worktreeBusy}
+              worktreeError={state.worktreeError}
               onCreate={(n, p) => { void store.createAgent(n, p); }}
+              onCreateWorktree={(id, path) => { void store.createWorktree(id, path); }}
+              onRemoveWorktree={(id) => { void store.removeWorktree(id); }}
             />
           ) : pane === 'store' ? (
             <AgentsStorePanel
@@ -398,6 +403,7 @@ export function App(): React.ReactElement {
               now={now}
               busy={state.busy}
               activeAgentIds={state.activeAgentIds}
+              live={state.selectedGroupId ? state.liveByGroup[state.selectedGroupId] ?? null : null}
               onSelect={(id) => { void store.selectGroup(id); }}
               onRunRound={(gid, eid, body) => store.runRound(gid, eid, body)}
               onStopRound={(gid) => store.stopRound(gid)}
@@ -425,6 +431,7 @@ export function App(): React.ReactElement {
               onTest={(pid, m) => { void store.testProvider(pid, m); }}
               onTestDraft={(input) => store.testProviderDraft(input)}
               onBind={(aid, pid, m) => { void store.bindModel(aid, pid, m); }}
+              onBindFallback={(aid, pid, m) => { void store.bindFallbackModel(aid, pid, m); }}
               onDiscover={(input) => store.discoverModels(input)}
             />
           ) : pane === 'skills' ? (
