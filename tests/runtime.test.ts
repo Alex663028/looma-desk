@@ -8,8 +8,11 @@ import {
 } from '../src/core/agents/runtime.ts';
 import { RuntimeManager, sha256 } from '../src/core/agents/runtime-manager.ts';
 import {
-  extractRuntimeArchive, validateRuntimeEntries, type ArchiveRunner,
+  extractRuntimeArchive, listRuntimeArchiveEntries, parseTarEntries, readTarEntries,
+  validateRuntimeEntries, type ArchiveRunner,
 } from '../src/core/agents/runtime-extract.ts';
+import { readZipEntries, readZipEntryBytes } from '../scripts/zip-entries.mjs';
+import { gzipSync } from 'node:zlib';
 
 const join = (...parts: string[]): string => parts.join('/');
 
@@ -355,25 +358,121 @@ test('archive: a failed extractor is reported, not swallowed', async () => {
   );
 });
 
-/** A ZIP with a central directory only; readZipEntryNames never reads local records. */
-function writeCentralOnlyZip(path: string, names: string[]): void {
+/** A ZIP with a central directory only; name validation never reads local records. */
+interface CentralEntry {
+  name: string;
+  kind?: 'file' | 'directory' | 'symlink' | 'other';
+  size?: number;
+}
+
+function writeCentralOnlyZip(path: string, entries: (string | CentralEntry)[]): void {
   const records: Buffer[] = [];
-  for (const name of names) {
-    const nameBytes = Buffer.from(name, 'utf8');
+  for (const entry of entries) {
+    const spec: CentralEntry = typeof entry === 'string' ? { name: entry } : entry;
+    const nameBytes = Buffer.from(spec.name, 'utf8');
     const record = Buffer.alloc(46);
     record.writeUInt32LE(0x02014b50, 0);
+    // Version made by 3.20 (Unix) so the parser reads the POSIX mode from the
+    // external attributes; Windows-created archives keep the DOS directory bit.
+    record.writeUInt16LE(spec.kind === 'symlink' ? 0x0314 : 0x0014, 4);
     record.writeUInt16LE(0x0800, 8);
+    record.writeUInt32LE(0, 20);
+    record.writeUInt32LE(spec.size ?? 0, 24);
     record.writeUInt16LE(nameBytes.length, 28);
+    if (spec.kind === 'symlink') record.writeUInt32LE((0o120777 << 16) >>> 0, 38);
+    else if (spec.kind === 'directory') record.writeUInt32LE(0x10, 38);
+    else if (spec.kind === 'other') record.writeUInt32LE((0o060644 << 16) >>> 0, 38);
     records.push(record, nameBytes);
   }
   const directory = Buffer.concat(records);
   const end = Buffer.alloc(22);
   end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(names.length, 8);
-  end.writeUInt16LE(names.length, 10);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
   end.writeUInt32LE(directory.length, 12);
   end.writeUInt32LE(0, 16);
   writeFileSync(path, Buffer.concat([directory, end]));
+}
+
+/** A minimal stored ZIP with local headers, for readZipEntryBytes. */
+function writeStoredZip(path: string, files: { name: string; body: Buffer }[]): void {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const file of files) {
+    const name = Buffer.from(file.name, 'utf8');
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(file.body.length, 18);
+    local.writeUInt32LE(file.body.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    const data = Buffer.concat([local, name, file.body]);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(0x0314, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt32LE(file.body.length, 20);
+    central.writeUInt32LE(file.body.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(offset, 42);
+    locals.push(data);
+    centrals.push(Buffer.concat([central, name]));
+    offset += data.length;
+  }
+  const directory = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  writeFileSync(path, Buffer.concat([...locals, directory, end]));
+}
+
+/** TAR header and archive builders. */
+function octalField(value: number, length: number): string {
+  return value.toString(8).padStart(length - 1, '0') + '\0';
+}
+
+function tarBlock(name: string, typeflag: string, body: Uint8Array = Buffer.alloc(0), prefix = '', link = ''): Buffer {
+  const header = Buffer.alloc(512);
+  const nameBytes = Buffer.from(name, 'utf8');
+  nameBytes.copy(header, 0, 0, Math.min(nameBytes.length, 100));
+  if (prefix) Buffer.from(prefix, 'utf8').copy(header, 345, 0, 155);
+  if (link) Buffer.from(link, 'utf8').copy(header, 157, 0, 100);
+  header.write(octalField(typeflag === '5' ? 0o755 : 0o644, 8), 100, 'latin1');
+  header.write(octalField(0, 8), 108, 'latin1');
+  header.write(octalField(0, 8), 116, 'latin1');
+  header.write(octalField(body.length, 12), 124, 'latin1');
+  header.write(octalField(0, 12), 136, 'latin1');
+  header.fill(0x20, 148, 156);
+  header.write(typeflag, 156, 'latin1');
+  header.write('ustar\0', 257, 'latin1');
+  header.write('00', 263, 'latin1');
+  let sum = 0;
+  for (const byte of header) sum += byte;
+  header.write(sum.toString(8).padStart(6, '0'), 148, 'latin1');
+  header[154] = 0;
+  header[155] = 0x20;
+  const padding = Buffer.alloc((512 - (body.length % 512)) % 512);
+  return Buffer.concat([header, body, padding]);
+}
+
+function tarArchive(blocks: Buffer[]): Buffer {
+  return Buffer.concat([...blocks, Buffer.alloc(1024)]);
+}
+
+function paxBody(key: string, value: string): Buffer {
+  const record = `${key}=${value}\n`;
+  const length = Buffer.byteLength(record);
+  let total = length + 2;
+  while (String(total).length + 1 + length !== total) total += 1;
+  return Buffer.from(`${total} ${record}`, 'utf8');
 }
 
 test('archive: the real ZIP reader feeds the same validation', async () => {
@@ -417,5 +516,162 @@ test('manager: a refused archive leaves no runtime and no downloaded bytes', asy
   assert.equal(result.ok, false);
   assert.equal(m.installed(), null, 'a refused archive must not become a runtime');
   assert.equal(readdirSync(root).length, 0, 'the downloaded archive is cleaned up in every outcome');
+  cleanup();
+});
+
+// --- archive entry type and expansion limits --------------------------------
+
+test('archive: safe relative symlinks are accepted and escaping ones are refused', () => {
+  assert.equal(validateRuntimeEntries([
+    { name: `${ROOT}/node.exe`, kind: 'file', size: 10 },
+    { name: `${ROOT}/bin/`, kind: 'directory', size: 0 },
+    { name: `${ROOT}/bin/npm`, kind: 'symlink', size: 0, target: '../lib/node_modules/npm/bin/npm-cli.js' },
+  ], ROOT), null, 'the official Node.js Linux archive links bin/npm to ../lib');
+  assert.match(validateRuntimeEntries([
+    { name: `${ROOT}/link`, kind: 'symlink', size: 0 },
+  ], ROOT) ?? '', /缺少目标/);
+  assert.match(validateRuntimeEntries([
+    { name: `${ROOT}/bin/link`, kind: 'symlink', size: 0, target: '../../../escape' },
+  ], ROOT) ?? '', /越出/);
+  assert.match(validateRuntimeEntries([
+    { name: `${ROOT}/bin/absolute`, kind: 'symlink', size: 0, target: '/etc/passwd' },
+  ], ROOT) ?? '', /绝对路径/);
+  assert.match(validateRuntimeEntries([
+    { name: `${ROOT}/hard`, kind: 'other', size: 0 },
+  ], ROOT) ?? '', /不是普通文件或目录/);
+});
+
+test('archive: the summed uncompressed size is capped', () => {
+  assert.equal(validateRuntimeEntries([
+    { name: `${ROOT}/a`, kind: 'file', size: 6 },
+    { name: `${ROOT}/b`, kind: 'file', size: 4 },
+  ], ROOT, { maxBytes: 10 }), null);
+  assert.match(validateRuntimeEntries([
+    { name: `${ROOT}/a`, kind: 'file', size: 6 },
+    { name: `${ROOT}/b`, kind: 'file', size: 5 },
+  ], ROOT, { maxBytes: 10 }) ?? '', /总量超过上限/);
+  assert.match(validateRuntimeEntries([
+    { name: `${ROOT}/a`, kind: 'file', size: -1 },
+  ], ROOT) ?? '', /大小无效/);
+});
+
+test('archive: tar metadata reports type and size', () => {
+  const tar = tarArchive([
+    tarBlock(`${ROOT}/`, '5'),
+    tarBlock(`${ROOT}/node`, '0', Buffer.from('binary')),
+  ]);
+  assert.deepEqual(parseTarEntries(tar), [
+    { name: `${ROOT}/`, kind: 'directory', size: 0 },
+    { name: `${ROOT}/node`, kind: 'file', size: 6 },
+  ]);
+  assert.deepEqual(readTarEntries(gzipSync(tar)), parseTarEntries(tar));
+  assert.equal(validateRuntimeEntries(parseTarEntries(tar), ROOT), null);
+});
+
+test('archive: tar symlinks must resolve inside the expected root', async () => {
+  const { root, cleanup } = tempRoot();
+  mkdirSync(root, { recursive: true });
+  const calls: string[][] = [];
+  const run: ArchiveRunner = async (_command, args) => { calls.push(args); return { code: 0, stdout: '', stderr: '' }; };
+
+  const safe = join(root, 'safe.tar.gz');
+  writeFileSync(safe, gzipSync(tarArchive([
+    tarBlock(`${ROOT}/bin/npm`, '2', Buffer.alloc(0), '', '../lib/node_modules/npm/bin/npm-cli.js'),
+  ])));
+  const safeEntries = await listRuntimeArchiveEntries(safe);
+  assert.equal(safeEntries[0]?.kind, 'symlink');
+  assert.equal(safeEntries[0]?.target, '../lib/node_modules/npm/bin/npm-cli.js');
+  assert.equal(validateRuntimeEntries(safeEntries, ROOT), null);
+  await extractRuntimeArchive(safe, root, ROOT, { run });
+  assert.deepEqual(calls[0], ['-xzf', safe, '-C', root]);
+
+  const hostile = join(root, 'hostile.tar.gz');
+  writeFileSync(hostile, gzipSync(tarArchive([
+    tarBlock(`${ROOT}/bin/evil`, '2', Buffer.alloc(0), '', '../../../escape'),
+  ])));
+  const hostileEntries = await listRuntimeArchiveEntries(hostile);
+  assert.match(validateRuntimeEntries(hostileEntries, ROOT) ?? '', /越出/);
+  await assert.rejects(extractRuntimeArchive(hostile, root, ROOT, { run }), /越出/);
+  assert.equal(calls.length, 1, 'tar never runs for an escaping symlink');
+  cleanup();
+});
+
+test('archive: GNU long names and pax paths are applied before validation', () => {
+  const hostile = `${ROOT}/../../escape.sh`;
+  const gnu = tarArchive([
+    tarBlock('././@LongLink', 'L', Buffer.from(`${hostile}\0`)),
+    tarBlock('safe-name', '0', Buffer.from('x')),
+  ]);
+  assert.equal(parseTarEntries(gnu)[0]?.name, hostile);
+  assert.match(validateRuntimeEntries(parseTarEntries(gnu), ROOT) ?? '', /不安全/);
+
+  const pax = tarArchive([
+    tarBlock('PaxHeader', 'x', paxBody('path', hostile)),
+    tarBlock('safe-name', '0', Buffer.from('x')),
+  ]);
+  assert.equal(parseTarEntries(pax)[0]?.name, hostile);
+  assert.match(validateRuntimeEntries(parseTarEntries(pax), ROOT) ?? '', /不安全/);
+});
+
+test('archive: pax record lengths are bytes, including a non-ASCII path', () => {
+  const name = `${ROOT}/数据/文件.txt`;
+  const pax = tarArchive([
+    tarBlock('PaxHeader', 'x', paxBody('path', name)),
+    tarBlock('safe-name', '0', Buffer.from('x')),
+  ]);
+  assert.equal(parseTarEntries(pax)[0]?.name, name);
+  assert.equal(validateRuntimeEntries(parseTarEntries(pax), ROOT), null);
+});
+
+test('archive: a global pax header cannot override a path or size', () => {
+  const pathOverride = tarArchive([
+    tarBlock('PaxHeader', 'g', paxBody('path', `${ROOT}/../../escape.sh`)),
+    tarBlock('safe-name', '0', Buffer.from('x')),
+  ]);
+  assert.throws(() => parseTarEntries(pathOverride), /global pax/);
+
+  const sizeOverride = tarArchive([
+    tarBlock('PaxHeader', 'g', paxBody('size', '99')),
+    tarBlock('safe-name', '0', Buffer.from('x')),
+  ]);
+  assert.throws(() => parseTarEntries(sizeOverride), /global pax/);
+
+  // A per-entry pax size that disagrees with the header makes the next entry's
+  // offset ambiguous: tar may honour one value and this parser the other.
+  const localMismatch = tarArchive([
+    tarBlock('PaxHeader', 'x', paxBody('size', '99')),
+    tarBlock('safe-name', '0', Buffer.from('x')),
+  ]);
+  assert.throws(() => parseTarEntries(localMismatch), /pax size override/);
+});
+
+test('archive: a corrupt or truncated tar is refused', () => {
+  const block = tarBlock(`${ROOT}/node`, '0', Buffer.from('abc'));
+  const corrupt = Buffer.from(block);
+  corrupt[0] = corrupt[0]! ^ 0xff;
+  assert.throws(() => parseTarEntries(tarArchive([corrupt])), /checksum/);
+  assert.throws(() => parseTarEntries(block), /truncated/);
+});
+
+test('archive: the ZIP reader reports symlink entries and yields stored bytes', async () => {
+  const { root, cleanup } = tempRoot();
+  mkdirSync(root, { recursive: true });
+  const linkZip = join(root, 'link.zip');
+  writeCentralOnlyZip(linkZip, [{ name: `${ROOT}/node`, kind: 'symlink' }]);
+  const entries = await listRuntimeArchiveEntries(linkZip);
+  assert.equal(entries[0]?.kind, 'symlink');
+  assert.match(validateRuntimeEntries(entries, ROOT) ?? '', /缺少目标/);
+
+  const bytesZip = join(root, 'bytes.zip');
+  writeStoredZip(bytesZip, [{ name: 'resources/build-info.json', body: Buffer.from('{"commit":"abc"}') }]);
+  assert.deepEqual(readZipEntries(bytesZip).map((entry) => ({ name: entry.name, kind: entry.kind, size: entry.size })), [
+    {
+      name: 'resources/build-info.json',
+      kind: 'file',
+      size: Buffer.byteLength('{"commit":"abc"}'),
+    },
+  ]);
+  assert.equal(readZipEntryBytes(bytesZip, 'resources/build-info.json').toString('utf8'), '{"commit":"abc"}');
+  assert.throws(() => readZipEntryBytes(bytesZip, 'missing.json'), /does not contain/);
   cleanup();
 });
