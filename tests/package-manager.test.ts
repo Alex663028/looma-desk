@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -56,6 +56,34 @@ test('manager: an explicit prefix is handed to npm, one argument and only npm', 
   // pnpm/yarn have their own global layouts and reject npm-only flags.
   assert.deepEqual(planFor(findManager('pnpm')!, 'install', 'pkg', { prefix: '/opt/node' }).args, ['add', '--global', 'pkg']);
   assert.deepEqual(planFor(findManager('yarn')!, 'install', 'pkg', { prefix: '/opt/node' }).args, ['global', 'add', 'pkg']);
+});
+
+test('manager: pnpm and yarn are pinned to the private runtime, not their own store', () => {
+  const root = join('/app', 'runtime');
+  // pnpm remove has no --global-bin-dir and insists PNPM_HOME/bin is on PATH;
+  // install must therefore use that same directory or removal leaves its shim.
+  const pnpmBin = join(root, 'pnpm', 'bin');
+
+  const pnpm = planFor(findManager('pnpm')!, 'install', 'pkg', { runtimeRoot: root });
+  assert.deepEqual(pnpm.args, ['add', '--global', `--global-bin-dir=${pnpmBin}`, 'pkg']);
+  assert.equal(pnpm.env?.PNPM_HOME, join(root, 'pnpm'));
+  assert.deepEqual(pnpm.cleanup, [join(root, 'pnpm')], 'the shim directory is inside the home');
+  assert.deepEqual(pnpm.pathPrepend, [pnpmBin], 'pnpm 10+ requires its bin dir on PATH');
+
+  const pnpmRemove = planFor(findManager('pnpm')!, 'uninstall', 'pkg', { runtimeRoot: root });
+  assert.deepEqual(pnpmRemove.args, ['remove', '--global', 'pkg'], 'pnpm remove rejects the install-only bin flag');
+  assert.equal(pnpmRemove.env?.PNPM_HOME, join(root, 'pnpm'), 'the store is still pinned');
+  assert.deepEqual(pnpmRemove.pathPrepend, [pnpmBin], 'remove checks and cleans PNPM_HOME/bin');
+
+  const yarn = planFor(findManager('yarn')!, 'install', 'pkg', { runtimeRoot: root });
+  assert.deepEqual(yarn.args, ['global', 'add', 'pkg'], 'yarn has no directory flag');
+  assert.equal(yarn.env?.YARN_GLOBAL_FOLDER, join(root, 'yarn-global'));
+  assert.equal(yarn.env?.YARN_PREFIX, root, 'yarn shims go to <root>/bin, not the user prefix');
+  assert.deepEqual(yarn.cleanup, [join(root, 'yarn-global'), join(root, 'bin')]);
+  assert.deepEqual(yarn.pathPrepend, [join(root, 'bin')]);
+
+  // A latest-version query is read-only: it must not create or move anything.
+  assert.equal(planFor(findManager('pnpm')!, 'latest', 'pkg', { runtimeRoot: root }).env, undefined);
 });
 
 // --- detection ---------------------------------------------------------------
@@ -311,8 +339,11 @@ test('installer: the detected manager is reported in the environment checks', as
 // --- private runtime search path ---------------------------------------------
 
 /** A RuntimeManager stand-in that always reports one installed runtime. */
-function fakeRuntime(paths: RuntimePaths): RuntimeManager {
-  return { installed: () => ({ version: 'v22.14.0', paths }) } as unknown as RuntimeManager;
+function fakeRuntime(paths: RuntimePaths, root = '/rt'): RuntimeManager {
+  return {
+    installed: () => ({ version: 'v22.14.0', paths }),
+    rootPath: root,
+  } as unknown as RuntimeManager;
 }
 
 function posixRuntimePaths(): RuntimePaths {
@@ -329,14 +360,18 @@ test('installer: the private runtime bin directory leads the search path', () =>
   });
   // The runtime's directory is first and not duplicated even when it was also
   // listed as a toolchain directory.
-  assert.deepEqual(installer.searchDirs(), [paths.binDir, '/own']);
+  assert.deepEqual(installer.searchDirs(), [paths.binDir, join('/rt', 'bin'), join('/rt', 'pnpm', 'bin'), '/own']);
   assert.deepEqual(
     (installer.runner as ProcessRunner).extraDirs,
-    [paths.binDir, '/own'],
+    [paths.binDir, join('/rt', 'bin'), join('/rt', 'pnpm', 'bin'), '/own'],
     'the auto-built runner searches exactly what searchDirs reports',
   );
   installer.setExtraDirs(['/new']);
-  assert.deepEqual(installer.searchDirs(), [paths.binDir, '/new'], 're-pointing keeps the runtime first');
+  assert.deepEqual(
+    installer.searchDirs(),
+    [paths.binDir, join('/rt', 'bin'), join('/rt', 'pnpm', 'bin'), '/new'],
+    're-pointing keeps the runtime first',
+  );
   installer.setRuntime(null);
   assert.deepEqual(installer.searchDirs(), ['/new'], 'removing the runtime drops its directory');
 });
@@ -351,7 +386,7 @@ test('installer: a runtime that appears after startup is searchable without a re
   assert.deepEqual((before as ProcessRunner).extraDirs, ['/own']);
   installer.setRuntime(fakeRuntime(paths));
   assert.notEqual(installer.runner, before, 'the runner is rebuilt');
-  assert.deepEqual((installer.runner as ProcessRunner).extraDirs, [paths.binDir, '/own']);
+  assert.deepEqual((installer.runner as ProcessRunner).extraDirs, [paths.binDir, join('/rt', 'bin'), join('/rt', 'pnpm', 'bin'), '/own']);
 });
 
 test('installer: a bare node/npm runs from the private runtime when PATH has neither', {
@@ -404,4 +439,161 @@ test('installer: without the runtime the same machine has no usable toolchain', 
   const outcome = await installer.install('test');
   assert.equal(outcome.ok, false);
   assert.match(outcome.detail, /nodejs\.org/, 'the person is told where to get Node.js');
+});
+
+
+// --- pinned global homes -----------------------------------------------------
+
+test('installer: pnpm install receives PNPM_HOME and a bin dir inside the runtime', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'looma-pnpm-'));
+  const seen: { line: string; env?: Record<string, string> }[] = [];
+  const runner: CommandRunner = {
+    run: async (command, args, _timeout, env) => {
+      seen.push({ line: `${command} ${args.join(' ')}`, env });
+      if (command === 'node') return { code: 0, stdout: '20.11.0', stderr: '', notFound: false };
+      if (command === 'pnpm') return { code: 0, stdout: '9.1.0', stderr: '', notFound: false };
+      return { code: 1, stdout: '', stderr: '', notFound: true };
+    },
+  };
+  const runtime = { installed: () => null, rootPath: root } as unknown as RuntimeManager;
+  const installer = new AgentInstaller({ runner, catalog: [pkg()], platform: 'linux', runtime });
+  const outcome = await installer.install('test');
+  rmSync(root, { recursive: true, force: true });
+
+  assert.equal(outcome.ok, true, outcome.detail);
+  const pnpmBin = join(root, 'pnpm', 'bin');
+  const expected = `pnpm add --global --global-bin-dir=${pnpmBin} test-cli`;
+  assert.equal(outcome.command, expected);
+  const call = seen.find((entry) => entry.line === expected);
+  assert.equal(call?.env?.PNPM_HOME, join(root, 'pnpm'), 'the package store stays inside the runtime');
+  assert.ok(call?.env?.PATH?.startsWith(pnpmBin + ':'), 'PNPM_HOME/bin precedes PATH for install');
+  assert.ok(seen.filter((entry) => entry.line.startsWith('pnpm add ')).every((entry) => entry.env?.PNPM_HOME === join(root, 'pnpm')));
+});
+
+test('installer: pnpm removal receives PNPM_HOME/bin on PATH', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'looma-pnpm-remove-'));
+  const seen: { line: string; env?: Record<string, string> }[] = [];
+  const runner: CommandRunner = {
+    run: async (command, args, _timeout, env) => {
+      seen.push({ line: `${command} ${args.join(' ')}`, env });
+      if (command === 'node') return { code: 0, stdout: '20.11.0', stderr: '', notFound: false };
+      if (command === 'pnpm') return { code: 0, stdout: '9.1.0', stderr: '', notFound: false };
+      return { code: 1, stdout: '', stderr: '', notFound: true };
+    },
+  };
+  const runtime = { installed: () => null, rootPath: root } as unknown as RuntimeManager;
+  const installer = new AgentInstaller({ runner, catalog: [pkg()], platform: 'linux', runtime });
+  const outcome = await installer.remove('test');
+  rmSync(root, { recursive: true, force: true });
+
+  assert.equal(outcome.ok, true, outcome.detail);
+  const call = seen.find((entry) => entry.line === 'pnpm remove --global test-cli');
+  const pnpmBin = join(root, 'pnpm', 'bin');
+  assert.equal(call?.env?.PNPM_HOME, join(root, 'pnpm'));
+  assert.ok(call?.env?.PATH?.startsWith(pnpmBin + ':'), 'pnpm remove checks PNPM_HOME/bin, not a custom bin');
+});
+
+test('installer: uninstall clears the pinned pnpm home only when it is empty', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'looma-pnpm-clean-'));
+  const home = join(root, 'pnpm');
+  const runner = runnerFor((command) => {
+    if (command === 'node') return { code: 0, stdout: '20.11.0' };
+    if (command === 'pnpm') return { code: 0, stdout: '9.1.0' };
+    return { code: 1, notFound: true };
+  });
+  const runtime = { installed: () => null, rootPath: root } as unknown as RuntimeManager;
+  const installer = new AgentInstaller({ runner, catalog: [pkg()], platform: 'linux', runtime });
+
+  mkdirSync(home, { recursive: true });
+  const outcome = await installer.remove('test');
+  assert.equal(outcome.ok, true, outcome.detail);
+  assert.equal(existsSync(home), false, 'an empty pinned home is removed with the CLI');
+
+  // pnpm 11 leaves global/v11 behind after removing the last package. That empty
+  // skeleton is not an installed CLI, so the app-owned home can still go away.
+  mkdirSync(join(home, 'global', 'v11'), { recursive: true });
+  const emptyLayout = await installer.remove('test');
+  assert.equal(emptyLayout.ok, true, emptyLayout.detail);
+  assert.equal(existsSync(home), false, 'an empty pnpm 11 global tree is removed');
+
+  // A home that still holds another package must survive: uninstalling one CLI
+  // must not delete its siblings.
+  mkdirSync(join(home, 'global', 'v11', 'a1b2c3', 'node_modules', 'other-pkg'), { recursive: true });
+  const again = await installer.remove('test');
+  assert.equal(again.ok, true);
+  assert.equal(existsSync(home), true, 'a home with another package is kept');
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('installer: uninstall keeps a pinned yarn home while another package remains', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'looma-yarn-clean-'));
+  const home = join(root, 'yarn-global');
+  const runner = runnerFor((command) => {
+    if (command === 'node') return { code: 0, stdout: '20.11.0' };
+    if (command === 'yarn') return { code: 0, stdout: '1.22.22' };
+    return { code: 1, notFound: true };
+  });
+  const runtime = { installed: () => null, rootPath: root } as unknown as RuntimeManager;
+  const installer = new AgentInstaller({ runner, catalog: [pkg()], platform: 'linux', runtime });
+
+  mkdirSync(join(home, 'node_modules', 'other-pkg'), { recursive: true });
+  const outcome = await installer.remove('test');
+  assert.equal(outcome.ok, true, outcome.detail);
+  assert.equal(existsSync(home), true, 'a home with another package is kept');
+  rmSync(join(home, 'node_modules', 'other-pkg'), { recursive: true, force: true });
+  const again = await installer.remove('test');
+  assert.equal(again.ok, true);
+  assert.equal(existsSync(home), false, 'an empty yarn home is removed');
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('installer: the shared bin is removed only when no shim remains', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'looma-bin-clean-'));
+  const bin = join(root, 'bin');
+  // Yarn keeps its shims in <runtime>/bin, shared with anything else that uses it.
+  const runner = runnerFor((command) => {
+    if (command === 'node') return { code: 0, stdout: '20.11.0' };
+    if (command === 'yarn') return { code: 0, stdout: '1.22.22' };
+    return { code: 1, notFound: true };
+  });
+  const runtime = { installed: () => null, rootPath: root } as unknown as RuntimeManager;
+  const installer = new AgentInstaller({ runner, catalog: [pkg()], platform: 'linux', runtime });
+
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'other-cli'), 'shim');
+  const outcome = await installer.remove('test');
+  assert.equal(outcome.ok, true, outcome.detail);
+  assert.equal(existsSync(bin), true, 'a shim for another CLI keeps the shared bin');
+
+  rmSync(join(bin, 'other-cli'), { force: true });
+  const again = await installer.remove('test');
+  assert.equal(again.ok, true);
+  assert.equal(existsSync(bin), false, 'an empty shared bin is removed');
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('runner: a per-call environment is merged without mutating the runner', async () => {
+  const runner = new ProcessRunner({
+    env: { ...process.env, LOOMA_BASE: 'base' } as Record<string, string | undefined>,
+  });
+  const script = 'process.stdout.write((process.env.LOOMA_BASE ?? "") + "|" + (process.env.LOOMA_PLAN ?? ""))';
+  const result = await runner.run(process.execPath, ['-e', script], 10_000, { LOOMA_PLAN: 'plan' });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stdout, 'base|plan');
+  assert.equal(runner.env['LOOMA_PLAN'], undefined, 'the plan variable must not leak');
+
+  // Windows commonly spells the inherited variable "Path". A bare command must
+  // still resolve when a caller supplies that spelling, and the child must receive
+  // one PATH key rather than a duplicate spelling.
+  const cased = new ProcessRunner({
+    env: {
+      Path: process.env['PATH'],
+      PATHEXT: process.env['PATHEXT'],
+      ComSpec: process.env['ComSpec'],
+      SystemRoot: process.env['SystemRoot'],
+    } as Record<string, string | undefined>,
+  });
+  const casedResult = await cased.run('node', ['-e', 'process.stdout.write(String(process.env.PATH ?? process.env.Path ?? ""))']);
+  assert.equal(casedResult.code, 0, casedResult.stderr);
+  assert.ok(casedResult.stdout.length > 0, 'a bare node must resolve through a case-varied PATH');
 });

@@ -1,10 +1,15 @@
 // Executes catalog plans. Every process spawn goes through here, so there is one
 // place that decides whether a command is allowed to run.
 import { execFile, spawn } from 'node:child_process';
+import { existsSync, readdirSync, rmSync, rmdirSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
 import { resolveCommand } from './binary-locator.ts';
 import { preflight, probeFrom, canProceed, type Check } from './preflight.ts';
 import { PackageLock } from './package-lock.ts';
-import { detectManager, planFor, findManager, type DetectionResult, type ManagerSpec } from './package-manager.ts';
+import {
+  detectManager, planFor, findManager,
+  type DetectionResult, type ManagerPlan, type ManagerSpec,
+} from './package-manager.ts';
 import { RuntimeManager } from './runtime-manager.ts';
 import {
   CATALOG, findPackage, deriveState, parseVersion, mergeCatalog,
@@ -21,11 +26,46 @@ export interface CommandResult {
 }
 
 export interface CommandRunner {
-  run(command: string, args: string[], timeoutMs?: number): Promise<CommandResult>;
+  /**
+   * Runs one command. `env` is merged over the runner's inherited environment for
+   * this call only, so a pnpm/yarn plan can pin its global home without leaking
+   * that setting into the next command.
+   */
+  run(command: string, args: string[], timeoutMs?: number, env?: Record<string, string>): Promise<CommandResult>;
 }
 
 /** Keeps captured output under the ceiling execFile's maxBuffer was given. */
 const MAX_OUTPUT = 4 * 1024 * 1024;
+
+/**
+ * Windows environment keys are case-insensitive to the OS but not to a plain
+ * object. process.env may enumerate "Path" while a test or an override supplies
+ * "PATH"; reading only the exact spelling would then lose the value after a
+ * spread. Lookups here are case-insensitive for that reason.
+ */
+function envValue(env: Record<string, string | undefined>, name: string): string | undefined {
+  const wanted = name.toLowerCase();
+  const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === wanted);
+  return key === undefined ? undefined : env[key];
+}
+
+/**
+ * Collapses duplicate PATH spellings after an environment merge.
+ *
+ * A child environment cannot usefully carry both Path and PATH: which one wins is
+ * not something to depend on. The plan's value wins, then the inherited value.
+ */
+function normalizePathKey(
+  env: Record<string, string | undefined>,
+  preferred: string | undefined,
+): Record<string, string | undefined> {
+  const keys = Object.keys(env).filter((key) => key.toLowerCase() === 'path');
+  if (keys.length <= 1) return env;
+  const value = preferred ?? envValue(env, 'PATH');
+  for (const key of keys) delete env[key];
+  if (value !== undefined) env['PATH'] = value;
+  return env;
+}
 
 function capped(current: string, chunk: string | Buffer): string {
   const next = current + String(chunk);
@@ -58,14 +98,25 @@ export class ProcessRunner implements CommandRunner {
   }
 
   /** Absolute path for a bare command name, or the name itself when already absolute. */
-  private resolve(command: string): string {
+  private resolve(command: string, env: Record<string, string | undefined>): string {
     if (!command || command.includes('/') || command.includes('\\')) return command;
-    const report = resolveCommand(command, this.env['PATH'] ?? '', this.platform, this.env, this.extraDirs);
+    const report = resolveCommand(command, envValue(env, 'PATH') ?? '', this.platform, env, this.extraDirs);
     return report.path ?? command;
   }
 
-  run(command: string, args: string[], timeoutMs = 30_000): Promise<CommandResult> {
-    const executable = this.resolve(command);
+  run(
+    command: string,
+    args: string[],
+    timeoutMs = 30_000,
+    env?: Record<string, string>,
+  ): Promise<CommandResult> {
+    // Per-plan variables (PNPM_HOME, YARN_GLOBAL_FOLDER) must not mutate the
+    // runner: the next command may belong to a different manager.
+    const childEnv = normalizePathKey(
+      env ? { ...this.env, ...env } : { ...this.env },
+      env ? envValue(env, 'PATH') : undefined,
+    );
+    const executable = this.resolve(command, childEnv);
     // Windows cannot spawn a .cmd/.bat shim directly: execFile of one fails with
     // EINVAL. It goes through cmd.exe instead, which is what typing the name in a
     // terminal does anyway. A raw join would let a path or argument containing a
@@ -84,7 +135,7 @@ export class ProcessRunner implements CommandRunner {
             // The child must inherit this runner's environment, or a re-pointed
             // runner would resolve through a fresh process.env and diverge from
             // the env the installer records for locating commands.
-            env: this.env,
+            env: childEnv,
           },
           (error, stdout, stderr) => resolve(this.result(error, stdout, stderr)),
         );
@@ -118,8 +169,8 @@ export class ProcessRunner implements CommandRunner {
       // spawn with verbatim arguments, rather than exec: exec would run this
       // through a second cmd.exe, and cmd parses twice. windowsVerbatimArguments
       // stops Node re-quoting a line that is already quoted the way cmd wants.
-      const child = spawn(this.env['ComSpec'] ?? 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {
-        env: this.env as NodeJS.ProcessEnv,
+      const child = spawn(childEnv['ComSpec'] ?? 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {
+        env: childEnv as NodeJS.ProcessEnv,
         timeout: timeoutMs,
         windowsHide: true,
         windowsVerbatimArguments: true,
@@ -250,8 +301,129 @@ export class AgentInstaller {
    */
   searchDirs(): string[] {
     const runtime = this.runtime?.installed()?.paths.binDir ?? null;
-    const dirs = this.extraDirs.filter((dir) => dir.trim().length > 0 && dir !== runtime);
-    return runtime ? [runtime, ...dirs] : dirs;
+    // pnpm's PNPM_HOME/bin and yarn's prefix/bin both live under the runtime
+    // root; the global homes themselves are not executable directories.
+    const root = this.runtimeRoot();
+    const pinnedBins = root ? [join(root, 'bin'), join(root, 'pnpm', 'bin')] : [];
+    const ordered: string[] = [];
+    for (const dir of [runtime, ...pinnedBins, ...this.extraDirs]) {
+      if (!dir || dir.trim().length === 0 || ordered.includes(dir)) continue;
+      ordered.push(dir);
+    }
+    return ordered;
+  }
+
+  /** The app-owned runtime root, or null when the host did not supply one. */
+  private runtimeRoot(): string | null {
+    return this.runtime?.rootPath ?? null;
+  }
+
+  /**
+   * Builds the one-command environment a plan needs.
+   *
+   * The runner merges this over its inherited environment; PATH is rebuilt from
+   * the installer's own copy so the pinned bin directory is visible to both the
+   * manager and anything it spawns. pnpm 10+ refuses an install or removal when
+   * its global bin directory is absent from PATH.
+   */
+  private planEnvironment(plan: ManagerPlan): Record<string, string> | undefined {
+    if (!plan.env && !plan.pathPrepend?.length) return undefined;
+    const env: Record<string, string> = { ...(plan.env ?? {}) };
+    if (plan.pathPrepend?.length) {
+      const separator = this.platform === 'win32' ? ';' : ':';
+      const current = envValue(this.env, 'PATH') ?? '';
+      env['PATH'] = [...plan.pathPrepend, ...(current ? [current] : [])].join(separator);
+    }
+    return env;
+  }
+
+  /**
+   * True when a pinned home still contains an installed CLI.
+   *
+   * Hidden manager metadata (.yarn-integrity, .modules.yaml) is not a package.
+   * pnpm 11 leaves an empty `global/v11` directory after the last removal; that is
+   * not a package either. A non-empty layout we do not recognise returns true so
+   * cleanup never deletes files it does not understand.
+   */
+  private homeHasPackages(manager: 'pnpm' | 'yarn', home: string): boolean {
+    const hasVisibleEntry = (dir: string): boolean => {
+      try {
+        return readdirSync(dir, { withFileTypes: true }).some((entry) => !entry.name.startsWith('.'));
+      } catch {
+        return true;
+      }
+    };
+    if (manager === 'yarn') {
+      const modules = join(home, 'node_modules');
+      return existsSync(modules) ? hasVisibleEntry(modules) : false;
+    }
+    const global = join(home, 'global');
+    if (!existsSync(global)) return false;
+    let unknown = false;
+    try {
+      for (const major of readdirSync(global, { withFileTypes: true })) {
+        if (!major.isDirectory()) { unknown = true; continue; }
+        const majorPath = join(global, major.name);
+        const direct = join(majorPath, 'node_modules');
+        if (existsSync(direct)) {
+          if (hasVisibleEntry(direct)) return true;
+          continue;
+        }
+        for (const slot of readdirSync(majorPath, { withFileTypes: true })) {
+          if (!slot.isDirectory()) { unknown = true; continue; }
+          const modules = join(majorPath, slot.name, 'node_modules');
+          if (!existsSync(modules)) { unknown = true; continue; }
+          if (hasVisibleEntry(modules)) return true;
+        }
+      }
+    } catch {
+      return true;
+    }
+    // Empty version directories are what pnpm 11 leaves behind. Keep anything
+    // non-empty whose shape we do not recognise.
+    return unknown;
+  }
+
+  /** Removes an app-owned directory, but never the runtime root itself. */
+  private removeOwnedTree(dir: string): void {
+    const root = this.runtimeRoot();
+    if (!root) return;
+    const rootPath = resolve(root);
+    const target = resolve(dir);
+    const boundary = rootPath.endsWith(sep) ? rootPath : rootPath + sep;
+    if (target === rootPath || !target.startsWith(boundary)) return;
+    try {
+      rmSync(target, { recursive: true, force: true });
+    } catch {
+      // Best effort: a locked file leaves the directory for the next cleanup.
+    }
+  }
+
+  /** Removes an empty managed directory; a shared bin dir may still hold shims. */
+  private removeIfEmpty(dir: string): void {
+    try {
+      if (existsSync(dir) && readdirSync(dir).length === 0) rmdirSync(dir);
+    } catch {
+      // Best effort: a leftover empty directory is harmless and never fails an
+      // uninstall that already succeeded.
+    }
+  }
+
+  /**
+   * Cleans a manager's pinned global home after an uninstall.
+   *
+   * The home is removed recursively only when it no longer contains a package.
+   * Otherwise the uninstall may have removed one of several CLIs; deleting the
+   * whole home would silently remove the others. Shared entries such as bin are
+   * removed only when empty.
+   */
+  private cleanupManagedDirs(plan: ManagerPlan): void {
+    const dirs = plan.cleanup ?? [];
+    const home = dirs[0];
+    if (home && (plan.manager.id === 'pnpm' || plan.manager.id === 'yarn')) {
+      if (!this.homeHasPackages(plan.manager.id, home)) this.removeOwnedTree(home);
+    }
+    for (const dir of dirs) this.removeIfEmpty(dir);
   }
 
   /**
@@ -551,6 +723,7 @@ export class AgentInstaller {
     }
     const plan = planFor(detection.manager, 'install', pkg.packageName, {
       prefix: await this.npmPrefix(detection),
+      runtimeRoot: this.runtimeRoot(),
     });
 
     // Fail before touching the filesystem if the toolchain is missing or too old
@@ -566,9 +739,10 @@ export class AgentInstaller {
       };
     }
 
-    // Serialise per package: two concurrent global installs corrupt the tree.
-    const result = await this.lock.run(pkg.id, 'install', () =>
-      this.runner.run(plan.command, plan.args, 300_000),
+    // Global installs share one directory tree. Serialise them all, not just the
+    // same package: staging in one prefix can otherwise collide.
+    const result = await this.lock.run('global-package-tree', `install ${pkg.id}`, () =>
+      this.runner.run(plan.command, plan.args, 300_000, this.planEnvironment(plan)),
     );
     if (result.code !== 0) {
       return {
@@ -612,10 +786,11 @@ export class AgentInstaller {
     }
     const plan = planFor(detection.manager, 'uninstall', pkg.packageName, {
       prefix: await this.npmPrefix(detection),
+      runtimeRoot: this.runtimeRoot(),
     });
 
-    const result = await this.lock.run(pkg.id, 'remove', () =>
-      this.runner.run(plan.command, plan.args, 120_000),
+    const result = await this.lock.run('global-package-tree', `remove ${pkg.id}`, () =>
+      this.runner.run(plan.command, plan.args, 120_000, this.planEnvironment(plan)),
     );
     if (result.code !== 0) {
       return {
@@ -625,6 +800,7 @@ export class AgentInstaller {
         version: null,
       };
     }
+    this.cleanupManagedDirs(plan);
     return { ok: true, command: plan.display, detail: '已卸载', version: null };
   }
 
@@ -640,7 +816,10 @@ export class AgentInstaller {
     if (pkg.kind !== 'npm' || !pkg.packageName) return null;
     const detection = await this.manager();
     const plan = detection.manager
-      ? planFor(detection.manager, action, pkg.packageName, { prefix: await this.npmPrefix(detection) })
+      ? planFor(detection.manager, action, pkg.packageName, {
+        prefix: await this.npmPrefix(detection),
+        runtimeRoot: this.runtimeRoot(),
+      })
       : action === 'install' ? planInstall(pkg) : planUninstall(pkg);
     return plan ? plan.display : null;
   }

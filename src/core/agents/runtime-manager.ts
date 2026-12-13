@@ -76,6 +76,17 @@ export class RuntimeManager {
   }
 
   /**
+   * The app-owned directory that holds downloaded runtimes.
+   *
+   * Also the anchor for the global homes of pnpm and yarn, which have no npm-style
+   * prefix flag: pinning them here keeps the "private Node runtime" promise true
+   * on machines where the store falls back to one of those managers.
+   */
+  get rootPath(): string {
+    return this.deps.root;
+  }
+
+  /**
    * HTTP GET returning bytes.
    *
    * A headless host constructs the manager without a network client; the global

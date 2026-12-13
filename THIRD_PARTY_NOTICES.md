@@ -59,9 +59,22 @@ The store can install agent command-line tools published by their own vendors
 CodeBuddy). They are **not** part of Looma Desk and are **not** redistributed with
 it:
 
-- Looma Desk only runs the machine's `npm`/`pnpm`/`yarn` to install the package
-  named in the catalog. The package code, install scripts and future updates come
-  from its publisher and run with the current user's permissions.
+- Looma Desk prefers the `npm` shipped with the private Node.js runtime it
+  downloads and falls back to the machine's `npm`/`pnpm`/`yarn` only when that
+  runtime is unavailable. Global installs are pinned to app-owned runtime
+  directories — `--prefix` for npm; `PNPM_HOME=<runtime>/pnpm` plus
+  `--global-bin-dir=<runtime>/pnpm/bin` on install for pnpm; and
+  `YARN_GLOBAL_FOLDER=<runtime>/yarn-global`/`YARN_PREFIX=<runtime>` for yarn. The pnpm
+  bin directory is prepended to PATH for that command because pnpm 10+ requires it.
+  `pnpm remove --global` does not accept a custom bin flag; removal cleans
+  `PNPM_HOME/bin`, so install and removal use the same shim directory. After a successful
+  uninstall the manager's home is removed only when no other package remains, and yarn's
+  shared `<runtime>/bin` only when it is empty. When the private runtime is unavailable,
+  a system npm falls back to its own probed global prefix. A system pnpm or yarn is
+  still pinned under the app runtime root whenever one is configured; only when no
+  runtime root exists does a system manager use its own global prefix. The package
+  code, install scripts and future updates come from its publisher and run with the
+  current user's permissions.
 - Each CLI keeps its publisher's license. Catalog entries name the tool; they do
   not grant rights. Some publishers use proprietary or vendor-specific terms
   (for example Claude Code and CodeBuddy); check each publisher's current license

@@ -93,8 +93,16 @@ Ekko Studio（原 Hermes Studio）用的是 **BSL-1.1**，而 BSL 的关键点�
 Kimi Code、Pi、CodeBuddy）由各自的发行方开发与维护，**不是 Looma Desk 的一部分**，
 也不随本产品分发：
 
-- **安装方式**：Looma Desk 只调用机器上的 `npm`/`pnpm`/`yarn` 执行包管理器命令，
-  把 CLI 安装到应用自己的私有 Node.js 运行时目录（或系统 npm 的全局前缀）。
+- **安装方式**：Looma Desk 优先使用应用自己下载的私有 Node.js 运行时里的 `npm`；
+  该运行时不可用时，退回机器上的 `npm`/`pnpm`/`yarn`。安装目标固定在应用拥有的
+  运行时目录：npm 用显式 `--prefix`；pnpm 用 `PNPM_HOME=<runtime>/pnpm`，
+  安装时加 `--global-bin-dir=<runtime>/pnpm/bin`；yarn 用
+  `YARN_GLOBAL_FOLDER=<runtime>/yarn-global` + `YARN_PREFIX=<runtime>`。pnpm 10+
+  要求全局 bin 在 PATH 上，应用只在执行该命令时把 `<runtime>/pnpm/bin` 前置。
+  `pnpm remove --global` 不接受自定义 bin 参数，卸载从 `PNPM_HOME/bin` 清理，
+  因此安装与卸载统一使用该目录。卸载成功且该管理器目录中不再有其它包时，递归清理其
+  全局 home；yarn 的共享 `<runtime>/bin` 仅在为空时删除，仍有其它 CLI 的 shim 时保留。
+  私有运行时不可用而退回系统 npm 时，使用系统 npm 探测到的全局前缀；系统 pnpm/yarn 只要配置了运行时根目录仍固定到该目录，只有完全没有运行时根目录时才使用管理器自己的全局前缀。
   包本身的代码、安装脚本和后续更新都由发行方提供，执行时继承当前用户的权限。
 - **许可证**：每个 CLI 的许可证归其发行方所有，商店条目只列出名称，不代表授权。
   其中 Claude Code、CodeBuddy 等可能使用厂商自有许可或专有条款；OpenCode、
