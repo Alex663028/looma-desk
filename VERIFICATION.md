@@ -1,6 +1,6 @@
 # Verification evidence
 
-Runtime for the current repair pass: Node v26.12.1 on Windows, pnpm 11.22.0,
+Runtime for the current pass: Node v26.12.1 on Windows, pnpm 11.22.0,
 TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3).
 
 > **How to read this file.** Every row is a command that was actually run, and the
@@ -12,12 +12,43 @@ TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3)
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
 
+## 2026-12-13 — store, models and runtime follow-up (source commit `21a505c`)
+
+This section records the follow-up pass that acts on audit items 1–4 from seq 69 and the
+store-state defects found in the same review. The source commit is `21a505c`; the docs
+commits after it are evidence-only. **The current `release/` belongs to this tree.** It
+supersedes the artifact hashes in every section below.
+
+| Check | Command | Result |
+|---|---|---|
+| Compliance | `node scripts/compliance-check.mjs` | **PASS** — 223 files scanned, 15 declared dependencies attested, 8 built-in agent catalog entries |
+| Complete source gate | `pnpm run verify` | **PASS**, exit 0 — compliance, runtime, tests, five typechecks and icon |
+| Isolated behaviour suite | `node --test tests/*.test.ts` | **PASS — 680 tests, 680 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo**, 6161.7512 ms |
+| Typechecks | five `tsc --noEmit` projects in `verify` | **PASS** — `base`, `renderer`, `desktop`, `electron` (CJS host) and `node` (ESM entry points) |
+| Source + compiled bundles | `pnpm run verify:source` | **PASS**, exit 0 — compliance, runtime, 680 tests, five typechecks, icon, `vite build` (396.55 kB renderer bundle), `build:main` (1224 KB) and the bundle gate 22/22 |
+| Packaging | `pnpm run dist:release` | **PASS**, exit 0 — `Looma Desk-0.5.0-x64.zip` 153,745,291 B, `Looma Desk-0.5.0-x64.exe` (NSIS) 121,740,994 B, `Looma Desk-0.5.0-portable.exe` 110,722,952 B |
+| Manifest | `node scripts/checksum-release.mjs --require-all` | **PASS** — three entries, LF, no BOM |
+| Clean-checkout release gate | `pnpm run verify:release` | **PASS**, exit 0 — clean checkout, 13/13 checksum checks and 22/22 bundle checks, no SKIPs. The evidence-only documentation commits after `21a505c` change no packaged file, and the same gate re-passes at the current tree |
+| Packaged smoke | `release/win-unpacked/Looma Desk.exe` with `LOOMA_SMOKE=1` | **PASS** — `SMOKE PASS`, `packaged true`, host + web server started, renderer served from `resources/renderer` |
+
+`release/SHA256SUMS.txt` for this build:
+
+```
+bf8de41a7f50a085f9bacbe9adc5d2e6964c2acfcb0eaddfeb90396550de69dd  Looma Desk-0.5.0-x64.exe
+64df14651cda6f9f7024775075f861ee812ecc2cd1acf6793c0736a8ec8cb4ef  Looma Desk-0.5.0-x64.zip
+be20957b3f9af9a4c821492324dc35af9750add160f44ebc6605de71f12478c1  Looma Desk-0.5.0-portable.exe
+```
+
+The suite grew from 656 to 680 tests: archive-entry validation (including a real
+central-directory ZIP and a hostile entry refused before tar), npm prefix planning and
+probing, store-state derivation, and the draft provider test.
+
 ## 2026-12-12 — sequential repair pass (`5e826dd`)
 
 This section records the repair tree committed as `5e826dd`, the first tree whose
-clean-checkout release gate ran. **The current tree is `93a50ee`**; its source, probe,
-packaging and checksum evidence is in the "UI probe pass" section below, which supersedes
-the artifact hashes here. Everything in this section remains accurate for `5e826dd`.
+clean-checkout release gate ran. Its source, probe, packaging and checksum evidence is in
+the "UI probe pass" section below, which superseded the artifact hashes here until the
+2026-12-13 section above. Everything in this section remains accurate for `5e826dd`.
 
 | Check | Command | Result |
 |---|---|---|
@@ -136,7 +167,8 @@ that fails on the previous tree.
 
 One consequence to keep in mind before publishing: the artifacts built from `5e826dd` were
 superseded twice — first by the local-surface fix (`9e46c98`), then by the UI probe fixes
-(`93a50ee`). The current `release/` belongs to `93a50ee`; see the UI probe section below.
+(`93a50ee`). The `release/` then belonged to `93a50ee`; the current `release/` is built
+from the 2026-12-13 section at the top of this file.
 
 ## 2026-12-12 — UI probe pass (committed as `93a50ee`)
 

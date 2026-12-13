@@ -1496,3 +1496,71 @@ attribute is absent, not merely `undefined`. Re-probed in the real window: dark 
   (386.60 kB renderer bundle), `build:main` (1196 KB) and the bundle gate.
 - Live probes against the running Electron window: zero console errors across all three
   probe runs; the palette and theme fixes verified as described above.
+
+## 2026-12-13 — store, models and runtime follow-up (`358bdeb` … `21a505c`)
+
+This pass acts on the four audit items from seq 69 plus the store-state defects found
+while covering them. The code landed as `358bdeb` (models), `5458dc4` (store),
+`3c9effb` (runtime) and `21a505c` (the third-party CLI statement); the packaged commit
+is `21a505c`.
+
+### 70. Four places where the code trusted an implicit answer
+
+**npm global prefix.** `npm install --global` derived its destination from wherever
+npm's own executable lived. A portable Node tree, a shim on PATH, or an inherited
+`npm_config_prefix` could each point somewhere else, so an install could "succeed" where
+`locate()` never looks. `AgentInstaller.npmPrefix()` now returns the private runtime's
+extracted root when the runtime is the manager, an inherited `npm_config_prefix` when
+one exists (npm itself would read it), or the answer from one cached, absolute-path
+validated `npm prefix --global` probe for the system npm. `planFor()` inserts
+`--prefix=<dir>` as a single argument after `--global` for npm install/uninstall only;
+pnpm and yarn never receive an npm-only flag. `DetectionResult.source` records whether
+the manager came from the runtime or the system, so the question is answered by the
+manager that will actually run.
+
+Two store-state defects were found in the same review: a binary that exits non-zero
+(e.g. rejects a version flag) is present, not absent, so the store no longer offers to
+install over a copy already on disk; and an installed version with no registry answer
+is `installed`, not `unreadable`. `unreadable` now means exactly "the binary answered
+but printed no readable version", and those rows count as installed in the store header.
+
+**Draft provider test.** The add-provider form could discover a model list but not prove
+that the URL, key and model actually answer, so a typo survived discovery and only
+failed later on a real turn. `ChatClient` now takes a one-off `apiKey` for a single
+call (never persisted, never echoed); the `providerTest` handler accepts a draft
+`{baseUrl, apiKey, model}` as well as a saved provider id; the draft URL goes through
+the same `normaliseBaseUrl` policy discovery and registry writes use, so the test cannot
+reach an endpoint that saving would refuse. The panel gets a model field seeded from the
+fetched list, a Test connection button with its own spinner, and an inline pass/fail
+line.
+
+**Archive entry validation.** The runtime download verified a SHA-256 but handed the
+archive to an extractor without looking at its contents. A substituted archive that
+still matched a digest could write outside the release directory, and `AppHost`
+constructed `RuntimeManager` without an extractor at all, so every real install failed
+with "no extract implementation". `runtime-extract.ts` reads the entry list first — the
+same ZIP central-directory parser the release gate uses, `tar -tzf` for POSIX archives —
+and refuses absolute paths, drive letters, backslashes, `.`/`..` segments, duplicates,
+empty names, and anything not under the release's own directory. Extraction runs only
+after validation, through system tar. The manager also uses global `fetch` when the host
+supplies no network client, removes the downloaded archive in `finally`, and
+`installed()` picks the highest installed version instead of the first `readdir` hit.
+
+**Third-party CLI statement.** `docs/COMMERCIAL.md` §4.1 and `THIRD_PARTY_NOTICES.md`
+now state that store-installed CLIs are not part of Looma Desk and are not redistributed;
+each keeps its publisher's licence (some proprietary), package names/versions/Node
+floors/flags may change, and the store offers a best-effort install recipe without
+warranty. `THIRD_PARTY_NOTICES.md` ships inside the asar, so the statement travels with
+the app.
+
+### Verification of this follow-up
+
+- `pnpm run verify`: **PASS**, exit 0 — compliance over 223 files / 15 dependencies /
+  8 built-in agent catalog entries, runtime, **680/680 tests** (656 baseline + 24 new),
+  five TypeScript projects and icon.
+- `pnpm run verify:source`: **PASS**, exit 0 — the same gate plus `vite build`
+  (396.55 kB renderer bundle), `build:main` (1224 KB) and the bundle gate.
+- `pnpm run dist:release` rebuilt the NSIS, ZIP and portable artifacts from `21a505c`;
+  `pnpm run verify:release` **PASS**, exit 0 on the clean checkout, including the
+  13/13 checksum and 22/22 bundle gates, and the sealed packaged smoke probe passes.
+
