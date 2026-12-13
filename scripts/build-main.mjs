@@ -9,6 +9,7 @@
 // `electron` stays external: it is provided by the runtime.
 import { build } from 'esbuild';
 import { mkdirSync, existsSync, writeFileSync } from 'node:fs';
+import { writeBuildInfo } from './build-info.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -48,6 +49,13 @@ if (!existsSync(outFile)) {
 // `main.cjs` is unambiguous, but a marker keeps any stray .js in this directory on
 // the CommonJS loader too.
 writeFileSync(join(outDir, 'package.json'), JSON.stringify({ type: 'commonjs' }, null, 2) + '\n', 'utf8');
+
+// Provenance is written in the same step as the bundle, so the two can never
+// describe different builds. A release build (--require-clean) refuses to proceed
+// from a dirty tree; a source build records `dirty: true` for the verifier.
+const requireClean = process.argv.includes('--require-clean');
+const buildInfo = writeBuildInfo({ root, requireClean });
+console.log(`build info: dist/build-info.json (commit ${buildInfo.info.commit ? buildInfo.info.commit.slice(0, 12) : 'unknown'}, dirty ${buildInfo.info.dirty === null ? 'unknown' : buildInfo.info.dirty})`);
 
 const { statSync } = await import('node:fs');
 console.log(`main process bundled: dist/electron/main.cjs (${Math.round(statSync(outFile).size / 1024)} KB)`);

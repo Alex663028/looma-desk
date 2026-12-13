@@ -15,6 +15,10 @@ electronDist: node_modules/electron/dist
 files:
   - dist/electron/**
   - dist/renderer/**
+  # Machine-readable provenance: commit, tree, dirty flag and status hash. Both
+  # the asar and (below) resources/ carry it, so verify:release can prove which
+  # source tree produced the bytes without unpacking and grepping.
+  - dist/build-info.json
   - package.json
   - LICENSE
   - NOTICE
@@ -27,6 +31,8 @@ buildDependenciesFromSource: false
 extraResources:
   - from: dist/renderer
     to: renderer
+  - from: dist/build-info.json
+    to: build-info.json
   # The tray icon must be a real file on disk: an invisible tray would hide the app
   # with no way to bring it back, so it is shipped rather than generated at runtime.
   - from: build/icon.png

@@ -38,6 +38,25 @@ if (existsSync(mainBundle)) {
     relativeRequires.length ? relativeRequires.slice(0, 5).join(', ') : 'no relative requires');
 }
 
+// --- 1b. build provenance ----------------------------------------------------
+// The release gate compares this document with git HEAD. It must exist even for a
+// source build, or an artifact could ship with no way to say which tree made it.
+const buildInfoPath = join(root, 'dist', 'build-info.json');
+check('build info exists', existsSync(buildInfoPath),
+  existsSync(buildInfoPath) ? 'dist/build-info.json' : 'run `pnpm run build:main`');
+if (existsSync(buildInfoPath)) {
+  try {
+    const info = JSON.parse(readFileSync(buildInfoPath, 'utf8'));
+    const pkgVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
+    check('build info is well formed',
+      info.schema === 1 && typeof info.commit === 'string' && typeof info.tree === 'string'
+        && typeof info.dirty === 'boolean' && info.version === pkgVersion,
+      `commit ${String(info.commit).slice(0, 12)}, dirty ${info.dirty}`);
+  } catch (error) {
+    check('build info is well formed', false, error instanceof Error ? error.message : String(error));
+  }
+}
+
 // --- 2. renderer bundle ------------------------------------------------------
 const rendererIndex = join(root, 'dist', 'renderer', 'index.html');
 check('renderer index exists', existsSync(rendererIndex));
@@ -96,6 +115,7 @@ if (existsSync(asar)) {
   }
   if (!asarError) {
     check('asar contains the main bundle', entries.includes('dist/electron/main.cjs'));
+    check('asar contains build info', entries.includes('dist/build-info.json'));
     check('asar contains the renderer', entries.includes('dist/renderer/index.html'));
     check('asar carries the notices',
       ['LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md'].every((f) => entries.includes(f)));

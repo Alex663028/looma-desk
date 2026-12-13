@@ -2,6 +2,7 @@
 // Release-only preflight. Source verification must not require build output, and a
 // release must not be allowed to skip the artifact gate. This script keeps those
 // two policies explicit and binds the published version to the pushed tag.
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +24,12 @@ const pass = (message) => console.log(`PASS  ${message}`);
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const version = pkg.version;
 const tag = process.env['LOOMA_RELEASE_TAG'] ?? '';
+const git = (args) => {
+  const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  if (result.error) fail(`cannot run git: ${result.error.message}`);
+  if (result.status !== 0) fail(`git ${args.join(' ')} failed: ${result.stderr.trim()}`);
+  return result.stdout.trim();
+};
 
 if (!artifactsOnly) {
   if (typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)) {
@@ -33,12 +40,6 @@ if (!artifactsOnly) {
   }
   pass(`release version ${version}${tag ? ` matches tag ${tag}` : ' (no tag supplied)'}`);
 
-  const git = (args) => {
-    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
-    if (result.error) fail(`cannot run git: ${result.error.message}`);
-    if (result.status !== 0) fail(`git ${args.join(' ')} failed: ${result.stderr.trim()}`);
-    return result.stdout.trim();
-  };
   const dirty = git(['status', '--porcelain']);
   if (dirty) fail(`release checkout is dirty; commit the intended tree first:\n${dirty}`);
   const head = git(['rev-parse', 'HEAD']);
@@ -56,6 +57,56 @@ for (const name of [
 ]) {
   if (!existsSync(join(root, 'release', name))) fail(`required artifact is missing: release/${name}`);
 }
+
+// --- provenance: which source tree produced these bytes? -------------------
+//
+// The build writes dist/build-info.json. electron-builder puts it both inside
+// app.asar and in resources/, and therefore in the zip. Comparing it with git HEAD
+// is the machine-checked version of unpacking the archive and grepping for a
+// string: the artifact is only acceptable when it names exactly this commit and a
+// clean tree.
+const zipPath = join(root, 'release', `Looma Desk-${version}-x64.zip`);
+const unpackedInfo = join(root, 'release', 'win-unpacked', 'resources', 'build-info.json');
+if (!existsSync(unpackedInfo)) fail('packaged build-info.json is missing; rebuild with pnpm run dist:release');
+let info;
+try {
+  info = JSON.parse(readFileSync(unpackedInfo, 'utf8'));
+} catch (error) {
+  fail(`packaged build-info.json is unreadable: ${error instanceof Error ? error.message : String(error)}`);
+}
+if (info.schema !== 1) fail(`build-info schema ${JSON.stringify(info.schema)} is not supported`);
+if (info.product !== pkg.name) fail(`build-info product ${JSON.stringify(info.product)} does not match ${pkg.name}`);
+if (info.version !== version) fail(`build-info version ${JSON.stringify(info.version)} does not match package.json ${version}`);
+if (info.dirty !== false) fail('packaged build came from a dirty tree; commit first and rebuild');
+pass(`build-info records ${String(info.commit).slice(0, 12)} (schema 1, clean tree)`);
+
+if (!artifactsOnly) {
+  const head = git(['rev-parse', 'HEAD']);
+  const tree = git(['rev-parse', 'HEAD^{tree}']);
+  if (info.commit !== head) fail(`artifact was built from ${info.commit}, but HEAD is ${head}`);
+  if (info.tree !== tree) fail(`artifact tree ${info.tree} does not match HEAD tree ${tree}`);
+  pass('artifact commit and tree match HEAD');
+}
+
+const { readZipEntries, readZipEntryBytes } = await import('./zip-entries.mjs');
+const zipEntries = readZipEntries(zipPath);
+const zipInfoEntry = zipEntries.find((entry) => entry.name.replace(/\\/g, '/') === 'resources/build-info.json');
+if (!zipInfoEntry) fail('zip does not carry resources/build-info.json');
+const zipInfoBytes = readZipEntryBytes(zipPath, zipInfoEntry.name, { maxBytes: 1024 * 1024 });
+if (!zipInfoBytes.equals(readFileSync(unpackedInfo))) {
+  fail('zip build-info.json differs from the packaged tree; the zip was not produced by this build');
+}
+pass('zip carries the same build-info.json as the packaged tree');
+
+const asarEntry = zipEntries.find((entry) => entry.name.replace(/\\/g, '/') === 'resources/app.asar');
+if (!asarEntry) fail('zip does not carry resources/app.asar');
+const zipAsar = readZipEntryBytes(zipPath, asarEntry.name, { maxBytes: 64 * 1024 * 1024 });
+const unpackedAsar = readFileSync(join(root, 'release', 'win-unpacked', 'resources', 'app.asar'));
+const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
+if (hash(zipAsar) !== hash(unpackedAsar)) {
+  fail('zip app.asar bytes differ from the packaged tree');
+}
+pass('zip app.asar matches the packaged tree byte-for-byte');
 
 // These checks must run after packaging, not as part of source verification.
 const checks = [
