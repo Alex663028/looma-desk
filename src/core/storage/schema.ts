@@ -11,7 +11,7 @@
 // created, so a fresh database and an upgraded one differed forever. Add a new
 // version instead of editing an old one.
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 export const TABLES = [
   'agents',
@@ -36,6 +36,7 @@ export const TABLES = [
   'triggers',
   'provider_rate_limits',
   'plugins',
+  'plugin_bindings',
   'schema_migrations',
 ] as const;
 
@@ -102,12 +103,20 @@ const V4_STATEMENTS: string[] = [
 ];
 
 /**
+ * v5: which agent a plugin answers for.
+ *
+ * Kept out of the plugin record because one plugin can serve several agents, and out
+ * of the agent record because a binding is a route, not a description of the agent.
+ */
+const V5_STATEMENTS: string[] = [entityTable('plugin_bindings')];
+
+/**
  * Every statement the current schema consists of, newest last.
  *
  * Useful for inspection and for a test that proves the frozen versions add up to
  * this list; it is not what `open()` runs.
  */
-export const DDL: string[] = [...V1_STATEMENTS, ...V2_STATEMENTS, ...V3_STATEMENTS, ...V4_STATEMENTS];
+export const DDL: string[] = [...V1_STATEMENTS, ...V2_STATEMENTS, ...V3_STATEMENTS, ...V4_STATEMENTS, ...V5_STATEMENTS];
 
 export interface Migration {
   version: number;
@@ -120,4 +129,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 2, name: 'persist ledger hard stops', statements: V2_STATEMENTS },
   { version: 3, name: 'persist agent worktrees', statements: V3_STATEMENTS },
   { version: 4, name: 'persist tasks, sessions, status, triggers and rate limits', statements: V4_STATEMENTS },
+  { version: 5, name: 'persist plugin bindings', statements: V5_STATEMENTS },
 ];

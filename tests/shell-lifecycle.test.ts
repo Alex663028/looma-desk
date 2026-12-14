@@ -74,12 +74,18 @@ test('F0: bundled runtime descriptor retains its permissive license notice', () 
 test('F0: migration planner is contiguous and refuses skips', () => {
   assert.equal(SCHEMA_VERSION, MIGRATIONS.length);
   assert.equal(planMigrations([]).length, MIGRATIONS.length);
-  assert.deepEqual(planMigrations([1]).map((migration) => migration.version), [2, 3, 4]);
-  assert.equal(planMigrations([1, 2, 3, 4]).length, 0);
+  // Derived from MIGRATIONS on purpose. A hardcoded list here meant every new
+  // migration needed a second edit, and at v5 this assertion went stale while the
+  // schema itself was fine.
+  const versions = MIGRATIONS.map((migration) => migration.version);
+  assert.deepEqual(versions, versions.map((_, index) => index + 1), 'versions run 1..N with no gap');
+  assert.deepEqual(planMigrations([1]).map((migration) => migration.version), versions.slice(1));
+  assert.equal(planMigrations(versions).length, 0, 'a fully migrated schema has nothing pending');
   assert.ok(TABLES.includes('paired_devices'));
   assert.ok(TABLES.includes('worktrees'));
   assert.ok(DDLHasAuditTable());
-  assert.throws(() => planMigrations([5]), MigrationPlanError);
+  // Ahead of the schema is a refusal whatever the current version happens to be.
+  assert.throws(() => planMigrations([SCHEMA_VERSION + 1]), MigrationPlanError);
   assert.throws(() => planMigrations([99]), MigrationPlanError);
 });
 

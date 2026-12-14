@@ -145,6 +145,7 @@ test('store: refresh reads every conversation at once, not one after another', a
       case IPC_CHANNELS.modelList: return { models: [] };
       case IPC_CHANNELS.modelPresets: return { presets: [] };
       case IPC_CHANNELS.agentBindings: return { bindings: {} };
+      case IPC_CHANNELS.pluginList: return { plugins: [], bindings: [] };
       case IPC_CHANNELS.groupHistory: {
         const groupId = (payload as { groupId: string }).groupId;
         inFlight += 1;
@@ -200,6 +201,7 @@ test('store: refresh retains real group usage and restored hard stops', async ()
       case IPC_CHANNELS.modelList: return { models: [] };
       case IPC_CHANNELS.modelPresets: return { presets: [] };
       case IPC_CHANNELS.agentBindings: return { bindings: {} };
+      case IPC_CHANNELS.pluginList: return { plugins: [], bindings: [] };
       default: return [];
     }
   });
@@ -226,6 +228,7 @@ test('store: an older host without group usage does not invent rows from byAgent
       case IPC_CHANNELS.modelList: return { models: [] };
       case IPC_CHANNELS.modelPresets: return { presets: [] };
       case IPC_CHANNELS.agentBindings: return { bindings: {} };
+      case IPC_CHANNELS.pluginList: return { plugins: [], bindings: [] };
       default: return [];
     }
   });

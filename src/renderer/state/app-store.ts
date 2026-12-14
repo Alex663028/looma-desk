@@ -3,6 +3,7 @@
 import type {
   Agent, AgentWorktree, Group, GroupBudget, Message, Skill, MemoryRecord, AuditRecord, TrustedDevice,
   Identifier, UsageEntry, AgentModelBinding, WorktreeDiffView, WorktreeStatusView,
+  PluginRecord, PluginBinding,
 } from '../../contracts/domain.ts';
 import type { IpcChannel, ToolchainStatus, UsageSummary } from '../../contracts/ipc.ts';
 import { IPC_CHANNELS } from '../../contracts/ipc.ts';
@@ -129,6 +130,12 @@ export interface AppState {
   worktreePeek: WorktreePeek | null;
   worktreePeekBusy: boolean;
   worktreePeekError: string | null;
+  /** installed adapter plugins, and which agent each one answers for */
+  plugins: PluginRecord[];
+  pluginBindings: PluginBinding[];
+  pluginBusy: boolean;
+  /** the plugin form's last failure; kept off the page-wide banner */
+  pluginError: string | null;
   /** installable agent CLIs and their local state; loaded on demand */
   catalog: CatalogEntry[];
   catalogError: string | null;
@@ -192,6 +199,10 @@ export const INITIAL_STATE: AppState = {
   worktreePeek: null,
   worktreePeekBusy: false,
   worktreePeekError: null,
+  plugins: [],
+  pluginBindings: [],
+  pluginBusy: false,
+  pluginError: null,
   catalog: [],
   catalogError: null,
   catalogBusyId: null,
@@ -461,7 +472,7 @@ export class AppStore {
 
   async refresh(): Promise<void> {
     try {
-      const [agents, groups, skills, memories, usage, remote, providers, models, presets, devices, worktrees] = await Promise.all([
+      const [agents, groups, skills, memories, usage, remote, providers, models, presets, devices, worktrees, plugins] = await Promise.all([
         this.invoke(IPC_CHANNELS.agentList, undefined),
         this.invoke(IPC_CHANNELS.groupList, undefined),
         this.invoke(IPC_CHANNELS.skillList, undefined),
@@ -478,6 +489,7 @@ export class AppStore {
           .then((r) => (r as { devices?: TrustedDevice[] } | undefined) ?? { devices: [] })
           .catch(() => ({ devices: [] })),
         this.invoke(IPC_CHANNELS.worktreeList, undefined),
+        this.invoke(IPC_CHANNELS.pluginList, undefined),
       ]);
       const groupList = groups as Group[];
       const selected = this.state.selectedGroupId ?? groupList[0]?.id ?? null;
@@ -497,6 +509,10 @@ export class AppStore {
       };
       const providerPayload = providers as { providers: ProviderView[] };
       const modelPayload = models as { models: ModelView[] };
+      // Optional feature, optional payload: a host that does not answer the plugin
+      // channel must leave the rest of the page standing. Throwing here was caught
+      // one level up, so the whole store landed empty and `ready` still said true.
+      const pluginPayload = (plugins ?? {}) as { plugins?: PluginRecord[]; bindings?: PluginBinding[] };
       this.set({
         ready: true,
         error: null,
@@ -517,6 +533,8 @@ export class AppStore {
         presets: (presets as { presets: PresetView[] }).presets,
         bindings: (await this.invoke(IPC_CHANNELS.agentBindings, undefined) as { bindings: AppState['bindings'] }).bindings,
         worktrees: worktrees as AgentWorktree[],
+        plugins: pluginPayload.plugins ?? [],
+        pluginBindings: pluginPayload.bindings ?? [],
       });
     } catch (e) {
       this.set({ error: e instanceof Error ? e.message : String(e), ready: true });
@@ -727,6 +745,71 @@ export class AppStore {
   /** The last round for the selected conversation, isolated from every other one. */
   lastRoundFor(groupId: Identifier | null): RoundOutcome | null {
     return groupId === null ? null : this.state.lastRoundByGroup[groupId] ?? null;
+  }
+
+  /**
+   * Installs a plugin from the manifest text the person pasted.
+   *
+   * The document goes over the wire as text rather than as an object: the host parses
+   * it, so a missing comma is reported as "not valid JSON" instead of arriving as a
+   * shape that fails a type check somewhere further in.
+   */
+  async installPlugin(document: string): Promise<void> {
+    this.set({ pluginBusy: true, pluginError: null });
+    try {
+      await this.invoke(IPC_CHANNELS.pluginInstall, { document });
+      await this.refresh();
+      this.set({ notice: t('plugins.installed') });
+    } catch (e) {
+      this.set({ pluginError: errorMessage(e) });
+    } finally {
+      this.set({ pluginBusy: false });
+    }
+  }
+
+  async setPluginEnabled(pluginId: Identifier, enabled: boolean): Promise<void> {
+    this.set({ pluginBusy: true, pluginError: null });
+    try {
+      await this.invoke(IPC_CHANNELS.pluginEnable, { pluginId, enabled });
+      await this.refresh();
+    } catch (e) {
+      this.set({ pluginError: errorMessage(e) });
+    } finally {
+      this.set({ pluginBusy: false });
+    }
+  }
+
+  async removePlugin(pluginId: Identifier): Promise<void> {
+    this.set({ pluginBusy: true, pluginError: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.pluginRemove, { pluginId }) as { removed: boolean; unbound: number };
+      await this.refresh();
+      this.set({ notice: t('plugins.removed') });
+      // A removal that silently took an agent's route away is the one outcome a person
+      // must be told about; the count comes from the host, not from the local list.
+      if (result.unbound > 0) this.set({ notice: t('plugins.removedUnbound', { n: result.unbound }) });
+    } catch (e) {
+      this.set({ pluginError: errorMessage(e) });
+    } finally {
+      this.set({ pluginBusy: false });
+    }
+  }
+
+  /** Points an agent at a plugin, or back at nothing. */
+  async bindAgentPlugin(agentId: Identifier, pluginId: Identifier | null): Promise<void> {
+    this.set({ pluginBusy: true, pluginError: null });
+    try {
+      await this.invoke(IPC_CHANNELS.pluginBind, { agentId, pluginId });
+      await this.refresh();
+      const plugin = pluginId === null ? null : this.state.plugins.find((p) => p.pluginId === pluginId);
+      this.set({
+        notice: plugin ? t('plugins.bound', { name: plugin.name }) : t('plugins.unbound'),
+      });
+    } catch (e) {
+      this.set({ pluginError: errorMessage(e) });
+    } finally {
+      this.set({ pluginBusy: false });
+    }
   }
 
   async createAgent(displayName: string, persona: string): Promise<void> {

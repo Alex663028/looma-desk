@@ -1,0 +1,382 @@
+// Runs one plugin turn in a separate process.
+//
+// The boundary is a line protocol on stdin and stdout, not a shared library. A
+// plugin that loops, crashes or leaks a handle belongs to a process the host can kill,
+// and a plugin update cannot change how the host runs. Everything the child receives is
+// passed explicitly: it does not inherit a credential-shaped environment variable just
+// because the app happened to be launched with one in scope.
+//
+// Protocol (one JSON object per line):
+//   host -> plugin   {"api":1,"kind":"invoke", ...the turn...}
+//   plugin -> host   {"kind":"delta","text":"..."}                    (zero or more)
+//                    {"kind":"reply","body":"...", ...optional...}    (exactly one)
+//                    {"kind":"error","message":"..."}                 (instead of a reply)
+// The host half-closes stdin after the request so a plugin may read to end of input.
+import { spawn as nodeSpawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { basename } from 'node:path';
+import { tmpdir } from 'node:os';
+import type { Identifier, PluginRecord, UsageEntry } from '../../contracts/domain.ts';
+import type { AgentAdapter, AgentInvocation, AgentReply, CancelToken } from '../adapters/agent-adapter.ts';
+import { estimateAgentInputTokens } from '../adapters/agent-request.ts';
+import { estimateTokens } from '../util.ts';
+import { PLUGIN_PROTOCOL_VERSION } from './manifest.ts';
+
+/** Longest single line accepted from a plugin, so one bad write cannot blow up a parse. */
+const MAX_LINE_BYTES = 64 * 1024;
+/** Stderr is kept only to explain a failure; anything longer is not a diagnosis. */
+const MAX_STDERR_BYTES = 8 * 1024;
+
+export type PluginSpawn = typeof nodeSpawn;
+
+export interface PluginAdapterConfig {
+  record: PluginRecord;
+  /** injectable for tests; defaults to node's own spawn */
+  spawn?: PluginSpawn;
+  /** extra environment for tests; merged over the filtered inherited one */
+  env?: Record<string, string | undefined>;
+}
+
+/**
+ * An adapter failure the engine can classify.
+ *
+ * `code` is the contract the group engine reads to say something a person can act on
+ * ("the provider did not answer in time" rather than a stack of internals), so plugin
+ * failures carry the same codes a model failure does.
+ */
+export class PluginError extends Error {
+  code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'PluginError';
+    this.code = code;
+  }
+}
+
+/**
+ * The environment a plugin may see.
+ *
+ * Not a sandbox: a child process can open any file its user can. What this does buy is
+ * that an API key exported into the launching shell is not silently handed to
+ * third-party code, which is the one thing that turns "install a plugin" into "leak a
+ * key". The filter is by name, so it is a default rather than a guarantee, and the
+ * contract document says so.
+ */
+export function pluginEnvironment(
+  inherited: Record<string, string | undefined> = process.env,
+  extra: Record<string, string | undefined> = {},
+): Record<string, string> {
+  const secretShaped = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|SESSION_ID)/i;
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(inherited)) {
+    if (value === undefined) continue;
+    if (secretShaped.test(name)) continue;
+    env[name] = value;
+  }
+  for (const [name, value] of Object.entries(extra)) {
+    if (value === undefined) delete env[name];
+    else env[name] = value;
+  }
+  env['LOOMA_PLUGIN_PROTOCOL'] = String(PLUGIN_PROTOCOL_VERSION);
+  return env;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+export class PluginAgentAdapter implements AgentAdapter {
+  readonly id: string;
+  readonly record: PluginRecord;
+  private readonly spawnImpl: PluginSpawn;
+  private readonly extraEnv: Record<string, string | undefined>;
+  /**
+   * One entry per in-flight turn, callable to settle it as cancelled.
+   *
+   * Keyed by agent because that is the only handle the coarse `cancel(agentId)` has;
+   * a stop must reach the child process, not just the promise the caller is awaiting.
+   */
+  private readonly inflight = new Map<Identifier, Set<(reason: string) => void>>();
+
+  constructor(config: PluginAdapterConfig) {
+    this.record = config.record;
+    this.id = `plugin:${config.record.pluginId}`;
+    this.spawnImpl = config.spawn ?? nodeSpawn;
+    this.extraEnv = config.env ?? {};
+  }
+
+  capabilities(): string[] {
+    return [...this.record.capabilities];
+  }
+
+  supports(capability: string): boolean {
+    return this.record.capabilities.includes(capability);
+  }
+
+  /** Turns currently running for one agent, for diagnostics. */
+  activeFor(agentId: Identifier): number {
+    return this.inflight.get(agentId)?.size ?? 0;
+  }
+
+  async invoke(request: AgentInvocation, token?: CancelToken): Promise<AgentReply> {
+    // Adopting the token tells the engine its precise cancel landed, so it does not
+    // also fire the agent-wide cancel and kill a same-agent turn in another group.
+    token?.adopt();
+    const payload: Record<string, unknown> = {
+      api: PLUGIN_PROTOCOL_VERSION,
+      kind: 'invoke',
+      agentId: request.agentId,
+      prompt: request.prompt,
+      context: request.context,
+      skills: request.skills,
+      memories: request.memories,
+      remainingTokens: request.remainingTokens,
+      sessionRef: request.sessionRef ?? null,
+      taskId: request.taskId ?? null,
+      promptInContext: request.promptInContext === true,
+    };
+    const child = this.spawnImpl(this.record.command, this.record.args, {
+      cwd: this.record.workdir ?? tmpdir(),
+      env: pluginEnvironment(process.env, this.extraEnv),
+      shell: false,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    let settled = false;
+    let stdoutBytes = 0;
+    let carry = '';
+    let stderr = '';
+
+    return await new Promise<AgentReply>((resolve, reject) => {
+      const cleanup = (): void => {
+        clearTimeout(timer);
+        token?.controller.signal.removeEventListener('abort', onAbort);
+        const set = this.inflight.get(request.agentId);
+        set?.delete(settleCancelled);
+        if (set && set.size === 0) this.inflight.delete(request.agentId);
+      };
+
+      const kill = (): void => {
+        // 'SIGKILL' is not a Windows signal; node maps it to TerminateProcess, which is
+        // the only way to stop a child that ignores the polite one.
+        try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      };
+
+      const fail = (error: PluginError): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        kill();
+        reject(error);
+      };
+
+      const succeed = (reply: AgentReply): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        // The answer is in hand; the process has nothing left to contribute. Waiting for
+        // an exit that may never come would hold the turn open for the whole timeout.
+        kill();
+        resolve(reply);
+      };
+
+      const settleCancelled = (reason: string): void => {
+        fail(new PluginError('cancelled', reason));
+      };
+
+      const onAbort = (): void => settleCancelled('the turn was cancelled');
+      token?.controller.signal.addEventListener('abort', onAbort);
+
+      const timer = setTimeout(() => {
+        fail(new PluginError('timeout', `the plugin did not answer within ${this.record.timeoutMs} ms`));
+      }, this.record.timeoutMs);
+      timer.unref?.();
+
+      const set = this.inflight.get(request.agentId) ?? new Set<(reason: string) => void>();
+      set.add(settleCancelled);
+      this.inflight.set(request.agentId, set);
+
+      const handleLine = (line: string): void => {
+        let message: unknown;
+        try {
+          message = JSON.parse(line);
+        } catch {
+          fail(new PluginError('bad-response', 'the plugin wrote a line that is not JSON'));
+          return;
+        }
+        if (!isPlainObject(message)) {
+          fail(new PluginError('bad-response', 'the plugin wrote a message that is not a JSON object'));
+          return;
+        }
+        const kind = message['kind'];
+        if (kind === 'delta') {
+          const text = message['text'];
+          if (typeof text !== 'string') {
+            fail(new PluginError('bad-response', 'a delta must carry a text string'));
+            return;
+          }
+          // Presentation only: a throwing observer must not fail a turn the plugin
+          // already produced, so the call is guarded here rather than upstream.
+          try { request.onDelta?.(text); } catch { /* ignore */ }
+          return;
+        }
+        if (kind === 'error') {
+          const text = typeof message['message'] === 'string' ? message['message'] : 'the plugin reported an error';
+          fail(new PluginError('plugin', text.slice(0, 300)));
+          return;
+        }
+        if (kind !== 'reply') {
+          // An unknown kind is a protocol violation, not a hint to ignore: a plugin
+          // written against a newer API must be told so instead of half-working.
+          fail(new PluginError('bad-response', `unexpected message kind "${String(kind)}"`));
+          return;
+        }
+        const body = message['body'];
+        if (typeof body !== 'string' || !body.trim()) {
+          fail(new PluginError('bad-response', 'the plugin answered with no text'));
+          return;
+        }
+        const sessionRef = message['sessionRef'];
+        if (sessionRef !== undefined && sessionRef !== null && typeof sessionRef !== 'string') {
+          fail(new PluginError('bad-response', 'sessionRef must be a string when it is given'));
+          return;
+        }
+        if (typeof sessionRef === 'string' && sessionRef && !this.record.capabilities.includes('session:resume')) {
+          // Returning a handle the host will never send back is a manifest that claims
+          // less than the plugin does; refusing names the missing line.
+          fail(new PluginError('configuration', 'the plugin returned a sessionRef without declaring the "session:resume" capability'));
+          return;
+        }
+        const usage = usageOf(message['usage'], request, body);
+        const statusComment = typeof message['statusComment'] === 'string' && message['statusComment'].trim()
+          ? message['statusComment'].trim().slice(0, 200)
+          : null;
+        succeed({
+          body,
+          usage,
+          blocked: message['blocked'] === true,
+          ...(sessionRef ? { sessionRef, resumedFrom: request.sessionRef ?? null } : {}),
+          ...(statusComment ? { statusComment } : {}),
+        });
+      };
+
+      const stdout = child.stdout;
+      const stdin = child.stdin;
+      if (!stdout || !stdin) {
+        fail(new PluginError('configuration', 'the plugin process has no stdio pipes'));
+        return;
+      }
+      stdout.setEncoding('utf8');
+      stdout.on('data', (chunk: string) => {
+        if (settled) return;
+        stdoutBytes += Buffer.byteLength(chunk, 'utf8');
+        if (stdoutBytes > this.record.maxOutputBytes) {
+          fail(new PluginError('bad-response', `the plugin wrote more than ${this.record.maxOutputBytes} bytes`));
+          return;
+        }
+        carry += chunk;
+        for (;;) {
+          const newline = carry.indexOf('\n');
+          if (newline < 0) break;
+          const line = carry.slice(0, newline).replace(/\r$/, '');
+          carry = carry.slice(newline + 1);
+          if (line.trim()) handleLine(line);
+          if (settled) return;
+        }
+        if (carry.length > MAX_LINE_BYTES) {
+          fail(new PluginError('bad-response', `the plugin wrote a line longer than ${MAX_LINE_BYTES} bytes`));
+        }
+      });
+
+      child.stderr?.setEncoding('utf8');
+      child.stderr?.on('data', (chunk: string) => {
+        stderr = (stderr + chunk).slice(-MAX_STDERR_BYTES);
+      });
+
+      child.on('error', (error: Error) => {
+        fail(new PluginError('configuration', `could not start ${basename(this.record.command)}: ${error.message}`));
+      });
+
+      // `close` rather than `exit`: stdout may still hold the reply when the child
+      // exits, and reading the answer after throwing it away is the classic version of
+      // this bug.
+      child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
+        if (settled) return;
+        if (carry.trim()) {
+          handleLine(carry.replace(/\r$/, ''));
+          carry = '';
+          if (settled) return;
+        }
+        const lastLine = stderr.trim().split('\n').filter((line) => line.trim()).pop() ?? '';
+        const why = code === 0 || code === null
+          ? `the plugin exited${signal ? ` on ${signal}` : ''} without answering`
+          : `the plugin exited with code ${code}${lastLine ? `: ${lastLine.slice(0, 200)}` : ''}`;
+        fail(new PluginError('bad-response', why));
+      });
+
+      // A plugin that closes its stdin early is not a failure by itself; the answer may
+      // already be on its way. The error is recorded so the promise is not left
+      // hanging by an unhandled 'error' event.
+      stdin.on('error', () => { /* reported through close/exit */ });
+      stdin.end(`${JSON.stringify(payload)}\n`);
+    });
+  }
+
+  /**
+   * Stops every turn this plugin is running for one agent.
+   *
+   * The engine's coarse stop reaches adapters by agent id; without this, a plugin turn
+   * would keep a child process alive after the person pressed stop.
+   */
+  cancel(agentId: Identifier): void {
+    const set = this.inflight.get(agentId);
+    if (!set) return;
+    for (const settle of [...set]) settle('the turn was cancelled');
+  }
+
+  /** Stops every turn for every agent; used when the plugin is disabled or removed. */
+  killAll(): number {
+    let stopped = 0;
+    for (const set of [...this.inflight.values()]) {
+      for (const settle of [...set]) {
+        settle('the plugin was stopped');
+        stopped += 1;
+      }
+    }
+    return stopped;
+  }
+}
+
+/**
+ * The usage a plugin reports, or an estimate that bills nothing.
+ *
+ * A plugin has no price list here, so an absent usage block must not be filled with
+ * invented money: `cost: 0` with `costEstimated: true` says exactly that.
+ */
+function usageOf(raw: unknown, request: AgentInvocation, body: string): UsageEntry {
+  if (isPlainObject(raw)) {
+    const tokensIn = finiteNumber(raw['tokensIn']);
+    const tokensOut = finiteNumber(raw['tokensOut']);
+    const cost = finiteNumber(raw['cost']);
+    if (tokensIn !== null && tokensOut !== null) {
+      return {
+        tokensIn,
+        tokensOut,
+        cost: cost ?? 0,
+        costEstimated: cost === null,
+      };
+    }
+  }
+  return {
+    tokensIn: estimateAgentInputTokens(request),
+    tokensOut: estimateTokens(body),
+    cost: 0,
+    costEstimated: true,
+  };
+}

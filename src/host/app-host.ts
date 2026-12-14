@@ -35,8 +35,9 @@ import { RuntimeManager } from '../core/agents/runtime-manager.ts';
 import { WorktreeManager, worktreeRootFor } from '../core/agents/worktree-manager.ts';
 import { SessionRefStore } from '../core/conversation/session-refs.ts';
 import { TaskBoard } from '../core/tasks/task-board.ts';
+import { PluginRegistry } from '../core/plugins/plugin-registry.ts';
 import type {
-  AgentSessionRef, AgentStatusLine, TaskDispatch, WorkTask,
+  AgentSessionRef, AgentStatusLine, PluginBinding, PluginRecord, TaskDispatch, WorkTask,
 } from '../contracts/domain.ts';
 import { nodeInstallCandidates, resolveCommand } from '../core/agents/binary-locator.ts';
 import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, chmodSync } from 'node:fs';
@@ -160,6 +161,11 @@ const MUTATING_CHANNELS = new Set<string>([
   IPC_CHANNELS.taskComplete,
   IPC_CHANNELS.taskBlock,
   IPC_CHANNELS.taskUnblock,
+  // Installing, enabling, removing or binding a plugin all change who answers a turn.
+  IPC_CHANNELS.pluginInstall,
+  IPC_CHANNELS.pluginEnable,
+  IPC_CHANNELS.pluginRemove,
+  IPC_CHANNELS.pluginBind,
 ]);
 
 export class AppHost {
@@ -195,6 +201,8 @@ export class AppHost {
   statusLines = new Map<Identifier, AgentStatusLine>();
   /** tasks and their dispatches; see task-board.ts */
   tasks: TaskBoard;
+  /** installed adapter plugins and the agents they answer for; see plugins/ */
+  plugins: PluginRegistry;
   /** directories searched for node/npm before PATH; persisted beside the database */
   toolchainDirs: string[];
   /** path of the state database, used to locate the toolchain settings file */
@@ -269,10 +277,14 @@ export class AppHost {
         return binding ? this.registry.findModel(binding.providerId, binding.model)?.maxOutputTokens : undefined;
       },
     });
+    this.plugins = new PluginRegistry({ clock: this.clock });
     const mock = new MockAgentAdapter();
     this.adapter = config.adapter ?? new RoutingAgentAdapter({
       fallback: mock,
-      selectFor: (agentId) => (this.bindings.has(agentId) ? this.modelAdapter : null),
+      // A bound, enabled plugin answers first: that is what installing an adapter
+      // means. Everything else keeps the old route, so an agent with no plugin is
+      // unaffected by the plugin surface existing at all.
+      selectFor: (agentId) => this.plugins.adapterFor(agentId) ?? (this.bindings.has(agentId) ? this.modelAdapter : null),
     });
     this.roster = new AgentRoster(this.sink);
     this.ledger = new BudgetLedger();
@@ -560,6 +572,17 @@ export class AppHost {
       'task_dispatches',
       [...this.tasks.dispatches.values()].map((dispatch) => ({ id: dispatch.id, data: dispatch })),
       (data) => ({ kind: (data as TaskDispatch).taskId }),
+    );
+    w.write(
+      'plugins',
+      this.plugins.exportRecords().map((record) => ({ id: record.pluginId, data: record })),
+      () => ({ kind: 'plugin' }),
+    );
+    // The row id is the agent id: one agent is answered by at most one plugin.
+    w.write(
+      'plugin_bindings',
+      this.plugins.exportBindings().map((binding) => ({ id: binding.agentId, data: binding })),
+      () => ({ kind: 'plugin-binding' }),
     );
   }
 
@@ -912,6 +935,27 @@ export class AppHost {
         ...(usable ? { fallback: usable } : {}),
       });
     }
+    // Plugins are revalidated on the way in: a stored manifest that today's rules would
+    // refuse must not start a process just because an older build wrote the row.
+    // Bindings to a dropped plugin, or to an agent that no longer exists, go with it.
+    const pluginRows = this.db.entries<PluginRecord>('plugins');
+    const pluginBindingRows = this.db.entries<PluginBinding>('plugin_bindings');
+    const restoredPlugins = this.plugins.restore(
+      pluginRows.map((row) => row.data),
+      pluginBindingRows.map((row) => row.data),
+      { agentExists: (agentId) => this.roster.get(agentId) !== undefined },
+    );
+    // Adopt every on-disk id, including the rows validation dropped, so the next save
+    // deletes exactly what is no longer live instead of resurrecting it.
+    this.writer.adopt('plugins', pluginRows.map((row) => row.id));
+    this.writer.adopt('plugin_bindings', pluginBindingRows.map((row) => row.id));
+    if (restoredPlugins.records < pluginRows.length || restoredPlugins.bindings < pluginBindingRows.length) {
+      this.log(
+        'plugins pruned',
+        `${pluginRows.length - restoredPlugins.records} invalid plugins, ${pluginBindingRows.length - restoredPlugins.bindings} orphan bindings`,
+      );
+    }
+    n += restoredPlugins.records;
     // Worktree rows are adopted even when stale on disk: the record is still the
     // only way the person can see and remove it from the interface.
     const worktreeRows = this.db.entries<ReturnType<WorktreeManager['export']>[number]>('worktrees');
@@ -947,6 +991,9 @@ export class AppHost {
   }
 
   close(): void {
+    // A plugin turn owns a child process; closing the database under a running child
+    // would leave it writing into nothing. Stop them first.
+    this.plugins.close();
     this.db.close();
   }
 

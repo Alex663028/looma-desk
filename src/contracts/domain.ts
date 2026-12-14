@@ -448,3 +448,57 @@ export interface Trigger {
   runs: number;
   createdAt: Timestamp;
 }
+
+// ---------------------------------------------------------------------------
+// Adapter plugins
+// ---------------------------------------------------------------------------
+
+/**
+ * The part of a plugin declaration the host validates and then holds itself to.
+ *
+ * Kept apart from `PluginRecord` because a manifest is what a person writes and a
+ * record is what the app stores: parsing decides the manifest, the registry owns the
+ * lifecycle. Every field here is named in the plugin contract document, and a field
+ * the host does not understand is ignored rather than trusted.
+ */
+export interface PluginManifestFields {
+  pluginId: Identifier;
+  name: string;
+  version: string;
+  /** the host API version this plugin was written against */
+  api: number;
+  /** absolute path of the executable; a bare name would depend on PATH order */
+  command: string;
+  args: string[];
+  /** absolute working directory, or null to use a private temporary one */
+  workdir: string | null;
+  /** declared capabilities, from the host's closed list */
+  capabilities: string[];
+  timeoutMs: number;
+  maxOutputBytes: number;
+}
+
+/**
+ * An installed plugin, as the interface shows it.
+ *
+ * `command` and `args` are part of what the person is trusting, so they cross the IPC
+ * line: an "enabled extension" whose executable nobody can see is a permission
+ * granted to something invisible.
+ */
+export interface PluginRecord extends PluginManifestFields {
+  enabled: boolean;
+  installedAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+/**
+ * Which agent a plugin answers for.
+ *
+ * Separate from the record so one plugin can serve several agents, and so removing a
+ * plugin cannot leave an agent silently pointed at nothing.
+ */
+export interface PluginBinding {
+  agentId: Identifier;
+  pluginId: Identifier;
+  boundAt: Timestamp;
+}

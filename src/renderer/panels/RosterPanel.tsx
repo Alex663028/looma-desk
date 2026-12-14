@@ -1,5 +1,5 @@
 import React from 'react';
-import type { Agent, AgentWorktree, Identifier } from '../../contracts/domain.ts';
+import type { Agent, AgentWorktree, Identifier, PluginBinding, PluginRecord } from '../../contracts/domain.ts';
 import type { WorktreePeek } from '../state/app-store.ts';
 import { Badge, Button, Card, EmptyState, ErrorBanner, Field, Toolbar } from '../components/primitives.tsx';
 import { formatAgentState, toneForAgentState, formatRelativeTime } from '../view-model/format.ts';
@@ -14,6 +14,14 @@ export function RosterPanel({
   worktreeBusy,
   worktreeError,
   changes,
+  plugins,
+  pluginBindings,
+  pluginBusy,
+  pluginError,
+  onInstallPlugin,
+  onSetPluginEnabled,
+  onRemovePlugin,
+  onBindPlugin,
   onCreate,
   onCreateWorktree,
   onRemoveWorktree,
@@ -36,6 +44,15 @@ export function RosterPanel({
     onOpenFile: (worktreeId: Identifier, file: string, staged: boolean) => void;
     onClose: () => void;
   };
+  /** installed adapter plugins and the agents they answer for */
+  plugins: PluginRecord[];
+  pluginBindings: PluginBinding[];
+  pluginBusy: boolean;
+  pluginError: string | null;
+  onInstallPlugin: (document: string) => void;
+  onSetPluginEnabled: (pluginId: Identifier, enabled: boolean) => void;
+  onRemovePlugin: (pluginId: Identifier) => void;
+  onBindPlugin: (agentId: Identifier, pluginId: Identifier | null) => void;
   onCreate: (displayName: string, persona: string) => void;
   onCreateWorktree: (agentId: Identifier, repoPath: string) => void;
   onRemoveWorktree: (worktreeId: Identifier) => void;
@@ -44,6 +61,7 @@ export function RosterPanel({
   const [persona, setPersona] = React.useState('');
   const [worktreeAgent, setWorktreeAgent] = React.useState('');
   const [repoPath, setRepoPath] = React.useState('');
+  const [manifest, setManifest] = React.useState('');
   const active = agents.filter((a) => a.state !== 'archived');
 
   function submit(e: React.FormEvent): void {
@@ -64,6 +82,29 @@ export function RosterPanel({
     return agents.find((a) => a.id === id)?.displayName ?? id;
   }
 
+  function boundPlugin(agentId: Identifier): Identifier | null {
+    return pluginBindings.find((b) => b.agentId === agentId)?.pluginId ?? null;
+  }
+
+  /**
+   * The routes this agent may be sent to.
+   *
+   * The plugin it is already bound to is always listed, even when it is disabled: a
+   * select whose value is missing from its options renders blank, and the person would
+   * read "no route" where the host still holds one.
+   */
+  function routeOptions(agentId: Identifier): PluginRecord[] {
+    const bound = boundPlugin(agentId);
+    return plugins.filter((p) => p.enabled || p.pluginId === bound);
+  }
+
+  function submitPlugin(e: React.FormEvent): void {
+    e.preventDefault();
+    if (!manifest.trim()) return;
+    onInstallPlugin(manifest);
+    setManifest('');
+  }
+
   return (
     <div className="panel">
       <Card title={t('agents.title')} meta={<span>{t('agents.activeCount', { n: active.length })}</span>}>
@@ -78,6 +119,23 @@ export function RosterPanel({
                   <span className="row__sub">{a.persona || t('agents.noPersona')}</span>
                 </div>
                 <div className="row__side">
+                  {/* Which adapter answers for this agent. Empty means the agent keeps
+                      its model binding (or the offline stand-in), so this select never
+                      has to invent a "default plugin". */}
+                  <select
+                    className="input input--compact"
+                    aria-label={t('agents.route')}
+                    value={boundPlugin(a.id) ?? ''}
+                    disabled={pluginBusy || plugins.length === 0}
+                    onChange={(e) => onBindPlugin(a.id, e.target.value || null)}
+                  >
+                    <option value="">{t('agents.routeDefault')}</option>
+                    {routeOptions(a.id).map((p) => (
+                      <option key={p.pluginId} value={p.pluginId}>
+                        {p.enabled ? p.name : `${p.name} (${t('plugins.disabled')})`}
+                      </option>
+                    ))}
+                  </select>
                   {/* Two badges on purpose: "working" is live work, not a
                       configured state, and hiding the configured state would
                       make a paused agent look like it had just been resumed. */}
@@ -199,6 +257,74 @@ export function RosterPanel({
                   </li>
                 )}
               </React.Fragment>
+            ))}
+          </ul>
+        )}
+      </Card>
+
+      <Card
+        title={t('plugins.title')}
+        meta={<span>{t('plugins.count', { n: plugins.length })}</span>}
+      >
+        <p className="hint">{t('plugins.hint')}</p>
+        <form onSubmit={submitPlugin} className="form">
+          <Field label={t('plugins.document')} hint={t('plugins.documentHint')}>
+            <textarea
+              className="input input--area input--code"
+              value={manifest}
+              onChange={(e) => setManifest(e.target.value)}
+              placeholder={t('plugins.documentPlaceholder')}
+              rows={5}
+              spellCheck={false}
+            />
+          </Field>
+          <Toolbar>
+            <Button
+              variant="primary"
+              type="submit"
+              disabled={pluginBusy || manifest.trim().length === 0}
+            >
+              {pluginBusy ? t('plugins.installing') : t('plugins.install')}
+            </Button>
+          </Toolbar>
+        </form>
+        {pluginError && <ErrorBanner message={pluginError} />}
+        {plugins.length === 0 ? (
+          <EmptyState title={t('plugins.empty.title')} hint={t('plugins.empty.hint')} />
+        ) : (
+          <ul className="rows">
+            {plugins.map((p) => (
+              <li className="row" key={p.pluginId}>
+                <div className="row__main">
+                  <span className="row__name">{p.name}</span>
+                  {/* The executable is part of what the person trusted when they
+                      installed it, so it stays visible instead of living in settings. */}
+                  <span className="row__sub mono" title={`${p.command} ${p.args.join(' ')}`.trim()}>
+                    {p.pluginId} · v{p.version} · {p.command}
+                  </span>
+                </div>
+                <div className="row__side">
+                  <Badge tone={p.enabled ? 'active' : 'attention'}>
+                    {p.enabled ? t('plugins.enabled') : t('plugins.disabled')}
+                  </Badge>
+                  <span className="row__meta">{t('plugins.timeout', { n: p.timeoutMs })}</span>
+                  <Button
+                    variant="ghost"
+                    disabled={pluginBusy}
+                    onClick={() => onSetPluginEnabled(p.pluginId, !p.enabled)}
+                  >
+                    {p.enabled ? t('plugins.disable') : t('plugins.enable')}
+                  </Button>
+                  <Button
+                    variant="danger"
+                    disabled={pluginBusy}
+                    title={t('plugins.removeHint')}
+                    onClick={() => onRemovePlugin(p.pluginId)}
+                  >
+                    {t('plugins.remove')}
+                  </Button>
+                </div>
+              </li>
             ))}
           </ul>
         )}

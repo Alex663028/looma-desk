@@ -17,6 +17,8 @@ import type {
   WorktreeStatusView,
   TaskDispatch,
   WorkTask,
+  PluginRecord,
+  PluginBinding,
 } from './domain.ts';
 
 export const IPC_CHANNELS = {
@@ -99,6 +101,15 @@ export const IPC_CHANNELS = {
   // Read-only: what an isolated worktree holds, and the text of one change.
   worktreeStatus: 'looma:worktree.status',
   worktreeDiff: 'looma:worktree.diff',
+  // Adapter plugins: separate processes that answer a turn over a documented
+  // protocol. Listing is read-only; the other four change who answers for an agent.
+  pluginList: 'looma:plugin.list',
+  pluginInstall: 'looma:plugin.install',
+  pluginEnable: 'looma:plugin.enable',
+  pluginRemove: 'looma:plugin.remove',
+  // Points one agent at one plugin (or at nothing). A route, not an agent property:
+  // the agent keeps its model binding and falls back to it when the plugin is off.
+  pluginBind: 'looma:plugin.bind',
   // The catalog of installable agent CLIs.
   agentCatalogList: 'looma:catalog.list',
   agentCatalogInstall: 'looma:catalog.install',
@@ -253,6 +264,13 @@ export interface IpcRequestMap {
   'looma:worktree.remove': { worktreeId: Identifier };
   'looma:worktree.status': { worktreeId: Identifier };
   'looma:worktree.diff': { worktreeId: Identifier; file?: string | null; staged?: boolean };
+  'looma:plugin.list': undefined;
+  // The manifest as text, the same way a skill document is installed: the host parses
+  // it, so a malformed paste is reported as a problem with a line rather than a crash.
+  'looma:plugin.install': { document: string };
+  'looma:plugin.enable': { pluginId: Identifier; enabled: boolean };
+  'looma:plugin.remove': { pluginId: Identifier };
+  'looma:plugin.bind': { agentId: Identifier; pluginId: Identifier | null };
   'looma:catalog.list': undefined;
   'looma:catalog.install': { id: string };
   'looma:catalog.update': { id: string };
@@ -366,6 +384,14 @@ export interface IpcResponseMap {
   'looma:worktree.remove': { removed: boolean };
   'looma:worktree.status': WorktreeStatusView;
   'looma:worktree.diff': WorktreeDiffView;
+  // Both halves in one answer: the panel asks "what is installed and who is routed to
+  // it" in one question, and two calls could disagree in between.
+  'looma:plugin.list': { plugins: PluginRecord[]; bindings: PluginBinding[] };
+  'looma:plugin.install': PluginRecord;
+  'looma:plugin.enable': PluginRecord;
+  /** `unbound` counts the agents that were pointing at it and no longer are. */
+  'looma:plugin.remove': { removed: boolean; unbound: number };
+  'looma:plugin.bind': { agentId: Identifier; pluginId: Identifier | null };
   'looma:catalog.list': {
     entries: {
       id: string; name: string; publisher: string; description: string;

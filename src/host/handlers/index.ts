@@ -11,6 +11,7 @@ import { modelHandlers } from './models.ts';
 import { remoteHandlers } from './remote.ts';
 import { worktreesHandlers } from './worktrees.ts';
 import { tasksHandlers } from './tasks.ts';
+import { pluginsHandlers } from './plugins.ts';
 import { mergeHandlers, type ChannelHandler } from './registry.ts';
 
 let table: Map<string, ChannelHandler> | null = null;
@@ -32,6 +33,7 @@ export function channelHandlers(): Map<string, ChannelHandler> {
     agentsHandlers,
     worktreesHandlers,
     tasksHandlers,
+    pluginsHandlers,
   );
   return table;
 }

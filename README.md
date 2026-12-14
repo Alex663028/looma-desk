@@ -46,6 +46,7 @@ pnpm run verify            # compliance + runtime + tests + 5 typechecks + icon
 | F1 multiple agents — roster, states, budgets, export/import | implemented + tested + UI |
 | F2 group chat — turn policies, idempotent send, hard budget stop | implemented + tested + UI |
 | F3 skills — parse, install, version, scope, inject | implemented + tested + UI |
+| Adapter plugins — separate process per turn, manifest contract, per-agent routing | implemented + tested + UI (management and routing; a plugin is isolated by process, not sandboxed) |
 | Agent store — install/update/remove external agent CLIs, private Node runtime | implemented + tested + UI (management only; not an inference backend) |
 | F4 memory — 4 scopes, retrieval, injection audit, forget | implemented + tested + UI |
 | F5 remote access — pairing, device trust, permission gate, audit, time-limited send grant | implemented + tested + UI |
@@ -64,6 +65,7 @@ pnpm run verify            # compliance + runtime + tests + 5 typechecks + icon
 | Path | Purpose |
 |---|---|
 | `docs/spec/FUNCTIONAL-SPEC.md` | **Frozen** capability specification — the clean-room boundary |
+| `docs/spec/PLUGIN-PROTOCOL.md` | Adapter plugin contract: manifest, wire protocol, limits, lifecycle |
 | `docs/compliance/` | Clean-room record + gate rules |
 | `scripts/compliance-check.mjs` | Forbidden-identifier and dependency-license gate |
 | `src/contracts/` | Domain types, events, narrow IPC contract |

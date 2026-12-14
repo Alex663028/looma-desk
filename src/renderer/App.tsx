@@ -375,6 +375,14 @@ export function App(): React.ReactElement {
               onCreate={(n, p) => { void store.createAgent(n, p); }}
               onCreateWorktree={(id, path) => { void store.createWorktree(id, path); }}
               onRemoveWorktree={(id) => { void store.removeWorktree(id); }}
+              plugins={state.plugins}
+              pluginBindings={state.pluginBindings}
+              pluginBusy={state.pluginBusy}
+              pluginError={state.pluginError}
+              onInstallPlugin={(document) => { void store.installPlugin(document); }}
+              onSetPluginEnabled={(id, enabled) => { void store.setPluginEnabled(id, enabled); }}
+              onRemovePlugin={(id) => { void store.removePlugin(id); }}
+              onBindPlugin={(agentId, pluginId) => { void store.bindAgentPlugin(agentId, pluginId); }}
             />
           ) : pane === 'store' ? (
             <AgentsStorePanel
