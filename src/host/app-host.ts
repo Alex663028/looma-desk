@@ -35,9 +35,10 @@ import { RuntimeManager } from '../core/agents/runtime-manager.ts';
 import { WorktreeManager, worktreeRootFor } from '../core/agents/worktree-manager.ts';
 import { SessionRefStore } from '../core/conversation/session-refs.ts';
 import { TaskBoard } from '../core/tasks/task-board.ts';
+import { MAX_PAYLOAD, TriggerStore } from '../core/triggers/trigger-store.ts';
 import { PluginRegistry } from '../core/plugins/plugin-registry.ts';
 import type {
-  AgentSessionRef, AgentStatusLine, PluginBinding, PluginRecord, TaskDispatch, WorkTask,
+  AgentSessionRef, AgentStatusLine, PluginBinding, PluginRecord, TaskDispatch, Trigger, WorkTask,
 } from '../contracts/domain.ts';
 import { nodeInstallCandidates, resolveCommand } from '../core/agents/binary-locator.ts';
 import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, chmodSync } from 'node:fs';
@@ -161,6 +162,11 @@ const MUTATING_CHANNELS = new Set<string>([
   IPC_CHANNELS.taskComplete,
   IPC_CHANNELS.taskBlock,
   IPC_CHANNELS.taskUnblock,
+  // A trigger decides what runs on its own, so every edit to one is committed at once.
+  IPC_CHANNELS.triggerCreate,
+  IPC_CHANNELS.triggerUpdate,
+  IPC_CHANNELS.triggerRemove,
+  IPC_CHANNELS.triggerRun,
   // Installing, enabling, removing or binding a plugin all change who answers a turn.
   IPC_CHANNELS.pluginInstall,
   IPC_CHANNELS.pluginEnable,
@@ -201,6 +207,17 @@ export class AppHost {
   statusLines = new Map<Identifier, AgentStatusLine>();
   /** tasks and their dispatches; see task-board.ts */
   tasks: TaskBoard;
+  /** scheduled and webhook entry points; see triggers/trigger-store.ts */
+  triggers: TriggerStore;
+  /**
+   * The scheduler's timer, when one is running.
+   *
+   * Owned here rather than in the entry point so `close()` can always stop it: a tick
+   * firing after the database closed writes into nothing and fails where nobody looks.
+   */
+  private triggerTimer: ReturnType<typeof setInterval> | null = null;
+  /** true while a tick is walking the due list, so a slow round cannot overlap it */
+  private ticking = false;
   /** installed adapter plugins and the agents they answer for; see plugins/ */
   plugins: PluginRegistry;
   /** directories searched for node/npm before PATH; persisted beside the database */
@@ -290,6 +307,7 @@ export class AppHost {
     this.ledger = new BudgetLedger();
     this.sessionRefs = new SessionRefStore(this.clock);
     this.tasks = new TaskBoard({ clock: this.clock });
+    this.triggers = new TriggerStore({ clock: this.clock });
     this.engine = new GroupEngine({
       adapter: this.adapter,
       ledger: this.ledger,
@@ -398,6 +416,136 @@ export class AppHost {
       detail: result.stopDetail ?? null,
       messages: result.messages,
     };
+  }
+
+  /**
+   * Runs one trigger: posts its instruction and runs a round on the group.
+   *
+   * A round already in flight is reported as `busy` rather than thrown: a schedule
+   * colliding with a person typing is the normal case, not an error, and the trigger
+   * keeps its slot so it fires as soon as the group is free. Everything else that goes
+   * wrong is recorded on the trigger — after enough consecutive failures the store
+   * pauses it, which is the only way a schedule that can never work stops asking.
+   *
+   * Never throws for a failed round: the caller gets the reason, and the state change
+   * is already committed. It throws only when the id names nothing.
+   */
+  async fireTrigger(triggerId: Identifier, payload: string | null = null): Promise<{
+    trigger: Trigger;
+    /** `completed`, the engine's own stop reason, `busy`, or `failed` */
+    reason: string;
+    detail: string | null;
+    messages: Message[];
+  }> {
+    const trigger = this.triggers.require(triggerId);
+    const at = this.clock();
+    const text = (payload ?? '').trim();
+    const body = text
+      // A caller's own text is data, not an instruction, so it is marked as such: a
+      // webhook that forwards someone else's message must not be able to rewrite the
+      // trigger's standing instruction by prefixing it.
+      ? `${trigger.prompt}\n\n[external payload]\n${text.slice(0, MAX_PAYLOAD)}`
+      : trigger.prompt;
+    if (!this.engine.groups.has(trigger.groupId)) {
+      const after = this.triggers.recordRun(triggerId, {
+        at,
+        error: 'the conversation this trigger posts to no longer exists',
+      });
+      this.persistTriggerState();
+      return { trigger: after, reason: 'failed', detail: after.lastError, messages: [] };
+    }
+    try {
+      const result = await this.engine.runRound(
+        trigger.groupId,
+        // The attempt number is part of the key: two firings inside the same
+        // millisecond would otherwise share an idempotency key and the second would be
+        // answered from the first one's stored message without asking anyone.
+        { eventId: `trigger::${trigger.id}::${trigger.runs + 1}::${at}`, author: { kind: 'human' }, body },
+        {},
+      );
+      const answered = result.messages.some((m) => m.author.kind === 'agent');
+      const failure = result.stopReason !== 'completed'
+        ? result.stopDetail ?? `the round ended: ${result.stopReason}`
+        : answered ? null : 'no agent answered';
+      const after = this.triggers.recordRun(triggerId, { at, error: failure });
+      this.persistTriggerState();
+      return {
+        trigger: after,
+        reason: failure === null ? 'completed' : result.stopReason,
+        detail: result.stopDetail ?? null,
+        messages: result.messages,
+      };
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (/a round is already running for this group/.test(message)) {
+        // No state change at all: the slot stays due, and the next tick retries it.
+        return { trigger: this.triggers.require(triggerId), reason: 'busy', detail: null, messages: [] };
+      }
+      const after = this.triggers.recordRun(triggerId, { at, error: message });
+      this.persistTriggerState();
+      return { trigger: after, reason: 'failed', detail: message, messages: [] };
+    }
+  }
+
+  /**
+   * Fires every trigger whose slot has come due.
+   *
+   * Sequential on purpose: two triggers on the same group would otherwise race for the
+   * round lock, and the second would be reported as `busy` for no reason a person could
+   * see. A trigger that is busy is left due and retried on the next tick.
+   */
+  async tickTriggers(at: number = this.clock()): Promise<{ triggerId: Identifier; reason: string }[]> {
+    if (this.ticking) return [];
+    this.ticking = true;
+    const out: { triggerId: Identifier; reason: string }[] = [];
+    try {
+      for (const trigger of this.triggers.due(at)) {
+        const result = await this.fireTrigger(trigger.id);
+        out.push({ triggerId: trigger.id, reason: result.reason });
+      }
+    } finally {
+      this.ticking = false;
+    }
+    return out;
+  }
+
+  /**
+   * Starts the schedule. Call after `restore()`, from whichever entry point is running
+   * the host.
+   *
+   * The timer is unref'd so a headless run that forgot to close the host still exits:
+   * a background tick is a convenience, never a reason to keep the process alive.
+   */
+  startTriggers(everyMs = 15_000): void {
+    if (this.triggerTimer) return;
+    const timer = setInterval(() => {
+      this.tickTriggers().catch((e: unknown) => {
+        this.errors.push(`trigger tick failed: ${e instanceof Error ? e.message : String(e)}`);
+      });
+    }, Math.max(1_000, everyMs));
+    timer.unref?.();
+    this.triggerTimer = timer;
+  }
+
+  stopTriggers(): void {
+    if (!this.triggerTimer) return;
+    clearInterval(this.triggerTimer);
+    this.triggerTimer = null;
+  }
+
+  /**
+   * Commits a trigger's new state.
+   *
+   * A firing does not go through `dispatch()`, so nothing else would save it: without
+   * this, a trigger that just paused itself would come back unpaused after a restart
+   * and fail three more times.
+   */
+  private persistTriggerState(): void {
+    try {
+      this.save();
+    } catch (e) {
+      this.errors.push(`persist after trigger failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   /** The last reported status line for every agent that has one. */
@@ -572,6 +720,13 @@ export class AppHost {
       'task_dispatches',
       [...this.tasks.dispatches.values()].map((dispatch) => ({ id: dispatch.id, data: dispatch })),
       (data) => ({ kind: (data as TaskDispatch).taskId }),
+    );
+    // The row holds a digest, never the webhook secret: an export or a backup of this
+    // table cannot be replayed against the endpoint.
+    w.write(
+      'triggers',
+      this.triggers.list().map((trigger) => ({ id: trigger.id, data: trigger })),
+      (data) => ({ kind: (data as Trigger).groupId }),
     );
     w.write(
       'plugins',
@@ -987,10 +1142,23 @@ export class AppHost {
     this.writer.adopt('tasks', taskRows.map((row) => row.id));
     this.writer.adopt('task_dispatches', dispatchRows.map((row) => row.id));
     n += restoredTasks;
+    // Triggers are revalidated under today's rules, and a schedule whose slot passed
+    // while the app was closed moves to its next future window instead of firing for
+    // a window nobody waited for.
+    const triggerRows = this.db.entries<Trigger>('triggers');
+    const restoredTriggers = this.triggers.restore(triggerRows.map((row) => row.data));
+    this.writer.adopt('triggers', triggerRows.map((row) => row.id));
+    if (restoredTriggers < triggerRows.length) {
+      this.log('triggers pruned', `${triggerRows.length - restoredTriggers} invalid rows`);
+    }
+    n += restoredTriggers;
     return n;
   }
 
   close(): void {
+    // The scheduler is the first thing to stop: a tick that starts after the database
+    // closed writes into nothing, and a pending tick keeps a headless run alive.
+    this.stopTriggers();
     // A plugin turn owns a child process; closing the database under a running child
     // would leave it writing into nothing. Stop them first.
     this.plugins.close();

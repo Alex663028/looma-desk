@@ -83,6 +83,9 @@ const host = new AppHost({
   log: (step, detail) => console.log(`[catalog] ${step}${detail ? ` ${detail}` : ''}`),
 });
 host.restore();
+// Schedules start with the host, not with the window: a headless run and a desktop
+// run must fire the same triggers on the same cadence.
+host.startTriggers();
 
 // A fresh token each launch: a stale one cannot be replayed across restarts.
 const localToken = generateLocalToken();

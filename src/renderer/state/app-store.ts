@@ -3,7 +3,7 @@
 import type {
   Agent, AgentWorktree, Group, GroupBudget, Message, Skill, MemoryRecord, AuditRecord, TrustedDevice,
   Identifier, UsageEntry, AgentModelBinding, WorktreeDiffView, WorktreeStatusView,
-  PluginRecord, PluginBinding,
+  PluginRecord, PluginBinding, Trigger,
 } from '../../contracts/domain.ts';
 import type { IpcChannel, ToolchainStatus, UsageSummary } from '../../contracts/ipc.ts';
 import { IPC_CHANNELS } from '../../contracts/ipc.ts';
@@ -136,6 +136,11 @@ export interface AppState {
   pluginBusy: boolean;
   /** the plugin form's last failure; kept off the page-wide banner */
   pluginError: string | null;
+  /** schedules and webhooks that start a round on their own */
+  triggers: Trigger[];
+  triggerBusy: boolean;
+  /** the trigger form's last failure; kept off the page-wide banner */
+  triggerError: string | null;
   /** installable agent CLIs and their local state; loaded on demand */
   catalog: CatalogEntry[];
   catalogError: string | null;
@@ -203,6 +208,9 @@ export const INITIAL_STATE: AppState = {
   pluginBindings: [],
   pluginBusy: false,
   pluginError: null,
+  triggers: [],
+  triggerBusy: false,
+  triggerError: null,
   catalog: [],
   catalogError: null,
   catalogBusyId: null,
@@ -472,7 +480,7 @@ export class AppStore {
 
   async refresh(): Promise<void> {
     try {
-      const [agents, groups, skills, memories, usage, remote, providers, models, presets, devices, worktrees, plugins] = await Promise.all([
+      const [agents, groups, skills, memories, usage, remote, providers, models, presets, devices, worktrees, plugins, triggers] = await Promise.all([
         this.invoke(IPC_CHANNELS.agentList, undefined),
         this.invoke(IPC_CHANNELS.groupList, undefined),
         this.invoke(IPC_CHANNELS.skillList, undefined),
@@ -490,6 +498,7 @@ export class AppStore {
           .catch(() => ({ devices: [] })),
         this.invoke(IPC_CHANNELS.worktreeList, undefined),
         this.invoke(IPC_CHANNELS.pluginList, undefined),
+        this.invoke(IPC_CHANNELS.triggerList, undefined),
       ]);
       const groupList = groups as Group[];
       const selected = this.state.selectedGroupId ?? groupList[0]?.id ?? null;
@@ -513,6 +522,10 @@ export class AppStore {
       // channel must leave the rest of the page standing. Throwing here was caught
       // one level up, so the whole store landed empty and `ready` still said true.
       const pluginPayload = (plugins ?? {}) as { plugins?: PluginRecord[]; bindings?: PluginBinding[] };
+      // A host that does not answer the trigger channel must leave the rest of the page
+      // standing, for the same reason the plugin payload degrades: one missing list is
+      // not a reason to blank the interface and still call it ready.
+      const triggerPayload = Array.isArray(triggers) ? triggers as Trigger[] : [];
       this.set({
         ready: true,
         error: null,
@@ -535,6 +548,7 @@ export class AppStore {
         worktrees: worktrees as AgentWorktree[],
         plugins: pluginPayload.plugins ?? [],
         pluginBindings: pluginPayload.bindings ?? [],
+        triggers: triggerPayload,
       });
     } catch (e) {
       this.set({ error: e instanceof Error ? e.message : String(e), ready: true });
@@ -809,6 +823,79 @@ export class AppStore {
       this.set({ pluginError: errorMessage(e) });
     } finally {
       this.set({ pluginBusy: false });
+    }
+  }
+
+  /**
+   * Creates a trigger.
+   *
+   * The reply is returned rather than only stored: a webhook secret exists in the clear
+   * exactly once, and the card has to show it in the same interaction that created it.
+   */
+  async createTrigger(input: {
+    groupId: Identifier; prompt: string; kind: 'interval' | 'webhook'; intervalMs?: number;
+  }): Promise<{ ok: boolean; secret: string | null; hookPath: string; detail: string }> {
+    this.set({ triggerBusy: true, triggerError: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.triggerCreate, input) as
+        { trigger: Trigger; secret: string | null; hookPath: string };
+      await this.refresh();
+      this.set({ notice: t('triggers.created') });
+      return { ok: true, secret: result.secret, hookPath: result.hookPath, detail: '' };
+    } catch (e) {
+      const detail = errorMessage(e);
+      this.set({ triggerError: detail });
+      return { ok: false, secret: null, hookPath: '', detail };
+    } finally {
+      this.set({ triggerBusy: false });
+    }
+  }
+
+  async setTriggerEnabled(triggerId: Identifier, enabled: boolean): Promise<void> {
+    this.set({ triggerBusy: true, triggerError: null });
+    try {
+      await this.invoke(IPC_CHANNELS.triggerUpdate, { triggerId, enabled });
+      await this.refresh();
+    } catch (e) {
+      this.set({ triggerError: errorMessage(e) });
+    } finally {
+      this.set({ triggerBusy: false });
+    }
+  }
+
+  async removeTrigger(triggerId: Identifier): Promise<void> {
+    this.set({ triggerBusy: true, triggerError: null });
+    try {
+      await this.invoke(IPC_CHANNELS.triggerRemove, { triggerId });
+      await this.refresh();
+      this.set({ notice: t('triggers.removed') });
+    } catch (e) {
+      this.set({ triggerError: errorMessage(e) });
+    } finally {
+      this.set({ triggerBusy: false });
+    }
+  }
+
+  /**
+   * Fires one trigger by hand.
+   *
+   * A round already running is reported as a wait, not as a failure: the host keeps the
+   * trigger's slot and the scheduler will fire it as soon as the group is free.
+   */
+  async runTrigger(triggerId: Identifier): Promise<void> {
+    this.set({ triggerBusy: true, triggerError: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.triggerRun, { triggerId }) as {
+        reason: string; detail: string | null; trigger: Trigger;
+      };
+      await this.refresh();
+      if (result.reason === 'busy') this.set({ notice: t('triggers.deferred') });
+      else if (result.reason === 'completed') this.set({ notice: t('triggers.ran') });
+      else this.set({ triggerError: result.detail ?? result.reason });
+    } catch (e) {
+      this.set({ triggerError: errorMessage(e) });
+    } finally {
+      this.set({ triggerBusy: false });
     }
   }
 

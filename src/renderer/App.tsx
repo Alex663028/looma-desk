@@ -478,7 +478,16 @@ export function App(): React.ReactElement {
               onStartPairing={() => { void store.showPairing(); }}
             />
           ) : pane === 'settings' ? (
-            <SettingsPanel state={state} onNotify={notify} onExport={() => store.exportData()} />
+            <SettingsPanel
+              state={state}
+              now={now}
+              onNotify={notify}
+              onExport={() => store.exportData()}
+              onCreateTrigger={(input) => store.createTrigger(input)}
+              onSetTriggerEnabled={(triggerId, enabled) => store.setTriggerEnabled(triggerId, enabled)}
+              onRemoveTrigger={(triggerId) => store.removeTrigger(triggerId)}
+              onRunTrigger={(triggerId) => store.runTrigger(triggerId)}
+            />
           ) : (
             <UsagePanel usage={state.usage} byGroup={state.usageByGroup} groups={state.groups} />
           )}

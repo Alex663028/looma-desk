@@ -428,8 +428,10 @@ export type TriggerKind = 'interval' | 'webhook';
 /**
  * Something that starts a round without a person typing.
  *
- * `secret` is only meaningful for a webhook trigger: it is the value the caller
- * must present, and it is compared in constant time before anything runs.
+ * `secretHash` is only meaningful for a webhook trigger, and it is a digest rather
+ * than the value the caller presents: the plaintext exists once, in the reply to
+ * `create()`, and is never written down. The caller's secret is hashed and compared
+ * in constant time before anything runs.
  */
 export interface Trigger {
   id: Identifier;
@@ -439,12 +441,16 @@ export interface Trigger {
   prompt: string;
   /** interval triggers: how often, in milliseconds */
   intervalMs: number | null;
-  /** the next time an interval trigger is due */
+  /** the next time an interval trigger is due; null while it is switched off */
   nextRunAt: Timestamp | null;
-  /** webhook triggers: the bearer value the caller must present */
-  secret: string | null;
+  /** webhook triggers: `sha256:<hex>` of the caller's secret, never the secret */
+  secretHash: string | null;
   enabled: boolean;
   lastRunAt: Timestamp | null;
+  /** consecutive failed runs; a trigger pauses itself once this reaches the limit */
+  failures: number;
+  /** why the last run did not deliver, or why the trigger paused itself */
+  lastError: string | null;
   runs: number;
   createdAt: Timestamp;
 }

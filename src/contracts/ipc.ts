@@ -16,6 +16,7 @@ import type {
   WorktreeDiffView,
   WorktreeStatusView,
   TaskDispatch,
+  Trigger,
   WorkTask,
   PluginRecord,
   PluginBinding,
@@ -93,6 +94,15 @@ export const IPC_CHANNELS = {
   taskComplete: 'looma:task.complete',
   taskBlock: 'looma:task.block',
   taskUnblock: 'looma:task.unblock',
+  // Entry points that start a round without a person typing: a schedule, or a caller
+  // holding a webhook secret. Listing is read-only; the rest change what will run.
+  triggerList: 'looma:trigger.list',
+  triggerCreate: 'looma:trigger.create',
+  triggerUpdate: 'looma:trigger.update',
+  triggerRemove: 'looma:trigger.remove',
+  // Runs one trigger by hand, through the same path the scheduler uses, so what a
+  // person sees when they press it is what will happen on its own.
+  triggerRun: 'looma:trigger.run',
   modelPresets: 'looma:model.presets',
   // Per-agent git worktrees: an isolation primitive for file-editing agents.
   worktreeList: 'looma:worktree.list',
@@ -258,6 +268,22 @@ export interface IpcRequestMap {
   'looma:task.complete': { taskId: Identifier; dispatchId: Identifier; note?: string };
   'looma:task.block': { taskId: Identifier; reason: string };
   'looma:task.unblock': { taskId: Identifier };
+  'looma:trigger.list': { groupId?: Identifier } | undefined;
+  'looma:trigger.create': {
+    groupId: Identifier;
+    prompt: string;
+    kind: 'interval' | 'webhook';
+    /** interval triggers only; whole milliseconds */
+    intervalMs?: number;
+  };
+  'looma:trigger.update': {
+    triggerId: Identifier;
+    prompt?: string;
+    intervalMs?: number;
+    enabled?: boolean;
+  };
+  'looma:trigger.remove': { triggerId: Identifier };
+  'looma:trigger.run': { triggerId: Identifier };
   'looma:model.presets': undefined;
   'looma:worktree.list': { agentId?: Identifier } | undefined;
   'looma:worktree.create': { agentId: Identifier; repoPath: string; baseRef?: string };
@@ -379,6 +405,19 @@ export interface IpcResponseMap {
   'looma:task.complete': WorkTask;
   'looma:task.block': WorkTask;
   'looma:task.unblock': WorkTask;
+  'looma:trigger.list': Trigger[];
+  // `secret` is the webhook secret, in the clear, and only ever in this reply: the
+  // host keeps a digest, so this answer cannot be repeated and cannot be recovered.
+  'looma:trigger.create': { trigger: Trigger; secret: string | null; hookPath: string };
+  'looma:trigger.update': Trigger;
+  'looma:trigger.remove': { removed: boolean };
+  'looma:trigger.run': {
+    trigger: Trigger;
+    /** `completed`, the engine's own stop reason, or `busy` when a round was running */
+    reason: string;
+    detail: string | null;
+    messages: Message[];
+  };
   'looma:worktree.list': AgentWorktree[];
   'looma:worktree.create': AgentWorktree;
   'looma:worktree.remove': { removed: boolean };

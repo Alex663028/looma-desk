@@ -257,6 +257,9 @@ async function startServices(): Promise<AppContext> {
     notify: (summary) => notifyRound(summary),
   });
   host.restore();
+  // The schedule runs whether or not a window is open: a trigger is about the
+  // conversation, not about the interface being visible.
+  host.startTriggers();
   trace('startServices: host restored');
 
   // The renderer bundle ships inside the app; in development it is the built dist.

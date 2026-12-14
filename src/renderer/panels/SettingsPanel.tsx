@@ -9,17 +9,28 @@ import type { Toast } from '../view-model/toasts.ts';
 import { errorMessage } from '../view-model/action-feedback.ts';
 import { copyDiagnostics, diagnosticsLocale } from '../view-model/diagnostics.ts';
 import { detectPlatform } from '../view-model/command-palette.ts';
+import { TriggersCard, type CreateTriggerInput as TriggerInput, type CreateTriggerResult } from './TriggersCard.tsx';
 
 // Settings gathers the facts an operator needs in one place: what is configured,
 // what protects it, and where the data lives.
 export function SettingsPanel({
   state,
+  now,
   onNotify,
   onExport,
+  onCreateTrigger,
+  onSetTriggerEnabled,
+  onRemoveTrigger,
+  onRunTrigger,
 }: {
   state: AppState;
+  now: number;
   onNotify: (tone: Toast['tone'], message: string) => void;
   onExport: () => Promise<ExportView>;
+  onCreateTrigger: (input: TriggerInput) => Promise<CreateTriggerResult>;
+  onSetTriggerEnabled: (triggerId: string, enabled: boolean) => Promise<void>;
+  onRemoveTrigger: (triggerId: string) => Promise<void>;
+  onRunTrigger: (triggerId: string) => Promise<void>;
 }): React.ReactElement {
   const [exporting, setExporting] = React.useState(false);
   const [copying, setCopying] = React.useState(false);
@@ -218,6 +229,18 @@ export function SettingsPanel({
           </li>
         </ul>
       </Card>
+
+      <TriggersCard
+        groups={state.groups}
+        triggers={state.triggers}
+        busy={state.triggerBusy}
+        error={state.triggerError}
+        now={now}
+        onCreate={onCreateTrigger}
+        onSetEnabled={onSetTriggerEnabled}
+        onRemove={onRemoveTrigger}
+        onRun={onRunTrigger}
+      />
 
       <Card title={t('settings.diagnostics')}>
         <p className="hint">{t('settings.diagnosticsNote')}</p>
