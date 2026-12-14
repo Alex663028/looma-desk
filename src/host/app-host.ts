@@ -34,7 +34,10 @@ import { AgentInstaller, type CommandRunner } from '../core/agents/agent-install
 import { RuntimeManager } from '../core/agents/runtime-manager.ts';
 import { WorktreeManager, worktreeRootFor } from '../core/agents/worktree-manager.ts';
 import { SessionRefStore } from '../core/conversation/session-refs.ts';
-import type { AgentSessionRef, AgentStatusLine } from '../contracts/domain.ts';
+import { TaskBoard } from '../core/tasks/task-board.ts';
+import type {
+  AgentSessionRef, AgentStatusLine, TaskDispatch, WorkTask,
+} from '../contracts/domain.ts';
 import { nodeInstallCandidates, resolveCommand } from '../core/agents/binary-locator.ts';
 import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, chmodSync } from 'node:fs';
 import { newId, now } from '../core/util.ts';
@@ -148,6 +151,15 @@ const MUTATING_CHANNELS = new Set<string>([
   IPC_CHANNELS.agentBindFallback,
   IPC_CHANNELS.worktreeCreate,
   IPC_CHANNELS.worktreeRemove,
+  IPC_CHANNELS.taskCreate,
+  IPC_CHANNELS.taskUpdate,
+  IPC_CHANNELS.taskRemove,
+  IPC_CHANNELS.taskDispatch,
+  // A run mutates the board and the transcript, so it persists like any other write.
+  IPC_CHANNELS.taskRun,
+  IPC_CHANNELS.taskComplete,
+  IPC_CHANNELS.taskBlock,
+  IPC_CHANNELS.taskUnblock,
 ]);
 
 export class AppHost {
@@ -181,6 +193,8 @@ export class AppHost {
   sessionRefs: SessionRefStore;
   /** the last one-line report from each agent, for its card */
   statusLines = new Map<Identifier, AgentStatusLine>();
+  /** tasks and their dispatches; see task-board.ts */
+  tasks: TaskBoard;
   /** directories searched for node/npm before PATH; persisted beside the database */
   toolchainDirs: string[];
   /** path of the state database, used to locate the toolchain settings file */
@@ -263,6 +277,7 @@ export class AppHost {
     this.roster = new AgentRoster(this.sink);
     this.ledger = new BudgetLedger();
     this.sessionRefs = new SessionRefStore(this.clock);
+    this.tasks = new TaskBoard({ clock: this.clock });
     this.engine = new GroupEngine({
       adapter: this.adapter,
       ledger: this.ledger,
@@ -315,6 +330,62 @@ export class AppHost {
   /** Agents currently inside an adapter call, in stable order for the UI. */
   activeAgentIds(): Identifier[] {
     return [...this.agentTurns.keys()].sort();
+  }
+
+  /**
+   * Runs one dispatched task to completion.
+   *
+   * The dispatch is taken before the turn and presented after it, which is what
+   * makes the completion authoritative: if the attempt was abandoned while the
+   * provider was answering, `complete()` refuses and the reply stands as a message
+   * rather than silently closing work a person had already taken back.
+   */
+  async runTask(taskId: Identifier): Promise<{
+    task: WorkTask;
+    dispatch: TaskDispatch;
+    reason: string;
+    detail: string | null;
+    messages: Message[];
+  }> {
+    const task = this.tasks.require(taskId);
+    const owner = task.ownerAgentId;
+    if (!owner) throw new HostError('This task has no owner to dispatch it to');
+    const group = this.engine.groups.get(task.groupId);
+    if (!group) throw new HostError('This task belongs to a group that no longer exists');
+    if (!group.members.some((m) => m.agentId === owner)) {
+      throw new HostError("The owner is not a member of this task's group");
+    }
+    const dispatch = this.tasks.dispatch(taskId, owner);
+    const body = task.detail ? `${task.title}\n\n${task.detail}` : task.title;
+    let result;
+    try {
+      result = await this.engine.runRound(
+        task.groupId,
+        { eventId: `task::${taskId}::${dispatch.id}`, author: { kind: 'human' }, body, mentions: [owner] },
+        { speakers: [owner], taskId },
+      );
+    } catch (e) {
+      // The dispatch must not stay `running` after a synchronous failure: nothing is
+      // in flight, and the task has to be dispatchable again.
+      this.tasks.fail(taskId, { dispatchId: dispatch.id, reason: e instanceof Error ? e.message : String(e) });
+      throw e;
+    }
+    const answered = result.messages.filter((m) => m.author.kind === 'agent').length > 0;
+    if (result.stopReason === 'completed' && answered) {
+      const last = result.messages.filter((m) => m.author.kind === 'agent').at(-1);
+      this.tasks.complete(taskId, { dispatchId: dispatch.id, note: last?.body ?? '' });
+    } else {
+      this.tasks.fail(taskId, { dispatchId: dispatch.id, reason: result.stopDetail ?? result.stopReason });
+    }
+    return {
+      task: this.tasks.require(taskId),
+      // The attempt as it stands now, not as it was when it was taken: a caller that
+      // shows this back to a person must not see `running` after the run returned.
+      dispatch: this.tasks.dispatches.get(dispatch.id) ?? dispatch,
+      reason: result.stopReason,
+      detail: result.stopDetail ?? null,
+      messages: result.messages,
+    };
   }
 
   /** The last reported status line for every agent that has one. */
@@ -479,6 +550,16 @@ export class AppHost {
       'agent_status',
       [...this.statusLines.values()].map((line) => ({ id: line.agentId, data: line })),
       () => ({ kind: 'agent-status' }),
+    );
+    w.write(
+      'tasks',
+      this.tasks.list().map((task) => ({ id: task.id, data: task })),
+      (data) => ({ kind: (data as WorkTask).groupId }),
+    );
+    w.write(
+      'task_dispatches',
+      [...this.tasks.dispatches.values()].map((dispatch) => ({ id: dispatch.id, data: dispatch })),
+      (data) => ({ kind: (data as TaskDispatch).taskId }),
     );
   }
 
@@ -851,6 +932,17 @@ export class AppHost {
     for (const row of statusRows) this.statusLines.set(row.id, row.data);
     this.writer.adopt('agent_status', statusRows.map((row) => row.id));
     n += statusRows.length;
+    const taskRows = this.db.entries<WorkTask>('tasks');
+    const dispatchRows = this.db.entries<TaskDispatch>('task_dispatches');
+    const restoredTasks = this.tasks.restore({
+      tasks: taskRows.map((row) => row.data),
+      dispatches: dispatchRows.map((row) => row.data),
+    });
+    // Adopt every on-disk id, including rows validation dropped, so the next save
+    // removes exactly what is no longer live.
+    this.writer.adopt('tasks', taskRows.map((row) => row.id));
+    this.writer.adopt('task_dispatches', dispatchRows.map((row) => row.id));
+    n += restoredTasks;
     return n;
   }
 

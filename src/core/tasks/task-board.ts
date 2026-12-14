@@ -1,0 +1,376 @@
+// Work that outlives a turn: tasks, dispatches and the rule that finishes them.
+//
+// A conversation records who spoke. It says nothing about who owes what, which is
+// why "the team" could only ever take turns. This board adds the missing half: a
+// task has an owner and a status, and a dispatch is one attempt at it.
+//
+// The completion rule is the important part. Only the dispatch that is currently
+// running may complete its task, and the worker must present both ids. A duplicated
+// or stale report therefore cannot finish work that someone else is still doing —
+// the failure mode that turns a task board into a suggestion box.
+import type {
+  Identifier,
+  TaskDispatch,
+  TaskStatus,
+  WorkTask,
+} from '../../contracts/domain.ts';
+import { newId, now } from '../util.ts';
+
+export class TaskError extends Error {}
+
+export interface TaskBoardConfig {
+  clock?: () => number;
+  idFactory?: (prefix: string) => string;
+  /** Attempts before a repeatedly failing task is escalated to a person. */
+  maxAttempts?: number;
+}
+
+const MAX_TITLE = 200;
+const MAX_DETAIL = 4000;
+const MAX_NOTE = 400;
+const MAX_ATTEMPTS = 3;
+
+export interface CreateTaskInput {
+  groupId: Identifier;
+  title: string;
+  detail?: string;
+  ownerAgentId?: Identifier | null;
+  dependsOn?: Identifier[];
+}
+
+export interface TaskSummary {
+  total: number;
+  ready: number;
+  dispatched: number;
+  completed: number;
+  blocked: number;
+}
+
+function clean(value: string | undefined, max: number): string {
+  return (value ?? '').trim().slice(0, max);
+}
+
+export class TaskBoard {
+  tasks = new Map<Identifier, WorkTask>();
+  dispatches = new Map<Identifier, TaskDispatch>();
+  private clock: () => number;
+  private idFactory: (prefix: string) => string;
+  private maxAttempts: number;
+
+  constructor(config: TaskBoardConfig = {}) {
+    this.clock = config.clock ?? now;
+    this.idFactory = config.idFactory ?? ((prefix) => newId(prefix));
+    this.maxAttempts = config.maxAttempts ?? MAX_ATTEMPTS;
+  }
+
+  create(input: CreateTaskInput): WorkTask {
+    const groupId = (input.groupId ?? '').trim();
+    if (!groupId) throw new TaskError('A task belongs to a group');
+    const title = clean(input.title, MAX_TITLE);
+    if (!title) throw new TaskError('A task needs a title');
+    const dependsOn = [...new Set((input.dependsOn ?? []).map((id) => id.trim()).filter(Boolean))];
+    for (const dependency of dependsOn) {
+      if (!this.tasks.has(dependency)) throw new TaskError(`Unknown dependency: ${dependency}`);
+    }
+    const ts = this.clock();
+    const task: WorkTask = {
+      id: this.idFactory('task'),
+      groupId,
+      title,
+      detail: clean(input.detail, MAX_DETAIL),
+      ownerAgentId: input.ownerAgentId ?? null,
+      status: 'pending',
+      dependsOn,
+      blockedReason: null,
+      resultNote: null,
+      createdAt: ts,
+      updatedAt: ts,
+      closedAt: null,
+    };
+    // Rejecting a cycle here is what keeps `ready` computable: two tasks waiting on
+    // each other would stay pending forever with nothing to report.
+    this.tasks.set(task.id, task);
+    if (this.dependsOnItself(task.id)) {
+      this.tasks.delete(task.id);
+      throw new TaskError('That dependency chain would form a cycle');
+    }
+    task.status = this.readyness(task);
+    return { ...task };
+  }
+
+  list(groupId?: Identifier): WorkTask[] {
+    const all = [...this.tasks.values()];
+    const filtered = groupId === undefined ? all : all.filter((t) => t.groupId === groupId);
+    return filtered.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+  }
+
+  get(id: Identifier): WorkTask | null {
+    const found = this.tasks.get(id);
+    return found ? { ...found } : null;
+  }
+
+  require(id: Identifier): WorkTask {
+    const found = this.tasks.get(id);
+    if (!found) throw new TaskError(`Unknown task: ${id}`);
+    return found;
+  }
+
+  /** Edits the fields a person owns. Status changes have their own methods. */
+  update(id: Identifier, patch: { title?: string; detail?: string; ownerAgentId?: Identifier | null }): WorkTask {
+    const task = this.require(id);
+    if (task.status === 'completed') throw new TaskError('A completed task cannot be edited');
+    const next: WorkTask = { ...task, updatedAt: this.clock() };
+    if (patch.title !== undefined) {
+      const title = clean(patch.title, MAX_TITLE);
+      if (!title) throw new TaskError('A task needs a title');
+      next.title = title;
+    }
+    if (patch.detail !== undefined) next.detail = clean(patch.detail, MAX_DETAIL);
+    if (patch.ownerAgentId !== undefined) next.ownerAgentId = patch.ownerAgentId;
+    this.tasks.set(id, next);
+    return { ...next };
+  }
+
+  remove(id: Identifier): boolean {
+    if (!this.tasks.has(id)) return false;
+    // A dependent task would otherwise wait forever on a task that no longer exists.
+    for (const other of this.tasks.values()) {
+      if (other.dependsOn.includes(id)) {
+        throw new TaskError(`Task ${other.id} still depends on this one`);
+      }
+    }
+    this.tasks.delete(id);
+    for (const [dispatchId, dispatch] of this.dispatches) {
+      if (dispatch.taskId === id) this.dispatches.delete(dispatchId);
+    }
+    return true;
+  }
+
+  /** The dispatch currently allowed to finish this task, if any. */
+  activeDispatch(taskId: Identifier): TaskDispatch | null {
+    const running = [...this.dispatches.values()]
+      .filter((d) => d.taskId === taskId && d.status === 'running')
+      .sort((a, b) => b.startedAt - a.startedAt);
+    return running[0] ?? null;
+  }
+
+  listDispatches(taskId: Identifier): TaskDispatch[] {
+    return [...this.dispatches.values()]
+      .filter((d) => d.taskId === taskId)
+      .sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
+  }
+
+  /**
+   * Hands a ready task to one agent.
+   *
+   * Only a ready task can be dispatched: pending means a dependency is unfinished,
+   * and blocked means a person has to decide. Dispatching either would silently
+   * start work the board has already said should wait.
+   */
+  dispatch(taskId: Identifier, agentId: Identifier): TaskDispatch {
+    const task = this.require(taskId);
+    const owner = (agentId ?? '').trim();
+    if (!owner) throw new TaskError('A dispatch names the agent that will do the work');
+    if (task.status === 'dispatched' || this.activeDispatch(taskId)) {
+      throw new TaskError('This task is already dispatched');
+    }
+    if (task.status === 'completed') throw new TaskError('This task is already complete');
+    if (task.status === 'blocked') throw new TaskError('A blocked task must be unblocked by a person first');
+    if (task.status === 'pending') throw new TaskError('This task is waiting on another task');
+    const previous = this.listDispatches(taskId);
+    const dispatch: TaskDispatch = {
+      id: this.idFactory('dispatch'),
+      taskId,
+      agentId: owner,
+      attempt: previous.length + 1,
+      status: 'running',
+      startedAt: this.clock(),
+      endedAt: null,
+      note: null,
+    };
+    this.dispatches.set(dispatch.id, dispatch);
+    this.tasks.set(taskId, { ...task, status: 'dispatched', ownerAgentId: owner, updatedAt: dispatch.startedAt });
+    return { ...dispatch };
+  }
+
+  /**
+   * Finishes a task, but only from the dispatch that is allowed to.
+   *
+   * Presenting the wrong dispatch id is refused rather than ignored: a worker whose
+   * attempt was already abandoned needs to know its report did not count.
+   */
+  complete(taskId: Identifier, input: { dispatchId: Identifier; note?: string }): WorkTask {
+    const task = this.require(taskId);
+    const dispatch = this.dispatches.get(input.dispatchId);
+    if (!dispatch || dispatch.taskId !== taskId) throw new TaskError('That dispatch does not belong to this task');
+    const active = this.activeDispatch(taskId);
+    if (!active || active.id !== dispatch.id) {
+      throw new TaskError('That dispatch is no longer the active one');
+    }
+    if (task.status === 'completed') throw new TaskError('This task is already complete');
+    const ts = this.clock();
+    const note = clean(input.note, MAX_NOTE) || null;
+    this.dispatches.set(dispatch.id, { ...dispatch, status: 'completed', endedAt: ts, note });
+    const next: WorkTask = {
+      ...task,
+      status: 'completed',
+      resultNote: note,
+      blockedReason: null,
+      updatedAt: ts,
+      closedAt: ts,
+    };
+    this.tasks.set(taskId, next);
+    this.refresh();
+    return { ...next };
+  }
+
+  /**
+   * Records a failed attempt.
+   *
+   * After enough failures the task is blocked rather than retried forever: an agent
+   * that keeps failing the same instruction needs a person, not another round.
+   */
+  fail(taskId: Identifier, input: { dispatchId: Identifier; reason?: string }): WorkTask {
+    const task = this.require(taskId);
+    const dispatch = this.dispatches.get(input.dispatchId);
+    if (!dispatch || dispatch.taskId !== taskId) throw new TaskError('That dispatch does not belong to this task');
+    const active = this.activeDispatch(taskId);
+    if (!active || active.id !== dispatch.id) throw new TaskError('That dispatch is no longer the active one');
+    const ts = this.clock();
+    const reason = clean(input.reason, MAX_NOTE) || 'the attempt failed';
+    this.dispatches.set(dispatch.id, { ...dispatch, status: 'failed', endedAt: ts, note: reason });
+    const attempts = this.listDispatches(taskId).filter((d) => d.status === 'failed').length;
+    const exhausted = attempts >= this.maxAttempts;
+    const next: WorkTask = {
+      ...task,
+      status: exhausted ? 'blocked' : 'ready',
+      blockedReason: exhausted ? `Gave up after ${attempts} attempts: ${reason}` : null,
+      updatedAt: ts,
+    };
+    this.tasks.set(taskId, next);
+    return { ...next };
+  }
+
+  /** Escalates to a person. Any in-flight attempt is abandoned, not completed. */
+  block(taskId: Identifier, reason: string): WorkTask {
+    const task = this.require(taskId);
+    if (task.status === 'completed') throw new TaskError('A completed task cannot be blocked');
+    const ts = this.clock();
+    const active = this.activeDispatch(taskId);
+    if (active) {
+      this.dispatches.set(active.id, { ...active, status: 'abandoned', endedAt: ts, note: clean(reason, MAX_NOTE) || null });
+    }
+    const next: WorkTask = {
+      ...task,
+      status: 'blocked',
+      blockedReason: clean(reason, MAX_NOTE) || 'waiting for a person',
+      updatedAt: ts,
+    };
+    this.tasks.set(taskId, next);
+    return { ...next };
+  }
+
+  /** Releases a blocked task. Only a person calls this; nothing else clears it. */
+  unblock(taskId: Identifier): WorkTask {
+    const task = this.require(taskId);
+    if (task.status !== 'blocked') throw new TaskError('That task is not blocked');
+    const next: WorkTask = {
+      ...task,
+      blockedReason: null,
+      updatedAt: this.clock(),
+      status: this.readyness(task),
+    };
+    this.tasks.set(taskId, next);
+    return { ...next };
+  }
+
+  summary(groupId: Identifier): TaskSummary {
+    const tasks = this.list(groupId);
+    return {
+      total: tasks.length,
+      ready: tasks.filter((t) => t.status === 'ready').length,
+      dispatched: tasks.filter((t) => t.status === 'dispatched').length,
+      completed: tasks.filter((t) => t.status === 'completed').length,
+      blocked: tasks.filter((t) => t.status === 'blocked').length,
+    };
+  }
+
+  /** Recomputes pending/ready for every open task. Safe to call at any time. */
+  refresh(): void {
+    for (const [id, task] of this.tasks) {
+      if (task.status === 'pending' || task.status === 'ready') {
+        const status = this.readyness(task);
+        if (status !== task.status) this.tasks.set(id, { ...task, status, updatedAt: this.clock() });
+      }
+    }
+  }
+
+  export(): { tasks: WorkTask[]; dispatches: TaskDispatch[] } {
+    return { tasks: this.list(), dispatches: [...this.dispatches.values()] };
+  }
+
+  /** Rehydrates both tables; a dispatch whose task is gone is dropped. */
+  restore(snapshot: { tasks: WorkTask[]; dispatches: TaskDispatch[] }): number {
+    this.tasks.clear();
+    this.dispatches.clear();
+    let restored = 0;
+    for (const row of snapshot.tasks) {
+      if (!row || typeof row.id !== 'string' || typeof row.groupId !== 'string') continue;
+      if (typeof row.title !== 'string' || !row.title.trim()) continue;
+      const status: TaskStatus = (['pending', 'ready', 'dispatched', 'completed', 'failed', 'blocked'] as const)
+        .includes(row.status) ? row.status : 'pending';
+      this.tasks.set(row.id, {
+        ...row,
+        status,
+        dependsOn: Array.isArray(row.dependsOn) ? row.dependsOn.filter((d) => typeof d === 'string') : [],
+        blockedReason: typeof row.blockedReason === 'string' ? row.blockedReason : null,
+        resultNote: typeof row.resultNote === 'string' ? row.resultNote : null,
+      });
+      restored += 1;
+    }
+    for (const row of snapshot.dispatches) {
+      if (!row || typeof row.id !== 'string' || typeof row.taskId !== 'string') continue;
+      if (!this.tasks.has(row.taskId)) continue;
+      this.dispatches.set(row.id, row);
+    }
+    // Nothing is in flight before a restore finishes, so an attempt still marked
+    // `running` on disk is a crash leftover. Abandoning it — rather than trusting the
+    // row — is what lets the task be retried; leaving it running would wedge the task
+    // in `dispatched` with an owner that no longer exists as far as this process knows.
+    const ts = this.clock();
+    for (const [id, dispatch] of this.dispatches) {
+      if (dispatch.status !== 'running') continue;
+      this.dispatches.set(id, { ...dispatch, status: 'abandoned', endedAt: ts, note: dispatch.note ?? 'interrupted by a restart' });
+    }
+    for (const [id, task] of this.tasks) {
+      if (task.status !== 'dispatched') continue;
+      const running = [...this.dispatches.values()].find((d) => d.taskId === id && d.status === 'running');
+      if (!running) this.tasks.set(id, { ...task, status: 'ready', updatedAt: ts });
+    }
+    return restored;
+  }
+
+  /** pending when a dependency is unfinished, ready otherwise. */
+  private readyness(task: WorkTask): TaskStatus {
+    const waiting = task.dependsOn.some((id) => this.tasks.get(id)?.status !== 'completed');
+    return waiting ? 'pending' : 'ready';
+  }
+
+  /** True when `id` can reach itself through dependsOn. */
+  private dependsOnItself(id: Identifier): boolean {
+    const seen = new Set<Identifier>();
+    const stack = [id];
+    while (stack.length > 0) {
+      const current = stack.pop() as Identifier;
+      const task = this.tasks.get(current);
+      if (!task) continue;
+      for (const dependency of task.dependsOn) {
+        if (dependency === id) return true;
+        if (seen.has(dependency)) continue;
+        seen.add(dependency);
+        stack.push(dependency);
+      }
+    }
+    return false;
+  }
+}

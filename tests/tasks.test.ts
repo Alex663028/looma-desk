@@ -1,0 +1,298 @@
+// Tasks, dispatches and the rule that decides when work is finished.
+//
+// A conversation records who spoke; it cannot say who owes what. These tests defend
+// the two properties that make a task board more than a to-do list: a task becomes
+// dispatchable only when its dependencies are done, and only the attempt that is
+// currently running may complete it. Everything else here — escalation after
+// repeated failure, refusing to delete a task someone depends on, recovery after a
+// crash — follows from those two.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { TaskBoard, TaskError } from '../src/core/tasks/task-board.ts';
+import { AppHost } from '../src/host/app-host.ts';
+import { IPC_CHANNELS } from '../src/contracts/ipc.ts';
+import type { AgentAdapter, AgentInvocation, AgentReply } from '../src/core/adapters/agent-adapter.ts';
+
+const emptyUsage = { tokensIn: 1, tokensOut: 1, cost: 0, costEstimated: true };
+
+/** Answers every turn, so a dispatched task has something to complete. */
+class AnsweringAdapter implements AgentAdapter {
+  id = 'answering';
+  calls: AgentInvocation[] = [];
+  blocked = false;
+  throws = false;
+
+  capabilities(): string[] { return ['chat']; }
+
+  async invoke(request: AgentInvocation): Promise<AgentReply> {
+    this.calls.push({ ...request });
+    if (this.throws) throw new Error('provider unreachable');
+    if (this.blocked) {
+      return { body: 'I need permission to continue', usage: emptyUsage, blocked: true, statusComment: 'waiting for a person' };
+    }
+    return { body: `did ${request.prompt}`.slice(0, 80), usage: emptyUsage, blocked: false, statusComment: 'finished' };
+  }
+
+  cancel(): void {}
+}
+
+/** A board with a predictable clock and ids, so a test can name an id before it exists. */
+function board(maxAttempts?: number) {
+  let tick = 1_700_000_000_000;
+  let n = 0;
+  return new TaskBoard({
+    clock: () => (tick += 1000),
+    idFactory: (prefix) => `${prefix}-${++n}`,
+    ...(maxAttempts === undefined ? {} : { maxAttempts }),
+  });
+}
+
+test('task: a task with an unfinished dependency stays pending until it completes', () => {
+  const b = board();
+  const first = b.create({ groupId: 'g', title: 'Design the schema' });
+  const second = b.create({ groupId: 'g', title: 'Write the store', dependsOn: [first.id] });
+  assert.equal(first.status, 'ready');
+  assert.equal(second.status, 'pending', 'a dependent task does not start on its own');
+
+  assert.throws(() => b.dispatch(second.id, 'a1'), TaskError, 'a pending task cannot be dispatched');
+  const d = b.dispatch(first.id, 'a1');
+  b.complete(first.id, { dispatchId: d.id });
+  assert.equal(b.get(second.id)?.status, 'ready', 'finishing the dependency releases the dependent task');
+});
+
+test('task: a dependency that does not exist, or points at itself, is refused', () => {
+  const b = board();
+  assert.throws(() => b.create({ groupId: 'g', title: 'Orphan', dependsOn: ['nope'] }), TaskError);
+  // The next id is `task-1`; naming it as its own dependency closes a loop that the
+  // board could never resolve, so it is rejected instead of stored.
+  assert.throws(() => b.create({ groupId: 'g', title: 'Loop', dependsOn: ['task-1'] }), TaskError);
+  assert.equal(b.list().length, 0, 'neither failure leaves a half-created row behind');
+});
+
+test('task: only one dispatch is active at a time', () => {
+  const b = board();
+  const t = b.create({ groupId: 'g', title: 'Ship it' });
+  const first = b.dispatch(t.id, 'a1');
+  assert.equal(first.attempt, 1);
+  assert.equal(b.get(t.id)?.status, 'dispatched');
+  assert.throws(() => b.dispatch(t.id, 'a2'), TaskError, 'a second dispatch would fork the work');
+  assert.equal(b.activeDispatch(t.id)?.id, first.id);
+});
+
+test('task: a stale or duplicated completion is refused, not ignored', () => {
+  const b = board();
+  const t = b.create({ groupId: 'g', title: 'Ship it' });
+  const first = b.dispatch(t.id, 'a1');
+  b.complete(t.id, { dispatchId: first.id, note: 'done' });
+  assert.equal(b.get(t.id)?.status, 'completed');
+  assert.throws(() => b.complete(t.id, { dispatchId: first.id }), TaskError, 'a duplicate report must not count');
+
+  const second = b.create({ groupId: 'g', title: 'Other' });
+  const attempt = b.dispatch(second.id, 'a1');
+  b.block(second.id, 'a person took it back');
+  assert.equal(b.listDispatches(second.id)[0]?.status, 'abandoned');
+  assert.throws(
+    () => b.complete(second.id, { dispatchId: attempt.id }),
+    TaskError,
+    'an abandoned attempt cannot finish work someone else took over',
+  );
+
+  const other = b.create({ groupId: 'g', title: 'Third' });
+  const foreign = b.dispatch(other.id, 'a1');
+  assert.throws(() => b.complete(second.id, { dispatchId: foreign.id }), TaskError, 'a dispatch belongs to exactly one task');
+});
+
+test('task: repeated failures escalate to a person instead of retrying forever', () => {
+  const b = board(2);
+  const t = b.create({ groupId: 'g', title: 'Flaky' });
+  const one = b.dispatch(t.id, 'a1');
+  b.fail(t.id, { dispatchId: one.id, reason: 'first failure' });
+  assert.equal(b.get(t.id)?.status, 'ready', 'a single failure is retryable');
+  const two = b.dispatch(t.id, 'a1');
+  assert.equal(two.attempt, 2);
+  const after = b.fail(t.id, { dispatchId: two.id, reason: 'same failure' });
+  assert.equal(after.status, 'blocked');
+  assert.match(after.blockedReason ?? '', /Gave up after 2 attempts/);
+  assert.throws(() => b.dispatch(t.id, 'a1'), TaskError, 'a blocked task waits for a person');
+
+  const released = b.unblock(t.id);
+  assert.equal(released.status, 'ready');
+  assert.equal(released.blockedReason, null);
+  assert.equal(b.dispatch(t.id, 'a1').attempt, 3, 'the attempt count keeps growing across releases');
+});
+
+test('task: a task another task depends on cannot be deleted', () => {
+  const b = board();
+  const first = b.create({ groupId: 'g', title: 'Base' });
+  b.create({ groupId: 'g', title: 'Dependent', dependsOn: [first.id] });
+  assert.throws(() => b.remove(first.id), TaskError);
+  assert.equal(b.remove('no-such-task'), false);
+});
+
+test('task: a task left dispatched by a crash comes back ready and retryable', () => {
+  const b = board();
+  const t = b.create({ groupId: 'g', title: 'Interrupted' });
+  b.dispatch(t.id, 'a1');
+  const snapshot = b.export();
+
+  const reopened = board();
+  const restored = reopened.restore(snapshot);
+  assert.equal(restored, 1);
+  assert.equal(reopened.get(t.id)?.status, 'ready', 'nothing is in flight after a restart');
+  assert.equal(reopened.listDispatches(t.id)[0]?.status, 'abandoned', 'the interrupted attempt is closed, not left running');
+  assert.ok(reopened.dispatch(t.id, 'a1'), 'the interrupted work can be taken again');
+});
+
+test('task: restore drops rows that could not be used', () => {
+  const b = board();
+  const restored = b.restore({
+    tasks: [
+      { id: 't1', groupId: 'g', title: 'Keep me', status: 'ready', dependsOn: [], detail: '', ownerAgentId: null, blockedReason: null, resultNote: null, createdAt: 1, updatedAt: 1, closedAt: null },
+      { id: 't2', groupId: 'g', title: '   ', status: 'ready' },
+      { groupId: 'g', title: 'no id', status: 'ready' },
+    ],
+    dispatches: [
+      { id: 'd1', taskId: 't1', agentId: 'a1', attempt: 1, status: 'failed', startedAt: 1, endedAt: 2, note: null },
+      { id: 'd2', taskId: 'gone', agentId: 'a1', attempt: 1, status: 'running', startedAt: 1, endedAt: null, note: null },
+    ],
+  } as never);
+  assert.equal(restored, 1);
+  assert.deepEqual(b.list().map((t) => t.id), ['t1']);
+  assert.deepEqual(b.listDispatches('t1').map((d) => d.id), ['d1'], 'a dispatch without its task is dropped');
+});
+
+test('task: runTask dispatches the owner, commits the answer and closes the task', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'looma-tasks-'));
+  const adapter = new AnsweringAdapter();
+  const host = new AppHost({ dbPath: join(dir, 'state.sqlite'), adapter });
+  try {
+    const a = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'A', persona: '' }) as { id: string };
+    const b = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'B', persona: '' }) as { id: string };
+    const group = await host.dispatch(IPC_CHANNELS.groupCreate, { title: 'Room', agentIds: [a.id, b.id] }) as { id: string };
+    const task = await host.dispatch(IPC_CHANNELS.taskCreate, {
+      groupId: group.id, title: 'Write the report', ownerAgentId: a.id,
+    }) as { id: string };
+
+    const result = await host.dispatch(IPC_CHANNELS.taskRun, { taskId: task.id }) as {
+      task: { status: string; resultNote: string | null };
+      dispatch: { status: string; agentId: string };
+      messages: { author: { kind: string } }[];
+    };
+    assert.equal(result.task.status, 'completed');
+    assert.equal(result.dispatch.status, 'completed');
+    assert.equal(result.dispatch.agentId, a.id, 'the owner did the work, not the rotation');
+    assert.ok(result.task.resultNote, 'the reply is kept as the result note');
+    assert.deepEqual(adapter.calls.map((c) => c.agentId), [a.id], 'exactly one agent was asked');
+    assert.equal(result.messages.filter((m) => m.author.kind === 'agent').length, 1);
+  } finally { host.close(); }
+});
+
+test('task: a provider that refuses the turn leaves the task retryable and records the attempt', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'looma-tasks-'));
+  const adapter = new AnsweringAdapter();
+  adapter.blocked = true;
+  const host = new AppHost({ dbPath: join(dir, 'state.sqlite'), adapter });
+  try {
+    const a = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'A', persona: '' }) as { id: string };
+    const b = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'B', persona: '' }) as { id: string };
+    const group = await host.dispatch(IPC_CHANNELS.groupCreate, { title: 'Room', agentIds: [a.id, b.id] }) as { id: string };
+    const task = await host.dispatch(IPC_CHANNELS.taskCreate, {
+      groupId: group.id, title: 'Try it', ownerAgentId: a.id,
+    }) as { id: string };
+    const result = await host.dispatch(IPC_CHANNELS.taskRun, { taskId: task.id }) as {
+      task: { status: string }; reason: string;
+    };
+    assert.equal(result.task.status, 'ready', 'a refused turn is not a completed task');
+    assert.notEqual(result.reason, 'completed');
+    const dispatches = host.tasks.listDispatches(task.id);
+    assert.equal(dispatches.length, 1);
+    assert.equal(dispatches[0]?.status, 'failed');
+    assert.equal(host.tasks.activeDispatch(task.id), null, 'nothing stays in flight');
+  } finally { host.close(); }
+});
+
+test('task: an adapter that throws does not leave the dispatch running', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'looma-tasks-'));
+  const adapter = new AnsweringAdapter();
+  adapter.throws = true;
+  const host = new AppHost({ dbPath: join(dir, 'state.sqlite'), adapter });
+  try {
+    const a = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'A', persona: '' }) as { id: string };
+    const b = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'B', persona: '' }) as { id: string };
+    const group = await host.dispatch(IPC_CHANNELS.groupCreate, { title: 'Room', agentIds: [a.id, b.id] }) as { id: string };
+    const task = await host.dispatch(IPC_CHANNELS.taskCreate, {
+      groupId: group.id, title: 'Doomed', ownerAgentId: a.id,
+    }) as { id: string };
+    await host.dispatch(IPC_CHANNELS.taskRun, { taskId: task.id });
+    assert.equal(host.tasks.activeDispatch(task.id), null, 'nothing is in flight after the failure');
+    assert.equal(host.tasks.get(task.id)?.status, 'ready');
+  } finally { host.close(); }
+});
+
+test('task: a task cannot be owned by, or dispatched to, an agent outside its group', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'looma-tasks-'));
+  const host = new AppHost({ dbPath: join(dir, 'state.sqlite'), adapter: new AnsweringAdapter() });
+  try {
+    const a = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'A', persona: '' }) as { id: string };
+    const outsider = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'Outsider', persona: '' }) as { id: string };
+    const b = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'B', persona: '' }) as { id: string };
+    const group = await host.dispatch(IPC_CHANNELS.groupCreate, { title: 'Room', agentIds: [a.id, b.id] }) as { id: string };
+    await assert.rejects(
+      host.dispatch(IPC_CHANNELS.taskCreate, { groupId: group.id, title: 'Nope', ownerAgentId: outsider.id }),
+      /not a member/i,
+    );
+    const task = await host.dispatch(IPC_CHANNELS.taskCreate, { groupId: group.id, title: 'Unowned' }) as { id: string };
+    await assert.rejects(host.dispatch(IPC_CHANNELS.taskDispatch, { taskId: task.id, agentId: outsider.id }), /not a member/i);
+    await assert.rejects(host.dispatch(IPC_CHANNELS.taskRun, { taskId: task.id }), /no owner/i);
+  } finally { host.close(); }
+});
+
+test('task: the board survives a restart, including a task interrupted mid-dispatch', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'looma-tasks-'));
+  const dbPath = join(dir, 'state.sqlite');
+  const host = new AppHost({ dbPath, adapter: new AnsweringAdapter() });
+  let groupId = '';
+  let taskId = '';
+  let interruptedId = '';
+  try {
+    const a = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'A', persona: '' }) as { id: string };
+    const b = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'B', persona: '' }) as { id: string };
+    const group = await host.dispatch(IPC_CHANNELS.groupCreate, { title: 'Room', agentIds: [a.id, b.id] }) as { id: string };
+    groupId = group.id;
+    const done = await host.dispatch(IPC_CHANNELS.taskCreate, {
+      groupId, title: 'Finished', ownerAgentId: a.id,
+    }) as { id: string };
+    const interrupted = await host.dispatch(IPC_CHANNELS.taskCreate, {
+      groupId, title: 'Interrupted', ownerAgentId: a.id,
+    }) as { id: string };
+    taskId = done.id;
+    interruptedId = interrupted.id;
+    await host.dispatch(IPC_CHANNELS.taskRun, { taskId: done.id });
+    // A crash during a dispatch: the row is on disk as `dispatched`, nothing is running.
+    host.tasks.dispatch(interrupted.id, a.id);
+    host.save();
+  } finally { host.close(); }
+
+  const reopened = new AppHost({ dbPath, adapter: new AnsweringAdapter() });
+  try {
+    assert.ok(reopened.restore() > 0);
+    assert.equal(reopened.tasks.get(taskId)?.status, 'completed', 'finished work is still finished');
+    assert.equal(reopened.tasks.get(interruptedId)?.status, 'ready', 'the interrupted task is dispatchable again');
+    assert.equal(reopened.tasks.list(groupId).length, 2);
+  } finally { reopened.close(); }
+});
+
+test('task: the summary counts what a person needs to see', () => {
+  const b = board();
+  const one = b.create({ groupId: 'g', title: 'one' });
+  b.create({ groupId: 'g', title: 'two' });
+  const three = b.create({ groupId: 'g', title: 'three' });
+  const d = b.dispatch(three.id, 'a1');
+  b.complete(three.id, { dispatchId: d.id });
+  b.block(one.id, 'needs a decision');
+  assert.deepEqual(b.summary('g'), { total: 3, ready: 1, dispatched: 0, completed: 1, blocked: 1 });
+  assert.deepEqual(b.summary('other'), { total: 0, ready: 0, dispatched: 0, completed: 0, blocked: 0 });
+});

@@ -13,6 +13,8 @@ import type {
   AgentWorktree,
   AgentModelBinding,
   AgentStatusLine,
+  TaskDispatch,
+  WorkTask,
 } from './domain.ts';
 
 export const IPC_CHANNELS = {
@@ -76,6 +78,17 @@ export const IPC_CHANNELS = {
   // Separate from bind-model so changing the primary cannot silently drop it.
   agentBindFallback: 'looma:agent.bind-fallback',
   agentBindings: 'looma:agent.bindings',
+  // Work that outlives a turn: a task has an owner and a dispatch is one attempt.
+  taskList: 'looma:task.list',
+  taskCreate: 'looma:task.create',
+  taskUpdate: 'looma:task.update',
+  taskRemove: 'looma:task.remove',
+  taskDispatch: 'looma:task.dispatch',
+  // Runs one dispatch end to end: take it, answer it, finish (or escalate) it.
+  taskRun: 'looma:task.run',
+  taskComplete: 'looma:task.complete',
+  taskBlock: 'looma:task.block',
+  taskUnblock: 'looma:task.unblock',
   modelPresets: 'looma:model.presets',
   // Per-agent git worktrees: an isolation primitive for file-editing agents.
   worktreeList: 'looma:worktree.list',
@@ -214,6 +227,21 @@ export interface IpcRequestMap {
   'looma:agent.bind-model': { agentId: Identifier; providerId: Identifier | null; model: string | null };
   'looma:agent.bind-fallback': { agentId: Identifier; providerId: Identifier | null; model: string | null };
   'looma:agent.bindings': undefined;
+  'looma:task.list': { groupId?: Identifier } | undefined;
+  'looma:task.create': {
+    groupId: Identifier;
+    title: string;
+    detail?: string;
+    ownerAgentId?: Identifier | null;
+    dependsOn?: Identifier[];
+  };
+  'looma:task.update': { taskId: Identifier; title?: string; detail?: string; ownerAgentId?: Identifier | null };
+  'looma:task.remove': { taskId: Identifier };
+  'looma:task.dispatch': { taskId: Identifier; agentId: Identifier };
+  'looma:task.run': { taskId: Identifier };
+  'looma:task.complete': { taskId: Identifier; dispatchId: Identifier; note?: string };
+  'looma:task.block': { taskId: Identifier; reason: string };
+  'looma:task.unblock': { taskId: Identifier };
   'looma:model.presets': undefined;
   'looma:worktree.list': { agentId?: Identifier } | undefined;
   'looma:worktree.create': { agentId: Identifier; repoPath: string; baseRef?: string };
@@ -311,6 +339,21 @@ export interface IpcResponseMap {
   'looma:agent.bind-model': { agentId: Identifier; providerId: Identifier | null; model: string | null };
   'looma:agent.bind-fallback': { agentId: Identifier; providerId: Identifier | null; model: string | null };
   'looma:agent.bindings': { bindings: Record<Identifier, AgentModelBinding> };
+  'looma:task.list': WorkTask[];
+  'looma:task.create': WorkTask;
+  'looma:task.update': WorkTask;
+  'looma:task.remove': { removed: boolean };
+  'looma:task.dispatch': TaskDispatch;
+  'looma:task.run': {
+    task: WorkTask;
+    dispatch: TaskDispatch;
+    reason: string;
+    detail: string | null;
+    messages: Message[];
+  };
+  'looma:task.complete': WorkTask;
+  'looma:task.block': WorkTask;
+  'looma:task.unblock': WorkTask;
   'looma:worktree.list': AgentWorktree[];
   'looma:worktree.create': AgentWorktree;
   'looma:worktree.remove': { removed: boolean };
