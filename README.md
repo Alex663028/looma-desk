@@ -66,6 +66,8 @@ pnpm run verify            # compliance + runtime + tests + 5 typechecks + icon
 |---|---|
 | `docs/spec/FUNCTIONAL-SPEC.md` | **Frozen** capability specification — the clean-room boundary |
 | `docs/spec/PLUGIN-PROTOCOL.md` | Adapter plugin contract: manifest, wire protocol, limits, lifecycle |
+| `docs/spec/TRIGGERS.md` | Triggers: schedule, inbound webhook, scheduler rules |
+| `docs/spec/RATE-WINDOWS.md` | Rate windows: reading `Retry-After`, waiting, remembering across restarts |
 | `docs/compliance/` | Clean-room record + gate rules |
 | `scripts/compliance-check.mjs` | Forbidden-identifier and dependency-license gate |
 | `src/contracts/` | Domain types, events, narrow IPC contract |

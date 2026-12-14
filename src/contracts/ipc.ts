@@ -20,6 +20,7 @@ import type {
   WorkTask,
   PluginRecord,
   PluginBinding,
+  RateWindow,
 } from './domain.ts';
 
 export const IPC_CHANNELS = {
@@ -75,6 +76,9 @@ export const IPC_CHANNELS = {
   // Pulls the model ids a provider publishes, over the URL + key the person typed.
   // A read-only probe: it stores nothing and returns only ids, never the key.
   modelDiscover: 'looma:model.discover',
+  // Read-only: the windows a provider said it is still in. A turn that quietly took
+  // the fallback has to be explicable, and the explanation is a time, not a guess.
+  modelRateWindows: 'looma:model.rate-windows',
   credentialStatus: 'looma:credential.status',
   credentialSet: 'looma:credential.set',
   credentialClear: 'looma:credential.clear',
@@ -235,6 +239,7 @@ export interface IpcRequestMap {
   'looma:model.list': { providerId?: Identifier } | undefined;
   'looma:model.add': { providerId: Identifier; model: string; label?: string };
   'looma:model.remove': { providerId: Identifier; model: string };
+  'looma:model.rate-windows': undefined;
   'looma:model.discover': {
     /** The base URL the person typed; the same value that would be saved. */
     baseUrl?: string;
@@ -384,6 +389,9 @@ export interface IpcResponseMap {
     /** A short reason for `ok: false`; empty on success. */
     detail: string;
   };
+  // `at` is the host's clock, so the renderer can render "still cooling for 20s"
+  // against the same instant the list was filtered by.
+  'looma:model.rate-windows': { windows: RateWindow[]; at: number };
   'looma:credential.status': { refs: string[]; persistent: boolean };
   'looma:credential.set': { ok: boolean; persistent: boolean };
   'looma:credential.clear': { ok: boolean; persistent: boolean };

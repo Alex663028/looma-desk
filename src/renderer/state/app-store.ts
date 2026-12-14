@@ -3,7 +3,7 @@
 import type {
   Agent, AgentWorktree, Group, GroupBudget, Message, Skill, MemoryRecord, AuditRecord, TrustedDevice,
   Identifier, UsageEntry, AgentModelBinding, WorktreeDiffView, WorktreeStatusView,
-  PluginRecord, PluginBinding, Trigger,
+  PluginRecord, PluginBinding, Trigger, RateWindow,
 } from '../../contracts/domain.ts';
 import type { IpcChannel, ToolchainStatus, UsageSummary } from '../../contracts/ipc.ts';
 import { IPC_CHANNELS } from '../../contracts/ipc.ts';
@@ -138,6 +138,16 @@ export interface AppState {
   pluginError: string | null;
   /** schedules and webhooks that start a round on their own */
   triggers: Trigger[];
+  /**
+   * Providers currently in their own "not before" window, soonest first.
+   *
+   * Kept in the store, not derived from a provider: it is a fact about the last few
+   * minutes, and the settings page has to be able to explain a turn that came back from
+   * the fallback without the person guessing.
+   */
+  rateWindows: RateWindow[];
+  /** the host's clock when `rateWindows` was read; 0 before the first read */
+  rateWindowsAt: number;
   triggerBusy: boolean;
   /** the trigger form's last failure; kept off the page-wide banner */
   triggerError: string | null;
@@ -209,6 +219,8 @@ export const INITIAL_STATE: AppState = {
   pluginBusy: false,
   pluginError: null,
   triggers: [],
+  rateWindows: [],
+  rateWindowsAt: 0,
   triggerBusy: false,
   triggerError: null,
   catalog: [],
@@ -480,7 +492,7 @@ export class AppStore {
 
   async refresh(): Promise<void> {
     try {
-      const [agents, groups, skills, memories, usage, remote, providers, models, presets, devices, worktrees, plugins, triggers] = await Promise.all([
+      const [agents, groups, skills, memories, usage, remote, providers, models, presets, devices, worktrees, plugins, triggers, rateWindows] = await Promise.all([
         this.invoke(IPC_CHANNELS.agentList, undefined),
         this.invoke(IPC_CHANNELS.groupList, undefined),
         this.invoke(IPC_CHANNELS.skillList, undefined),
@@ -499,6 +511,11 @@ export class AppStore {
         this.invoke(IPC_CHANNELS.worktreeList, undefined),
         this.invoke(IPC_CHANNELS.pluginList, undefined),
         this.invoke(IPC_CHANNELS.triggerList, undefined),
+        // A host that cannot answer this leaves the rest of the page standing: a missing
+        // window list is not a reason to blank the interface. Read-only either way.
+        this.invoke(IPC_CHANNELS.modelRateWindows, undefined)
+          .then((r) => (r as { windows?: RateWindow[] } | undefined) ?? { windows: [] })
+          .catch(() => ({ windows: [] as RateWindow[] })),
       ]);
       const groupList = groups as Group[];
       const selected = this.state.selectedGroupId ?? groupList[0]?.id ?? null;
@@ -549,6 +566,10 @@ export class AppStore {
         plugins: pluginPayload.plugins ?? [],
         pluginBindings: pluginPayload.bindings ?? [],
         triggers: triggerPayload,
+        rateWindows: Array.isArray((rateWindows as { windows?: RateWindow[] }).windows)
+          ? (rateWindows as { windows: RateWindow[] }).windows
+          : [],
+        rateWindowsAt: Number((rateWindows as { at?: number }).at) || 0,
       });
     } catch (e) {
       this.set({ error: e instanceof Error ? e.message : String(e), ready: true });

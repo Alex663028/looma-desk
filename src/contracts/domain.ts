@@ -456,6 +456,50 @@ export interface Trigger {
 }
 
 // ---------------------------------------------------------------------------
+// Provider rate windows
+// ---------------------------------------------------------------------------
+
+/**
+ * Which header a window was read from.
+ *
+ * Closed on purpose: the interface shows something to a person, and "some header said
+ * so" is worse than naming the one that did.
+ *
+ * - `retry-after-ms`      non-standard but widely sent by OpenAI-compatible proxies
+ * - `retry-after`         seconds or an HTTP date (the standard one)
+ * - `ratelimit-reset`     the IETF draft's delta-seconds form
+ * - `ratelimit-reset-header` any `*-ratelimit-*-reset` absolute timestamp, collapsed
+ * - `backoff`             no header at all; a window this app assumed for itself
+ */
+export type RateWindowSource =
+  | 'retry-after-ms'
+  | 'retry-after'
+  | 'ratelimit-reset'
+  | 'ratelimit-reset-header'
+  | 'backoff';
+
+/**
+ * One provider's own "do not ask again before this time".
+ *
+ * Kept per provider and model rather than globally: a 429 is about one quota, and
+ * disabling every provider because one of them refused would turn a single exhausted
+ * key into an outage. `model: ''` means the provider said it applies to all of its
+ * models. The record is persisted so a restart does not immediately retry into a
+ * cooling target, and the interface reads the same rows it is enforced from.
+ */
+export interface RateWindow {
+  providerId: Identifier;
+  /** the model the window covers; an empty string covers every model on the provider */
+  model: string;
+  /** epoch ms after which an attempt is allowed again */
+  until: Timestamp;
+  source: RateWindowSource;
+  /** the HTTP status that opened it; 0 when nothing answered */
+  status: number;
+  observedAt: Timestamp;
+}
+
+// ---------------------------------------------------------------------------
 // Adapter plugins
 // ---------------------------------------------------------------------------
 

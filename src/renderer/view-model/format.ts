@@ -40,6 +40,23 @@ const STATE_KEYS: Record<string, string> = {
   archived: 'format.agentState.archived',
 };
 
+/**
+ * A future instant, as a short wait: "in 25s", "25 秒后".
+ *
+ * `formatRelativeTime` measures backwards. A cooling window is the one place the
+ * interface has to say how long something will keep *not* happening, and rendering a
+ * future time with the past-tense helper produced "-20s ago" for a window that had not
+ * started. Zero or negative means it is over, not that it was long ago.
+ */
+export function formatUntil(at: number, now: number): string {
+  const seconds = Math.ceil((at - now) / 1000);
+  if (!Number.isFinite(seconds) || seconds <= 0) return t('time.now');
+  if (seconds < 60) return t('time.inSeconds', { n: seconds });
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes < 60) return t('time.inMinutes', { n: minutes });
+  return t('time.inHours', { n: Math.ceil(minutes / 60) });
+}
+
 export function formatAgentState(state: string): string {
   const key = STATE_KEYS[state];
   return key ? t(key) : state;

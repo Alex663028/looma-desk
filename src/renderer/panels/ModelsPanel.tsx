@@ -1,9 +1,10 @@
 import React from 'react';
-import type { Agent, AgentModelBinding, Identifier } from '../../contracts/domain.ts';
+import type { Agent, AgentModelBinding, Identifier, RateWindow } from '../../contracts/domain.ts';
 import { Badge, Button, Card, EmptyState, Field, Toolbar } from '../components/primitives.tsx';
 import { t } from '../view-model/i18n.ts';
 import { describeKeyStorage } from '../view-model/credential-view.ts';
 import { failureDetail, performAction, type ActionResult } from '../view-model/action-feedback.ts';
+import { formatUntil } from '../view-model/format.ts';
 
 export interface ProviderRow {
   id: string;
@@ -76,6 +77,8 @@ export function ModelsPanel({
   testResult,
   /** How the host keeps secrets; null until it has been asked. */
   credentialStatus,
+  rateWindows,
+  rateWindowsAt,
   onAddProvider,
   onRemoveProvider,
   onAddModel,
@@ -97,6 +100,10 @@ export function ModelsPanel({
   busy: boolean;
   testResult: { ok: boolean; detail: string } | null;
   credentialStatus: { refs: string[]; persistent: boolean } | null;
+  /** providers currently inside their own "not before" window, soonest first */
+  rateWindows: RateWindow[];
+  /** the host's clock when the list was read; 0 before the first read */
+  rateWindowsAt: number;
   onAddProvider: (input: { label: string; protocol: string; baseUrl: string; credentialRef: string | null; local: boolean }) => Promise<AddProviderOutcome>;
   onRemoveProvider: (id: Identifier) => void;
   onAddModel: (providerId: Identifier, model: string) => void | Promise<unknown>;
@@ -394,6 +401,10 @@ export function ModelsPanel({
     }
   }
 
+  // Windows were measured at `rateWindowsAt`. Rendering against that same instant keeps
+  // a row from reading "in -2s" between a refresh and the next re-render.
+  const now = rateWindowsAt > 0 ? rateWindowsAt : Date.now();
+
   return (
     <div className="panel">
       <Card
@@ -498,6 +509,32 @@ export function ModelsPanel({
           </p>
         )}
       </Card>
+
+      {/* A window is the provider telling us a time. Showing it is what turns "why did
+          that turn come back from the other model" into a fact instead of a guess. */}
+      {rateWindows.length > 0 && (
+        <Card title={t('models.cooling.title')} meta={<span>{rateWindows.length}</span>}>
+          <p className="hint">{t('models.cooling.hint')}</p>
+          <ul className="rows">
+            {rateWindows.map((w) => (
+              <li className="row" key={`${w.providerId}::${w.model}`}>
+                <div className="row__main">
+                  <span className="row__name">
+                    {providers.find((p) => p.id === w.providerId)?.label ?? w.providerId}
+                    {' · '}
+                    {w.model || t('models.cooling.allModels')}
+                  </span>
+                  <span className="row__meta">
+                    {t('models.cooling.until', { time: formatUntil(w.until, now) })}
+                    {' · '}
+                    {t('models.cooling.source', { header: w.source })}
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
 
       <Card title={t('models.addProvider')}>
         <Field label={t('models.presetLabel')} hint={t('models.presetHint')}>

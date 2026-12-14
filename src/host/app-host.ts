@@ -38,13 +38,14 @@ import { TaskBoard } from '../core/tasks/task-board.ts';
 import { MAX_PAYLOAD, TriggerStore } from '../core/triggers/trigger-store.ts';
 import { PluginRegistry } from '../core/plugins/plugin-registry.ts';
 import type {
-  AgentSessionRef, AgentStatusLine, PluginBinding, PluginRecord, TaskDispatch, Trigger, WorkTask,
+  AgentSessionRef, AgentStatusLine, PluginBinding, PluginRecord, RateWindow, TaskDispatch, Trigger, WorkTask,
 } from '../contracts/domain.ts';
 import { nodeInstallCandidates, resolveCommand } from '../core/agents/binary-locator.ts';
 import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, chmodSync } from 'node:fs';
 import { newId, now } from '../core/util.ts';
 import { buildBackup, backupFilename, isEmptyBackup, uniqueBackupName } from './backup.ts';
-import { ChatClient } from '../core/models/chat-client.ts';
+import { ChatClient, type RateLimitEvent } from '../core/models/chat-client.ts';
+import { RateWindowStore, rateWindowKey } from '../core/models/rate-windows.ts';
 import {
   MemoryCredentialStore, credentialsFileStore, plaintextCodec, type CredentialsFile, type SecretsCodec,
 } from '../core/models/credentials.ts';
@@ -207,6 +208,13 @@ export class AppHost {
   statusLines = new Map<Identifier, AgentStatusLine>();
   /** tasks and their dispatches; see task-board.ts */
   tasks: TaskBoard;
+  /**
+   * The windows providers said they are still in; see models/rate-windows.ts.
+   *
+   * Owned here rather than inside the client so it can be persisted, shown, and read by
+   * the failover decision — the same rows in all three places.
+   */
+  rateWindows: RateWindowStore;
   /** scheduled and webhook entry points; see triggers/trigger-store.ts */
   triggers: TriggerStore;
   /**
@@ -277,10 +285,14 @@ export class AppHost {
     this.registry = new ModelRegistry(this.clock);
     this.credentials = config.credentials ?? this.buildCredentialsStore(config);
     this.fetchImpl = config.fetchImpl ?? fetch;
+    this.rateWindows = new RateWindowStore({ clock: this.clock });
     this.chatClient = new ChatClient({
       credentials: this.credentials,
       fetchImpl: this.fetchImpl,
       clock: this.clock,
+      // A 429 carries the only fact worth keeping about a rate limit: when not to
+      // knock. Recording it here survives the restart that would otherwise forget it.
+      onRateLimit: (event) => this.noteRateLimit(event),
     });
     // Real models when an agent is bound to one; deterministic mock otherwise so a
     // fresh install still works offline with no key.
@@ -293,6 +305,9 @@ export class AppHost {
         const binding = this.bindings.get(agentId);
         return binding ? this.registry.findModel(binding.providerId, binding.model)?.maxOutputTokens : undefined;
       },
+      // Read at call time, not captured: a window recorded one turn ago must change the
+      // next turn's route without rebuilding the adapter.
+      coolingFor: (target) => this.rateWindows.coolingAt(target.providerId, target.model, this.clock()),
     });
     this.plugins = new PluginRegistry({ clock: this.clock });
     const mock = new MockAgentAdapter();
@@ -548,6 +563,30 @@ export class AppHost {
     }
   }
 
+  /**
+   * Remembers one provider window and commits it at once.
+   *
+   * Committed immediately because surviving a restart is the entire point: a window lost
+   * with the process is exactly the state that sends the next launch back into a
+   * provider that is still cooling. A failed save is reported and does not fail the
+   * call — the 429 is the caller's problem, the bookkeeping is ours.
+   */
+  private noteRateLimit(event: RateLimitEvent): void {
+    try {
+      this.rateWindows.record({
+        providerId: event.provider.id,
+        model: event.model,
+        until: event.until,
+        source: event.source,
+        status: event.status,
+        observedAt: this.clock(),
+      });
+      this.save();
+    } catch (e) {
+      this.errors.push(`persist after rate limit failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   /** The last reported status line for every agent that has one. */
   agentStatuses(): AgentStatusLine[] {
     return [...this.statusLines.values()].sort((a, b) => a.agentId.localeCompare(b.agentId));
@@ -738,6 +777,17 @@ export class AppHost {
       'plugin_bindings',
       this.plugins.exportBindings().map((binding) => ({ id: binding.agentId, data: binding })),
       () => ({ kind: 'plugin-binding' }),
+    );
+    // Pruned in the save cycle rather than on read: the deletion has to be committed too,
+    // or the table grows with windows about the past that nothing will ever consult.
+    this.rateWindows.prune(this.clock());
+    w.write(
+      'provider_rate_limits',
+      this.rateWindows.export().map((window) => ({
+        id: rateWindowKey(window.providerId, window.model),
+        data: window,
+      })),
+      (data) => ({ kind: (data as RateWindow).providerId }),
     );
   }
 
@@ -1152,6 +1202,16 @@ export class AppHost {
       this.log('triggers pruned', `${triggerRows.length - restoredTriggers} invalid rows`);
     }
     n += restoredTriggers;
+    // Rate windows are revalidated under today's rules: an unreadable end, an unknown
+    // source, or one that has already passed is dropped rather than trusted. A window
+    // years in the future would otherwise disable a target that works.
+    const rateWindowRows = this.db.entries<RateWindow>('provider_rate_limits');
+    const restoredWindows = this.rateWindows.restore(rateWindowRows.map((row) => row.data));
+    this.writer.adopt('provider_rate_limits', rateWindowRows.map((row) => row.id));
+    if (restoredWindows < rateWindowRows.length) {
+      this.log('rate windows pruned', `${rateWindowRows.length - restoredWindows} expired or invalid rows`);
+    }
+    n += restoredWindows;
     return n;
   }
 

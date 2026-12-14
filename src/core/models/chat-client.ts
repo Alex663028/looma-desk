@@ -5,15 +5,48 @@
 // hosted providers (OpenAI, DeepSeek, Moonshot, OpenRouter) work with one code path.
 import { costOf, type PriceEntry } from './pricing.ts';
 import { estimateTokens } from '../util.ts';
+import type { RateWindowSource } from '../../contracts/domain.ts';
+import { parseRateLimitWindow } from './rate-headers.ts';
 import type {
   ChatRequest, ChatResponse, ChatUsage, CredentialStore, ModelError, ProviderConfig,
 } from './types.ts';
 import { ModelError as ModelErrorClass } from './types.ts';
 
+/**
+ * The longest this client will sit waiting inside one turn.
+ *
+ * A provider that says "29 seconds" is not offering a retry, it is telling the caller to
+ * come back later. Stalling a turn for that long reads as a hang; five seconds is short
+ * enough that a person still sees an answer and long enough to clear the one- and
+ * two-second windows providers do use.
+ */
+export const MAX_RETRY_WAIT_MS = 5_000;
+
+/** A 429 that named a time. Reported so the host can remember and show it. */
+export interface RateLimitEvent {
+  provider: ProviderConfig;
+  /** the model that was asked for */
+  model: string;
+  /** the status that carried the window; 429 today */
+  status: number;
+  /** epoch ms after which the provider is willing to answer again */
+  until: number;
+  source: RateWindowSource;
+  /** the header the number came from, for the log */
+  header: string;
+}
+
 export interface ChatClientOptions {
   fetchImpl?: typeof fetch;
   credentials: CredentialStore;
   clock?: () => number;
+  /**
+   * Receives every 429 that named a time, before the error is thrown.
+   *
+   * A callback rather than a store: this client knows how to speak to a provider, not
+   * where windows are kept, and the host decides whether they outlive the process.
+   */
+  onRateLimit?: (event: RateLimitEvent) => void;
 }
 
 export interface CallOptions {
@@ -21,6 +54,13 @@ export interface CallOptions {
   /** retries for retryable failures (timeouts, 429, 5xx) */
   maxRetries?: number;
   retryDelayMs?: number;
+  /**
+   * The longest a stated provider window may be waited out inside this call.
+   *
+   * A longer window ends the retrying and throws instead: the caller can then try
+   * another target or report the time, both of which are better than a silent stall.
+   */
+  maxRetryWaitMs?: number;
   /** Model-specific declared price; overrides the global table for accounting. */
   price?: PriceEntry | null;
   /**
@@ -42,11 +82,13 @@ export class ChatClient {
   fetchImpl: typeof fetch;
   credentials: CredentialStore;
   clock: () => number;
+  onRateLimit?: (event: RateLimitEvent) => void;
 
   constructor(options: ChatClientOptions) {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.credentials = options.credentials;
     this.clock = options.clock ?? (() => Date.now());
+    this.onRateLimit = options.onRateLimit;
   }
 
   private authHeader(provider: ProviderConfig, apiKey?: string): Record<string, string> {
@@ -146,12 +188,47 @@ export class ChatClient {
         // The request body was sent, so its input tokens are the honest estimate of
         // what a retry costs on top of the eventual answer.
         abandonedInputTokens += this.estimateInputTokens(request);
-        await sleep(delay * Math.pow(2, attempt), options.signal);
+        const wait = this.retryWait(e, delay * Math.pow(2, attempt), options);
+        // null means the provider named a window longer than this call will hold a turn
+        // open. Waiting it out is indistinguishable from a hang, and re-asking at 250 ms
+        // is what produced three refusals for one exhausted quota.
+        if (wait === null) throw e;
+        await sleep(wait, options.signal);
       }
     }
     throw lastError instanceof Error
       ? lastError
       : new ModelErrorClass('network', 'request failed');
+  }
+
+  /**
+   * How long to wait before the next attempt, or null to stop retrying.
+   *
+   * The provider's own number wins over the fixed backoff, because the backoff is a
+   * guess and the header is a statement. A window longer than the caller allows ends the
+   * retries: the honest answer is the error plus its time, which a fallback target or a
+   * person can act on.
+   */
+  private retryWait(error: ModelErrorClass, backoff: number, options: CallOptions): number | null {
+    const window = error.retryAfterMs;
+    if (window === null || !Number.isFinite(window)) return backoff;
+    const ceiling = options.maxRetryWaitMs ?? MAX_RETRY_WAIT_MS;
+    if (window > ceiling) return null;
+    return Math.max(backoff, window);
+  }
+
+  /** Reports a window to whoever keeps them. A broken listener must not mask the 429. */
+  private noteRateLimit(
+    provider: ProviderConfig,
+    model: string,
+    status: number,
+    window: { until: number; source: RateWindowSource; header: string },
+  ): void {
+    try {
+      this.onRateLimit?.({ provider, model, status, until: window.until, source: window.source, header: window.header });
+    } catch {
+      // ignored by design: reporting a window is not the failure being reported
+    }
   }
 
   /** Rough input-token count for a request whose provider reported nothing. */
@@ -203,7 +280,7 @@ export class ChatClient {
           ?? new ModelErrorClass('network', `cannot reach ${provider.label}: ${describe(e)}`, true);
       }
 
-      if (!res.ok) throw await this.mapHttpError(res, provider, signal, () => timedOut);
+      if (!res.ok) throw await this.mapHttpError(res, provider, request, signal, () => timedOut);
 
       if (onDelta) {
         const type = (res.headers.get('content-type') ?? '').toLowerCase();
@@ -418,6 +495,7 @@ export class ChatClient {
   private async mapHttpError(
     res: Response,
     provider: ProviderConfig,
+    request: ChatRequest,
     signal: AbortSignal | undefined,
     timedOut: () => boolean,
   ): Promise<ModelErrorClass> {
@@ -436,7 +514,16 @@ export class ChatClient {
       return new ModelErrorClass('auth', `${provider.label} rejected the credential (HTTP ${res.status})${suffix}`, false);
     }
     if (res.status === 429) {
-      return new ModelErrorClass('rate-limit', `${provider.label} rate-limited the request (HTTP 429)${suffix}`, true);
+      // The provider's own deadline, when it named one. This is the difference between
+      // "retryable" and "retry at this moment": without it every 429 looked like a
+      // hiccup worth re-asking in 250 ms, which is how one exhausted quota became three
+      // refusals and a round that failed anyway.
+      const at = this.clock();
+      const window = parseRateLimitWindow(res.headers, at);
+      if (window) this.noteRateLimit(provider, request.model, res.status, window);
+      const stated = window ? Math.max(0, window.until - at) : null;
+      const when = stated === null ? '' : `, retry in ${Math.max(1, Math.round(stated / 1000))}s`;
+      return new ModelErrorClass('rate-limit', `${provider.label} rate-limited the request (HTTP 429${when})${suffix}`, true, stated);
     }
     if (res.status >= 500) {
       return new ModelErrorClass('network', `${provider.label} failed (HTTP ${res.status})${suffix}`, true);

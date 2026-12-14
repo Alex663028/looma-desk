@@ -1,4 +1,4 @@
-import type { Identifier, ModelTarget, UsageEntry } from '../../contracts/domain.ts';
+import type { Identifier, ModelTarget, Timestamp, UsageEntry } from '../../contracts/domain.ts';
 import { estimateAgentInputTokens } from './agent-request.ts';
 
 export interface AgentInvocation {
@@ -55,6 +55,15 @@ export interface AgentReply {
    * one broke without re-reading configuration that may have changed since.
    */
   servedByFallback?: ModelTarget | null;
+  /**
+   * Set when the primary was skipped (not failed) because its provider was still
+   * cooling and the fallback answered instead.
+   *
+   * Distinct from `servedByFallback` on purpose: "the primary broke" and "the primary
+   * asked us not to knock" are different facts, and a reply that silently came from
+   * somewhere else is what makes a person believe their bound model is being ignored.
+   */
+  coolingSkipped?: { target: ModelTarget; until: Timestamp } | null;
   /**
    * The session to continue next time, when this adapter can resume one.
    *

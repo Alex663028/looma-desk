@@ -141,6 +141,20 @@ export const modelHandlers: HandlerTable = {
     };
   },
 
+  /**
+   * The windows a provider said it is still in.
+   *
+   * Read-only, and deliberately its own channel rather than a field on the provider
+   * list: a provider is configuration a person edits, a window is something that
+   * happened a minute ago. Mixing the two would make the settings page a live view and
+   * the save path a source of truth about the past.
+   */
+  [IPC_CHANNELS.modelRateWindows]: (host) => {
+    const h = host as AppHost;
+    const at = h.clock();
+    return { windows: h.rateWindows.list(at), at };
+  },
+
   [IPC_CHANNELS.modelAdd]: (host, payload) => {
     const h = host as AppHost;
     const p = payload as { providerId: Identifier; model: string; label?: string };

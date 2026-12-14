@@ -1,6 +1,8 @@
 // AgentAdapter backed by a real model. This is what replaces the mock once a
 // provider is configured; the group engine cannot tell the difference.
-import type { AgentModelBinding, Identifier, ModelTarget, UsageEntry } from '../../contracts/domain.ts';
+import type {
+  AgentModelBinding, Identifier, ModelTarget, RateWindow, UsageEntry,
+} from '../../contracts/domain.ts';
 import type { AgentAdapter, AgentInvocation, AgentReply, CancelToken } from '../adapters/agent-adapter.ts';
 import { buildAgentMessages } from '../adapters/agent-request.ts';
 import { ChatClient } from './chat-client.ts';
@@ -24,6 +26,14 @@ export interface ModelAdapterConfig {
   /** Per-model output ceiling, used before the group's preflight estimate too. */
   outputTokensFor?: (agentId: Identifier) => number | null | undefined;
   temperature?: number;
+  /**
+   * The window a provider said it is still in, for one target.
+   *
+   * Returning one lets this adapter skip a known refusal when a fallback exists. It is
+   * a lookup rather than a flag so the decision is made from the same rows the
+   * interface shows, at the moment of the call.
+   */
+  coolingFor?: (target: ModelTarget) => RateWindow | null;
 }
 
 export interface ModelAdapterStats {
@@ -31,6 +41,13 @@ export interface ModelAdapterStats {
   failures: number;
   /** Turns that were completed by the fallback after the primary failed. */
   failovers: number;
+  /**
+   * Turns that went to the fallback without trying the primary, because the primary's
+   * provider had said it was still cooling. Also counted in `failovers` — the fallback
+   * did answer — and kept separately because nothing broke in these: a rising count
+   * means a provider is limiting us, not failing.
+   */
+  cooldownSkips: number;
   lastError: string | null;
 }
 
@@ -71,7 +88,7 @@ interface AttemptResult {
 export class ModelAgentAdapter implements AgentAdapter {
   id = 'model';
   config: ModelAdapterConfig;
-  stats: ModelAdapterStats = { calls: 0, failures: 0, failovers: 0, lastError: null };
+  stats: ModelAdapterStats = { calls: 0, failures: 0, failovers: 0, cooldownSkips: 0, lastError: null };
   inflight = new Map<Identifier, InflightEntry>();
   /** Request ids are per-instance and monotonic; they are never reused. */
   private requestSeq = 0;
@@ -120,6 +137,43 @@ export class ModelAgentAdapter implements AgentAdapter {
       : undefined;
 
     try {
+      const fallback = binding.fallback ?? null;
+      const cooling: RateWindow | null = this.config.coolingFor?.(binding) ?? null;
+      // The target to try before the primary, when the primary's provider has already
+      // said it is still in a window. Null in every other case, which keeps the ordinary
+      // path below byte-for-byte what it was.
+      const standIn: { target: ModelTarget; cooling: RateWindow } | null
+        = cooling !== null && fallback !== null && !sameTarget(binding, fallback)
+          ? { target: fallback, cooling }
+          : null;
+      // Set when the stand-in was tried first and failed: the primary is then the only
+      // target left, so the failover path below must not try the same stand-in twice.
+      let standInFailed = false;
+
+      if (standIn !== null) {
+        // With a second target the choice is free, so the known refusal is skipped
+        // instead of paid for. It is reported on the reply: answering from somewhere
+        // else without saying so is how a person concludes their bound model is being
+        // ignored.
+        try {
+          const preferred = await this.attempt(request.agentId, standIn.target, messages, controller.signal, onDelta);
+          this.stats.failovers += 1;
+          this.stats.cooldownSkips += 1;
+          return {
+            body: preferred.response.text,
+            usage: preferred.usage,
+            blocked: false,
+            servedBy: targetOf(standIn.target),
+            servedByFallback: targetOf(binding),
+            coolingSkipped: { target: targetOf(binding), until: standIn.cooling.until },
+          };
+        } catch (e) {
+          standInFailed = true;
+          // Text already reached the person: a second answer must not be appended to it.
+          if (emitted) throw e;
+        }
+      }
+
       try {
         const first = await this.attempt(request.agentId, binding, messages, controller.signal, onDelta);
         return {
@@ -129,9 +183,9 @@ export class ModelAgentAdapter implements AgentAdapter {
           servedBy: targetOf(binding),
         };
       } catch (error) {
-        const fallback = binding.fallback ?? null;
         if (
           fallback === null
+          || standInFailed
           || emitted
           || sameTarget(binding, fallback)
           || !canFailover(error)

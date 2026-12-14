@@ -69,10 +69,21 @@ export class ModelError extends Error {
   /** stable, machine-readable code the UI can branch on */
   code: 'auth' | 'rate-limit' | 'timeout' | 'network' | 'bad-response' | 'no-credential' | 'configuration' | 'cancelled';
   retryable: boolean;
-  constructor(code: ModelError['code'], message: string, retryable = false) {
+  /**
+   * How long the provider itself said to wait, in milliseconds.
+   *
+   * Set only when the response carried a window a caller can honour (`Retry-After` and
+   * friends). Null means "no time was stated", which is different from zero: a caller
+   * that treats null as zero retries immediately, exactly as before, while a named
+   * window is an instruction. Carried on the error rather than returned beside it so a
+   * caller catching a 429 through any layer still sees the provider's own deadline.
+   */
+  retryAfterMs: number | null;
+  constructor(code: ModelError['code'], message: string, retryable = false, retryAfterMs: number | null = null) {
     super(message);
     this.code = code;
     this.retryable = retryable;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 

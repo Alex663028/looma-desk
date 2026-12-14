@@ -96,6 +96,9 @@ export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
   IPC_CHANNELS.modelRemove,
   // Reaches only the URL the person typed; stores nothing. Token-gated like the rest.
   IPC_CHANNELS.modelDiscover,
+  // Read-only. The same rows the failover path consults, so a script can explain why a
+  // turn was answered by the fallback — and so a monitor can watch a provider go quiet.
+  IPC_CHANNELS.modelRateWindows,
   IPC_CHANNELS.credentialStatus,
   IPC_CHANNELS.credentialSet,
   IPC_CHANNELS.credentialClear,

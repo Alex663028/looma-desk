@@ -437,6 +437,8 @@ export function App(): React.ReactElement {
               busy={state.busy}
               testResult={state.modelTest}
               credentialStatus={state.credentials}
+              rateWindows={state.rateWindows}
+              rateWindowsAt={state.rateWindowsAt}
               onAddProvider={(i) => store.addProvider(i)}
               onRemoveProvider={(id) => { void store.removeProvider(id); }}
               onAddModel={(pid, m) => store.addModel(pid, m)}
