@@ -165,6 +165,28 @@ test('rate windows: several reset headers take the latest end', () => {
   assert.equal(window?.until, AT + 30_000);
 });
 
+test('rate windows: repeated reset headers folded by fetch are all read, keeping the latest', () => {
+  const numeric = new Headers();
+  numeric.append('ratelimit-reset', '30');
+  numeric.append('ratelimit-reset', '90');
+  const fromNumbers = parseRateLimitWindow(numeric, AT);
+  assert.equal(fromNumbers?.until, AT + 90_000);
+  assert.equal(fromNumbers?.source, 'ratelimit-reset');
+
+  // HTTP dates carry their own comma; a folded pair of dates must still parse as two.
+  const dates = new Headers();
+  dates.append('x-ratelimit-reset-tokens', new Date(AT + 30_000).toUTCString());
+  dates.append('x-ratelimit-reset-tokens', new Date(AT + 75_000).toUTCString());
+  const fromDates = parseRateLimitWindow(dates, AT);
+  assert.equal(fromDates?.until, AT + 75_000);
+
+  // Durations folded together take the longer wait as well.
+  const durations = new Headers();
+  durations.append('x-ratelimit-reset-requests', '2s');
+  durations.append('x-ratelimit-reset-requests', '1m');
+  assert.equal(parseRateLimitWindow(durations, AT)?.until, AT + 60_000);
+});
+
 // --- the store --------------------------------------------------------------
 
 test('rate windows: a later end is kept and an earlier one cannot shorten it', () => {
@@ -181,6 +203,28 @@ test('rate windows: a provider-wide window covers every model on it', () => {
   store.record({ providerId: 'p', model: '', until: AT + 20_000, source: 'ratelimit-reset', observedAt: AT });
   assert.equal(store.coolingAt('p', 'any-model', AT + 1000)?.until, AT + 20_000);
   assert.equal(store.coolingAt('other-provider', 'any-model', AT + 1000), null, 'a window is per provider');
+});
+
+test('rate windows: a null or missing timestamp falls back to the clock, not the epoch', () => {
+  const store = new RateWindowStore({ clock: () => AT });
+  const nullObserved = store.record({
+    providerId: 'p', model: 'm', until: AT + MAX_WINDOW_MS * 2, source: 'retry-after',
+    observedAt: null as unknown as number,
+  });
+  assert.equal(nullObserved?.observedAt, AT);
+  assert.equal(nullObserved?.until, AT + MAX_WINDOW_MS, 'clamped against now, not against 1970');
+  assert.equal(store.record({
+    providerId: 'p', model: 'm2', until: AT + 5000, source: 'retry-after',
+    status: null as unknown as number,
+  })?.status, 0);
+
+  const restored = new RateWindowStore({ clock: () => AT });
+  const count = restored.restore([
+    { providerId: 'p', model: 'm', until: AT + 60_000, source: 'retry-after', status: null, observedAt: null },
+  ] as unknown as RateWindow[], AT);
+  assert.equal(count, 1);
+  assert.equal(restored.coolingAt('p', 'm', AT)?.observedAt, AT);
+  assert.equal(restored.coolingAt('p', 'm', AT)?.status, 0);
 });
 
 test('rate windows: an absurd header is clamped instead of trusted', () => {

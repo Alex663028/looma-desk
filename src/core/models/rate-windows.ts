@@ -80,7 +80,11 @@ export class RateWindowStore {
       throw new RateWindowError(`Unknown rate-window source: ${String(input.source)}`);
     }
     const model = (input.model ?? '').trim();
-    const observedAt = Number.isFinite(Number(input.observedAt)) ? Number(input.observedAt) : this.clock();
+    // `Number(null)` is 0, so a null timestamp would otherwise look like an observation
+    // at the epoch and clamp the window against 1970 instead of now.
+    const observedAt = typeof input.observedAt === 'number' && Number.isFinite(input.observedAt)
+      ? input.observedAt
+      : this.clock();
     const stated = Number(input.until);
     if (!Number.isFinite(stated) || stated <= observedAt) return null;
     const until = Math.min(Math.trunc(stated), observedAt + MAX_WINDOW_MS);
@@ -94,7 +98,7 @@ export class RateWindowStore {
       source: input.source,
       // A window with no status comes from a caller that saw a 429 through another
       // path; 0 keeps "no status" distinguishable from a real one.
-      status: Number.isFinite(Number(input.status)) ? Number(input.status) : 0,
+      status: typeof input.status === 'number' && Number.isFinite(input.status) ? input.status : 0,
       observedAt,
     };
     this.windows.set(key, window);
@@ -169,13 +173,15 @@ export class RateWindowStore {
       if (this.windows.has(key)) continue;
       const until = Math.trunc(Number(row.until));
       if (until <= at) continue;
-      const observedAt = Number.isFinite(Number(row.observedAt)) ? Math.trunc(Number(row.observedAt)) : at;
+      const observedAt = typeof row.observedAt === 'number' && Number.isFinite(row.observedAt)
+        ? Math.trunc(row.observedAt)
+        : at;
       this.windows.set(key, {
         providerId: row.providerId.trim(),
         model,
         until: Math.min(until, at + MAX_WINDOW_MS),
         source: row.source,
-        status: Number.isFinite(Number(row.status)) ? Math.trunc(Number(row.status)) : 0,
+        status: typeof row.status === 'number' && Number.isFinite(row.status) ? Math.trunc(row.status) : 0,
         observedAt,
       });
       restored += 1;

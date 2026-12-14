@@ -14,17 +14,11 @@
 import type { Identifier, PluginBinding, PluginRecord } from '../../contracts/domain.ts';
 import { now } from '../util.ts';
 import { parsePluginManifest, ManifestError } from './manifest.ts';
-import { PluginAgentAdapter, type PluginSpawn } from './plugin-adapter.ts';
+import { PluginAgentAdapter, PluginError, type PluginSpawn } from './plugin-adapter.ts';
 
-export class PluginError extends Error {
-  code: string;
-
-  constructor(code: string, message: string) {
-    super(message);
-    this.name = 'PluginError';
-    this.code = code;
-  }
-}
+// One error class for the whole plugin layer: the adapter's instance checks and the
+// registry's refusals must both match what a caller catches.
+export { PluginError } from './plugin-adapter.ts';
 
 export interface PluginRegistryConfig {
   clock?: () => number;

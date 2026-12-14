@@ -305,11 +305,13 @@ export class TriggerStore {
         nextRunAt: enabled ? nextRunAt : null,
         secretHash,
         enabled,
-        lastRunAt: Number.isFinite(Number(row.lastRunAt)) ? Number(row.lastRunAt) : null,
-        failures: Number.isFinite(Number(row.failures)) ? Math.max(0, Number(row.failures)) : 0,
+        // A trigger that never ran stores null here; Number(null) is 0, so a plain
+        // finite check would turn "never" into "at the epoch".
+        lastRunAt: typeof row.lastRunAt === 'number' && Number.isFinite(row.lastRunAt) ? row.lastRunAt : null,
+        failures: typeof row.failures === 'number' && Number.isFinite(row.failures) ? Math.max(0, row.failures) : 0,
         lastError: typeof row.lastError === 'string' && row.lastError ? row.lastError : null,
-        runs: Number.isFinite(Number(row.runs)) ? Math.max(0, Number(row.runs)) : 0,
-        createdAt: Number.isFinite(Number(row.createdAt)) ? Number(row.createdAt) : at,
+        runs: typeof row.runs === 'number' && Number.isFinite(row.runs) ? Math.max(0, row.runs) : 0,
+        createdAt: typeof row.createdAt === 'number' && Number.isFinite(row.createdAt) ? row.createdAt : at,
       });
       restored += 1;
     }

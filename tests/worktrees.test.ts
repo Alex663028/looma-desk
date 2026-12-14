@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { AppHost } from '../src/host/app-host.ts';
@@ -52,9 +52,10 @@ class FakeGit implements CommandRunner {
     }
     if (args[2] === 'worktree' && args[3] === 'prune') return ok();
     // Read-only inspection: the fixtures below stand in for a real checkout.
-    if (args[2] === 'status') return ok(this.porcelain);
-    if (args[2] === 'diff' && args.includes('--numstat')) return ok(this.numstat);
-    if (args[2] === 'diff') return ok(this.diffText);
+    const sub = args[2] === '--no-optional-locks' ? args[3] : args[2];
+    if (sub === 'status') return ok(this.porcelain);
+    if (sub === 'diff' && args.includes('--numstat')) return ok(this.numstat);
+    if (sub === 'diff') return ok(this.diffText);
     return { code: 1, stdout: '', stderr: 'unexpected command', notFound: false };
   }
 }
@@ -302,15 +303,25 @@ test('worktrees: a file diff is scoped to that path and honours the staged flag'
     assert.equal(unstaged.staged, false);
     assert.match(unstaged.diff, /\+added line/);
     const plain = git.calls.at(-1) ?? [];
-    assert.deepEqual(plain.slice(3), ['diff', '--no-color', '--', 'src/app.ts']);
+    assert.deepEqual(plain.slice(3), ['--no-optional-locks', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--', 'src/app.ts']);
 
     await manager.diff(record.id, { file: 'src/app.ts', staged: true });
     const cached = git.calls.at(-1) ?? [];
-    assert.deepEqual(cached.slice(3), ['diff', '--cached', '--no-color', '--', 'src/app.ts']);
+    assert.deepEqual(cached.slice(3), ['--no-optional-locks', 'diff', '--no-ext-diff', '--no-textconv', '--cached', '--no-color', '--', 'src/app.ts']);
 
     const whole = await manager.diff(record.id, {});
     assert.equal(whole.file, null);
-    assert.deepEqual((git.calls.at(-1) ?? []).slice(3), ['diff', '--no-color']);
+    assert.deepEqual((git.calls.at(-1) ?? []).slice(3), ['--no-optional-locks', 'diff', '--no-ext-diff', '--no-textconv', '--no-color']);
+    // Every read command declines optional locks and external diff drivers.
+    const readCalls = git.calls.filter((call) => call.includes('status') || call.includes('diff'));
+    assert.ok(readCalls.length > 0);
+    for (const call of readCalls) {
+      assert.ok(call.includes('--no-optional-locks'), `missing --no-optional-locks in ${call.join(' ')}`);
+      if (call.includes('diff')) {
+        assert.ok(call.includes('--no-ext-diff'), `missing --no-ext-diff in ${call.join(' ')}`);
+        assert.ok(call.includes('--no-textconv'), `missing --no-textconv in ${call.join(' ')}`);
+      }
+    }
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
@@ -327,7 +338,7 @@ test('worktrees: a path git did not report is refused without running git', asyn
     for (const file of ['../../etc/passwd', 'C:/Windows/win.ini', '--upload-pack=evil', 'src/other.ts', '']) {
       await assert.rejects(() => manager.diff(record.id, { file }), WorktreeError, `should refuse ${JSON.stringify(file)}`);
     }
-    const diffCalls = git.calls.slice(before).filter((call) => call[3] === 'diff' && !call.includes('--numstat'));
+    const diffCalls = git.calls.slice(before).filter((call) => call.includes('diff') && !call.includes('--numstat'));
     assert.deepEqual(diffCalls, [], 'no diff was requested for an unreported path');
   } finally {
     rmSync(base, { recursive: true, force: true });
@@ -353,6 +364,62 @@ test('worktrees: an untracked file is shown from its content, binary is named as
 
     const binary = await manager.diff(record.id, { file: 'logo.bin' });
     assert.match(binary.diff, /binary file, 5 bytes/);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('worktrees: an untracked symbolic link is refused rather than followed outside', async (t) => {
+  const { base, repo, git, manager } = setup();
+  try {
+    const record = await manager.create({ agentId: 'a1', repoPath: repo });
+    mkdirSync(record.path, { recursive: true });
+    const outside = join(base, 'outside-secret.txt');
+    writeFileSync(outside, 'top secret\n');
+    const outsideDir = join(base, 'outside-dir');
+    mkdirSync(outsideDir, { recursive: true });
+    writeFileSync(join(outsideDir, 'secret.txt'), 'top secret\n');
+    mkdirSync(join(record.path, 'nested'), { recursive: true });
+    let linkMade = false;
+    let junctionMade = false;
+    try {
+      symlinkSync(outside, join(record.path, 'link.txt'));
+      linkMade = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!['EPERM', 'EACCES', 'ENOSYS', 'UNKNOWN'].includes(code ?? '')) throw error;
+    }
+    try {
+      symlinkSync(outsideDir, join(record.path, 'nested', 'escape'), 'junction');
+      junctionMade = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!['EPERM', 'EACCES', 'ENOSYS', 'UNKNOWN'].includes(code ?? '')) throw error;
+    }
+    if (!linkMade && !junctionMade) {
+      t.skip('creating symlinks or junctions is not permitted here');
+      return;
+    }
+    if (linkMade) {
+      git.porcelain = '?? link.txt\u0000';
+      await assert.rejects(
+        () => manager.diff(record.id, { file: 'link.txt' }),
+        (error: unknown) => error instanceof WorktreeError && /symbolic link/i.test(error.message),
+      );
+    }
+    if (junctionMade) {
+      // A linked directory as an intermediate component is refused as well.
+      git.porcelain = '?? nested/escape/secret.txt\u0000';
+      await assert.rejects(
+        () => manager.diff(record.id, { file: 'nested/escape/secret.txt' }),
+        (error: unknown) => error instanceof WorktreeError && /symbolic link/i.test(error.message),
+      );
+    }
+    // A real file inside the same worktree still renders normally.
+    writeFileSync(join(record.path, 'nested', 'real.txt'), 'ok\n');
+    git.porcelain = '?? nested/real.txt\u0000';
+    const real = await manager.diff(record.id, { file: 'nested/real.txt' });
+    assert.match(real.diff, /\+ok/);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

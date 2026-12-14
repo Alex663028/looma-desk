@@ -9,6 +9,7 @@
 // or stale report therefore cannot finish work that someone else is still doing —
 // the failure mode that turns a task board into a suggestion box.
 import type {
+  DispatchStatus,
   Identifier,
   TaskDispatch,
   TaskStatus,
@@ -29,6 +30,8 @@ const MAX_TITLE = 200;
 const MAX_DETAIL = 4000;
 const MAX_NOTE = 400;
 const MAX_ATTEMPTS = 3;
+const TASK_STATUSES: readonly TaskStatus[] = ['pending', 'ready', 'dispatched', 'completed', 'failed', 'blocked'];
+const DISPATCH_STATUSES: readonly DispatchStatus[] = ['running', 'completed', 'failed', 'abandoned'];
 
 export interface CreateTaskInput {
   groupId: Identifier;
@@ -309,19 +312,25 @@ export class TaskBoard {
     return { tasks: this.list(), dispatches: [...this.dispatches.values()] };
   }
 
-  /** Rehydrates both tables; a dispatch whose task is gone is dropped. */
+  /**
+   * Rehydrates both tables; rows this build cannot make sense of are dropped.
+   *
+   * A row with an unknown status is refused rather than coerced to `pending`: coercion
+   * would quietly reopen finished work, and a status is the one field the completion
+   * rule depends on. A dispatch row is held to the same shape the board writes, since a
+   * hand-edited `running` row would otherwise be treated as an active attempt until the
+   * restart sweep below abandons it.
+   */
   restore(snapshot: { tasks: WorkTask[]; dispatches: TaskDispatch[] }): number {
     this.tasks.clear();
     this.dispatches.clear();
     let restored = 0;
     for (const row of snapshot.tasks) {
-      if (!row || typeof row.id !== 'string' || typeof row.groupId !== 'string') continue;
+      if (!row || typeof row.id !== 'string' || !row.id || typeof row.groupId !== 'string' || !row.groupId) continue;
       if (typeof row.title !== 'string' || !row.title.trim()) continue;
-      const status: TaskStatus = (['pending', 'ready', 'dispatched', 'completed', 'failed', 'blocked'] as const)
-        .includes(row.status) ? row.status : 'pending';
+      if (!TASK_STATUSES.includes(row.status)) continue;
       this.tasks.set(row.id, {
         ...row,
-        status,
         dependsOn: Array.isArray(row.dependsOn) ? row.dependsOn.filter((d) => typeof d === 'string') : [],
         blockedReason: typeof row.blockedReason === 'string' ? row.blockedReason : null,
         resultNote: typeof row.resultNote === 'string' ? row.resultNote : null,
@@ -329,9 +338,17 @@ export class TaskBoard {
       restored += 1;
     }
     for (const row of snapshot.dispatches) {
-      if (!row || typeof row.id !== 'string' || typeof row.taskId !== 'string') continue;
+      if (!row || typeof row.id !== 'string' || !row.id || typeof row.taskId !== 'string') continue;
       if (!this.tasks.has(row.taskId)) continue;
-      this.dispatches.set(row.id, row);
+      if (typeof row.agentId !== 'string' || !row.agentId.trim()) continue;
+      if (!Number.isInteger(row.attempt) || row.attempt < 1) continue;
+      if (!DISPATCH_STATUSES.includes(row.status)) continue;
+      if (typeof row.startedAt !== 'number' || !Number.isFinite(row.startedAt)) continue;
+      this.dispatches.set(row.id, {
+        ...row,
+        endedAt: typeof row.endedAt === 'number' && Number.isFinite(row.endedAt) ? row.endedAt : null,
+        note: typeof row.note === 'string' ? row.note : null,
+      });
     }
     // Nothing is in flight before a restore finishes, so an attempt still marked
     // `running` on disk is a crash leftover. Abandoning it — rather than trusting the
@@ -347,6 +364,10 @@ export class TaskBoard {
       const running = [...this.dispatches.values()].find((d) => d.taskId === id && d.status === 'running');
       if (!running) this.tasks.set(id, { ...task, status: 'ready', updatedAt: ts });
     }
+    // A stored `ready`/`pending` pair can disagree with the dependency graph after a
+    // hand edit or a dropped row; recomputing it once makes the restored board obey the
+    // same rule as one built in memory.
+    this.refresh();
     return restored;
   }
 

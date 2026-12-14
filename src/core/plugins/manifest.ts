@@ -68,6 +68,15 @@ function hasControlCharacters(value: string): boolean {
  * Reporting all problems together matters for a hand-written JSON document: fixing
  * them one refusal at a time is how a manifest gets abandoned half-way.
  */
+/** `statSync` in a try/catch: a path that vanished between checks is simply "not a directory". */
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 export function parsePluginManifest(raw: unknown): PluginManifestFields {
   const problems: string[] = [];
   if (!isPlainObject(raw)) throw new ManifestError('A plugin manifest must be a JSON object');
@@ -152,7 +161,7 @@ export function parsePluginManifest(raw: unknown): PluginManifestFields {
       problems.push('workdir must be an absolute path when it is given');
     } else if (!isAbsolute(workdirRaw)) {
       problems.push('workdir must be an absolute path');
-    } else if (!existsSync(workdirRaw) || !statSync(workdirRaw).isDirectory()) {
+    } else if (!isDirectory(workdirRaw)) {
       problems.push(`workdir is not a directory: ${workdirRaw}`);
     } else {
       workdir = workdirRaw;

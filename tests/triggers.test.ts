@@ -220,6 +220,7 @@ test('trigger: restore applies today\'s rules and moves a passed slot forward', 
   const kept = s.store.require('t1');
   assert.ok((kept.nextRunAt ?? 0) > at, 'a passed window becomes the next future one');
   assert.equal(kept.runs, 2, 'the history is kept, not reset');
+  assert.equal(kept.lastRunAt, null, 'a trigger that never ran still reports null, not the epoch');
 });
 
 // --- the host ----------------------------------------------------------------

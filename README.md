@@ -353,16 +353,20 @@ persistence layer or the remote surface.
   and gate the release artifacts`); the local-API surface fix as `9e46c98`, the two UI
   probe fixes as `93a50ee`, and the store/models/runtime follow-up as `21a505c`. The
   final audit adds archive hardening, private-runtime pinning for pnpm/yarn and
-  machine-checked build provenance, and the follow-up adds a live agent-activity view;
-  the commit containing this file is the source of the current artifacts, with 236
-  files scanned by the compliance gate and a clean working tree.
-- The source gate passes 741/741 tests. The five Orca-inspired capabilities (context
-  compaction, native notifications, worktree isolation, streaming, provider failover)
-  are implemented in this commit; `release/` was rebuilt from it and `verify:release`
+  machine-checked build provenance, and the follow-up adds a live agent-activity view.
+  The Orca-inspired passes add context compaction, native notifications, worktree
+  isolation and read-only change views, streaming output, provider failover, task
+  ownership and dispatch, provider session resume with a status line, an
+  out-of-process plugin protocol, scheduled and webhook triggers, and visible 429
+  rate windows; the 2026-12-14 re-review hardened them. The commit containing this
+  file is the source of the current artifacts, with 261 files scanned by the
+  compliance gate and a clean working tree.
+- The source gate passes 833/833 tests. The Orca-inspired capabilities above are
+  implemented in this commit; `release/` was rebuilt from it and `verify:release`
   passed (clean checkout, build-info matching HEAD, byte-identical zip `app.asar`,
-  bundle gate 22/22 and a 3/3 checksum manifest). The release build records its commit and tree in
-  `dist/build-info.json`, embedded in the asar and in `resources/`; `pnpm run
-  verify:release` compares that record with HEAD and proves the zip's build-info and
+  bundle gate 25/25 and a 3/3 checksum manifest). The release build records its commit and tree in
+  `dist/build-info.json`, embedded in the asar and in `resources/`; `node scripts/verify-release.mjs`
+  compares that record with HEAD and proves the zip's build-info and
   `app.asar` are byte-identical to the unpacked tree. `docs/REVIEW.md` and the
   `VERIFICATION.md` sections record what changed.
 - Tag `v0.5.0` and any `release/` files produced before `5e826dd` predate the sequential

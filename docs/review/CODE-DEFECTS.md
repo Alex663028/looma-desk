@@ -1462,3 +1462,86 @@ contract types so the host, renderer and tests agree on one shape:
   section: build-info matches HEAD, the zip `app.asar` is byte-identical to the
   unpacked tree, and all three artifact hashes match the manifest. Authoritative
   hashes remain in `release/SHA256SUMS.txt`.
+
+## 2026-12-14 — re-review of the seven Orca capabilities (`Claude`)
+
+ALEX asked for a re-review of the project and a further study of Orca. The seven
+capabilities from the previous pass were read against their contracts with the same
+questions, and the release provenance was rechecked.
+
+### Findings fixed
+
+- **Untracked symbolic links escaped the worktree (security).** `untrackedView`
+  checked the requested path lexically and then read it, so a symbolic link or
+  Windows junction inside a worktree pointing outside it made
+  `looma:worktree.diff` return the target file's bytes. It now walks each path
+  component from the worktree root with `lstatSync`, refuses symbolic links,
+  non-regular files and missing paths, and only then reads. A regression test
+  creates a junction to an outside directory and expects a refusal, while a real
+  untracked file still renders its diff.
+- **Read-only change views could still write locks or run repository helpers.**
+  Every worktree `status` and `diff` call now passes `--no-optional-locks`, and
+  every `diff` adds `--no-ext-diff --no-textconv`, so git neither takes optional
+  locks nor invokes an external diff driver or textconv filter configured by the
+  repository. The worktree tests assert these flags on every read call.
+- **Null timestamps became the epoch.** `MemoryRateWindowStore.record` and
+  `restore` converted `observedAt` and `status` through `Number(...)`, so `null` or
+  a missing value produced `0` instead of the clock or zero. Both now accept only
+  finite numbers. `TriggerStore.restore` applies the same guard to `lastRunAt`,
+  `createdAt`, `runs` and `failures`, so a trigger that never ran still reports
+  `null` rather than 1970.
+- **Folded reset headers lost windows.** Fetch folds repeated `ratelimit-reset`
+  headers into one comma-joined string. `parseRateLimitWindow` now parses the whole
+  value first and falls back to splitting only at date, weekday or numeric
+  boundaries, keeping the latest valid candidate. Tests use real `Headers` objects.
+- **Two `PluginError` classes.** The registry declared its own class while the
+  adapter and callers used the adapter's, so `instanceof` checks could miss manifest
+  refusals. The registry now imports and re-exports the adapter's single class.
+- **Manifest workdir race.** `existsSync` followed by an unguarded `statSync` could
+  throw on a path removed between the two calls; a guarded `isDirectory` helper now
+  refuses it cleanly.
+- **Task restore trusted malformed rows.** `TaskBoard.restore` coerced unknown task
+  statuses to `pending` and accepted dispatches with an unknown status, a blank
+  agent or a missing task. Malformed rows are now dropped, valid status sets are
+  enforced, and `refresh()` runs afterwards so dependency readiness is recomputed
+  for a hand-edited snapshot.
+
+### Orca study, continued
+
+Three Orca patterns remain candidates and were deliberately not invented in this
+pass:
+
+- **Changed-file quality gates and ratchets.** Run formatting, lint and focused
+  checks only on changed files and ratchet existing debt. This tree has compliance,
+  runtime, typecheck, icon and bundle gates, but no per-change ratchet yet.
+- **Hidden-renderer CDP check.** Renderer verification is currently a recorded
+  manual probe; a hidden-window CDP smoke would test the renderer in CI without a
+  visible desktop.
+- **Golden end-to-end journeys.** Protocol-level E2E suites exist, but there is no
+  small canonical script that drives first-run setup, a group round and an artifact
+  end to end.
+
+Build identity inside artifacts, which was on the same Orca list, is already covered:
+`dist/build-info.json` is embedded in the asar and resources and checked against
+HEAD by `verify:release`.
+
+### Verification of the re-review
+
+- Isolated suite `node --test tests/*.test.ts`: **PASS** — 833 tests, 833 passed,
+  0 failed, 0 cancelled, 0 skipped, 0 todo, 67.5 s. Four tests were added to the
+  829-test tree (symlink refusal, folded reset headers, null rate-window
+  timestamps, task restore validation) and one assertion was added to the trigger
+  restore test.
+- Feature suites: worktrees **17/17**, rate windows **23/23**, tasks + dispatch
+  **19/19**, plugins **21/21**, triggers **16/16**, session resume **8/8**
+  (**104/104** together).
+- Compliance gate `node scripts/compliance-check.mjs`: **PASS** — 261 files, 15
+  declared dependencies, 8 built-in agent catalog entries. Runtime verification,
+  the five `tsc --noEmit` projects and the icon gate: **PASS**.
+- `vite build` (renderer 418 KB), `build:main` (1372 KB) and the bundle gate
+  **25/25**: **PASS**.
+- Packaging and release were rebuilt from the clean commit containing this section;
+  `node scripts/checksum-release.mjs --require-all` and
+  `node scripts/verify-release.mjs`: **PASS** (clean checkout, build-info
+  commit/tree matching HEAD, byte-identical zip `app.asar`, strict bundle gate and
+  3/3 checksum hashes). Authoritative hashes remain in `release/SHA256SUMS.txt`.

@@ -12,9 +12,47 @@ TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3)
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
 
+## 2026-12-14 — re-review of the seven Orca capabilities (`Claude`)
+
+This pass re-reads the seven Orca capabilities against their contracts and fixes
+what the re-review found: an untracked symbolic link could make the worktree diff
+view read a file outside the worktree, git read calls lacked `--no-optional-locks`
+and diff calls lacked `--no-ext-diff --no-textconv`, null rate-window and trigger
+timestamps became the epoch, folded repeated reset headers were not parsed, the
+plugin layer had two `PluginError` classes, the manifest workdir check had a race,
+and task restore accepted malformed rows without recomputing readiness. The details
+are in `docs/review/CODE-DEFECTS.md`. The source-gate rows below were run directly
+with Node v26.12.1 because pnpm is not on this shell's PATH; every component of
+the `verify` script was run. Release artifacts were rebuilt from the clean commit
+containing this section and the full artifact gate was re-run against them. The
+authoritative hashes remain `release/SHA256SUMS.txt`.
+
+| Check | Command | Result |
+|---|---|---|
+| Compliance | `node scripts/compliance-check.mjs` | **PASS** — 261 files scanned, 15 declared dependencies attested, 8 built-in agent catalog entries |
+| Complete source gate | `verify` components run with Node v26.12.1: compliance, runtime, tests, five `tsc --noEmit`, `make-icon`, `verify-icon` | **PASS**, exit 0 — runtime PASS, **833/833 tests**, five typechecks clean, icon PASS |
+| Isolated behaviour suite | `node --test tests/*.test.ts` | **PASS — 833 tests, 833 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo**, 67.5 s |
+| Task ownership | `node --test tests/tasks.test.ts tests/dispatch-table.test.ts` | **PASS — 19 tests, 19 passed** — including restore refusing invalid statuses, dropping malformed dispatches and recomputing dependency readiness |
+| Session resume and status | `node --test tests/session-resume.test.ts` | **PASS — 8 tests, 8 passed** — resume only when declared, invalid handle falls back to full context |
+| Worktree views | `node --test tests/worktrees.test.ts` | **PASS — 17 tests, 17 passed** — status/diff only use `rev-parse`, `status`, `diff` with `--no-optional-locks` and `--no-ext-diff --no-textconv`; an untracked symlink/junction is refused rather than followed outside the worktree |
+| Plugin protocol | `node --test tests/plugins.test.ts` | **PASS — 21 tests, 21 passed** — one shared `PluginError`, all manifest problems reported at once, closed capability set, distinct refusal codes, disable revokes, restore re-validates |
+| Triggers | `node --test tests/triggers.test.ts` | **PASS — 16 tests, 16 passed** — including null `lastRunAt`/`createdAt` staying null on restore rather than becoming the epoch |
+| Rate windows | `node --test tests/rate-windows.test.ts` | **PASS — 23 tests, 23 passed** — folded repeated reset headers parsed with real `Headers`; null/missing timestamps fall back to the clock and zero status |
+| Line endings | `node --test tests/hygiene.test.ts` | **PASS** — every source file is stored with LF; a CR fails the test and names the file |
+| Typechecks | five `tsc --noEmit` projects (`base`, `renderer`, `desktop`, `electron`, `node`) | **PASS** — all exit 0 |
+| Source + compiled bundles | `node node_modules/vite/bin/vite.js build` → `node scripts/build-main.mjs` → `node scripts/verify-desktop-bundle.mjs` | **PASS**, exit 0 — renderer 418 KB, main 1372 KB, bundle gate 25/25 |
+| Packaging | `clean:release` → icon → `vite build` → `build:main:release` → `electron-builder --win nsis zip portable` | **PASS**, exit 0 — NSIS, ZIP and portable built from the clean commit containing this section; `build-info` records `dirty false` |
+| Manifest | `node scripts/checksum-release.mjs --require-all` | **PASS** — three entries, LF, no BOM, three required artifacts |
+| Clean-checkout release gate | `node scripts/verify-release.mjs` | **PASS**, exit 0 — clean checkout, `build-info` commit/tree match HEAD, zip `app.asar` and build-info byte-identical to the unpacked tree, strict bundle gate and 3/3 checksum hashes |
+
+The suite grew from 829 to 833 tests. The four new cases cover the symlink escape
+refusal, folded reset headers, null rate-window timestamps and task restore
+validation; one assertion was added to the existing trigger restore test.
+
 ## 2026-12-14 — seven Orca capabilities applied
 
-This pass applies all seven items the Orca comparison put forward: task ownership
+The rows below describe the tree at that pass (829 tests); the re-review section
+above supersedes those counts. This pass applies all seven items the Orca comparison put forward: task ownership
 with a completion rule, provider session resume, a one-line status comment,
 worktree read-only change views, a plugin protocol for out-of-process adapters,
 scheduled and webhook triggers, and visible 429 rate windows. The contracts are

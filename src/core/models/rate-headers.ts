@@ -98,6 +98,27 @@ export function parseMomentMs(value: string, at: number): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+/**
+ * Parses one header value that may hold several folded copies.
+ *
+ * `fetch` joins repeated headers of the same name into `"a, b"`. The whole value is tried
+ * first, because an HTTP date contains its own comma; only when that fails is the value
+ * split, and then only at commas that begin a weekday or a number, so the comma inside
+ * "Wed, 21 Oct ..." is left where it is.
+ */
+function parseMomentCandidates(value: string, at: number): number[] {
+  const whole = parseMomentMs(value, at);
+  if (whole !== null) return [whole];
+  const parts = value.split(/,\s*(?=(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),|\d)/);
+  if (parts.length < 2) return [];
+  const out: number[] = [];
+  for (const part of parts) {
+    const parsed = parseMomentMs(part, at);
+    if (parsed !== null) out.push(parsed);
+  }
+  return out;
+}
+
 function enumerate(source: HeaderSource): [string, string][] {
   const iterable = source as unknown as Iterable<[string, string]>;
   if (typeof (iterable as { [Symbol.iterator]?: unknown })[Symbol.iterator] === 'function') {
@@ -148,14 +169,15 @@ export function parseRateLimitWindow(headers: HeaderSource, at: number): ParsedW
   for (const [name, value] of enumerate(headers)) {
     if (!name.includes('ratelimit') || !name.includes('reset')) continue;
     if (name === 'retry-after-ms' || name === 'retry-after') continue;
-    const until = parseMomentMs(value, at);
-    if (until === null || !Number.isFinite(until) || until <= at) continue;
-    const candidate: ParsedWindow = {
-      until,
-      source: name === 'ratelimit-reset' ? 'ratelimit-reset' : 'ratelimit-reset-header',
-      header: name,
-    };
-    if (!best || candidate.until > best.until) best = candidate;
+    for (const until of parseMomentCandidates(value, at)) {
+      if (!Number.isFinite(until) || until <= at) continue;
+      const candidate: ParsedWindow = {
+        until,
+        source: name === 'ratelimit-reset' ? 'ratelimit-reset' : 'ratelimit-reset-header',
+        header: name,
+      };
+      if (!best || candidate.until > best.until) best = candidate;
+    }
   }
   return best;
 }

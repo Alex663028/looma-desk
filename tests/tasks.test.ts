@@ -164,6 +164,33 @@ test('task: restore drops rows that could not be used', () => {
   assert.deepEqual(b.listDispatches('t1').map((d) => d.id), ['d1'], 'a dispatch without its task is dropped');
 });
 
+test('task: restore refuses invalid statuses and recomputes dependency readiness', () => {
+  const b = board();
+  const base = { detail: '', ownerAgentId: null, blockedReason: null, resultNote: null, createdAt: 1, updatedAt: 1, closedAt: null, dependsOn: [] };
+  const restored = b.restore({
+    tasks: [
+      { ...base, id: 'done', groupId: 'g', title: 'Done', status: 'completed' },
+      { ...base, id: 'waiting', groupId: 'g', title: 'Waiting', status: 'ready', dependsOn: ['done'] },
+      { ...base, id: 'blocked-by-dep', groupId: 'g', title: 'Blocked by dep', status: 'ready', dependsOn: ['open'] },
+      { ...base, id: 'open', groupId: 'g', title: 'Open', status: 'ready' },
+      { ...base, id: 'bad', groupId: 'g', title: 'Bad status', status: 'mystery' },
+      { ...base, id: 'dispatched', groupId: 'g', title: 'Dispatched', status: 'dispatched', ownerAgentId: 'a1' },
+    ],
+    dispatches: [
+      { id: 'd-bad', taskId: 'dispatched', agentId: 'a1', attempt: 1, status: 'flying', startedAt: 1, endedAt: null, note: null },
+      { id: 'd-good', taskId: 'open', agentId: 'a1', attempt: 1, status: 'completed', startedAt: 1, endedAt: 2, note: 'done' },
+      { id: 'd-nobody', taskId: 'open', agentId: '   ', attempt: 2, status: 'failed', startedAt: 3, endedAt: 4, note: null },
+    ],
+  } as never);
+  assert.equal(restored, 5);
+  assert.equal(b.get('waiting')?.status, 'ready');
+  assert.equal(b.get('blocked-by-dep')?.status, 'pending', 'a ready task with an unfinished dependency becomes pending');
+  assert.equal(b.get('bad'), null, 'an unknown task status is dropped, not coerced');
+  assert.deepEqual(b.listDispatches('dispatched'), [], 'an unknown dispatch status is dropped');
+  assert.equal(b.get('dispatched')?.status, 'ready', 'with no valid running dispatch the task is dispatchable again');
+  assert.deepEqual(b.listDispatches('open').map((d) => d.id), ['d-good'], 'a dispatch without an agent is dropped');
+});
+
 test('task: runTask dispatches the owner, commits the answer and closes the task', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'looma-tasks-'));
   const adapter = new AnsweringAdapter();

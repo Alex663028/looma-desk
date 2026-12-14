@@ -12,7 +12,7 @@ unchanged. This file is the map; it does not repeat the text.
 
 | volume | sections | findings | what it holds |
 | --- | ---: | ---: | --- |
-| [`review/CODE-DEFECTS.md`](review/CODE-DEFECTS.md) | 18 | 71 | findings in code and behaviour, their fixes, and the feature passes built on them |
+| [`review/CODE-DEFECTS.md`](review/CODE-DEFECTS.md) | 19 | 71 | findings in code and behaviour, their fixes, and the feature passes built on them |
 | [`review/BUILD-AND-RELEASE.md`](review/BUILD-AND-RELEASE.md) | 4 | 6 | packaging, distributables, release gates, build provenance, runtime download |
 | [`review/PLATFORM-AND-ENVIRONMENT.md`](review/PLATFORM-AND-ENVIRONMENT.md) | 2 | 0 | Windows shell behaviour, the desktop session, git, a live-provider run |
 
@@ -46,6 +46,7 @@ section title. The two maps below resolve every such reference.
 | 2026-12-13 — store, models and runtime follow-up (`358bdeb` … `21a505c`) | 70 | code |
 | 2026-12-13 — independent final audit (`codex`) | — | build & release |
 | 2026-12-13 — Orca study and live agent activity (`Claude`) | — | code |
+| 2026-12-14 — re-review of the seven Orca capabilities (`Claude`) | — | code |
 | 2026-12-13 — real-provider live pass (`Claude`) | — | platform & environment |
 
 ## Findings

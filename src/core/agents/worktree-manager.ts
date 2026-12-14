@@ -5,7 +5,7 @@
 // object store; removing it is a single git command. The manager owns only paths
 // it created, under one root, so a corrupted record cannot make the app delete an
 // arbitrary directory.
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type {
   AgentWorktree, Identifier, WorktreeDiffView, WorktreeFileChange, WorktreeStatusView,
@@ -264,8 +264,11 @@ export class WorktreeManager {
    *
    * Read-only by construction: `rev-parse`, `status` and `diff` are the only commands
    * used, and none of them writes to the index, the working tree or the object store.
-   * A worktree an agent has been editing is otherwise a black box — the reason this
-   * view exists rather than a raw shell escape.
+   * `--no-optional-locks` stops git from refreshing the index behind the person's back,
+   * and `--no-ext-diff --no-textconv` stop repository configuration or `.gitattributes`
+   * from launching an external program while displaying a diff. A worktree an agent has
+   * been editing is otherwise a black box — the reason this view exists rather than a
+   * raw shell escape.
    */
   async status(id: Identifier): Promise<WorktreeStatusView> {
     const record = this.requireRecord(id);
@@ -274,8 +277,8 @@ export class WorktreeManager {
     }
     const [head, state, numstat] = await Promise.all([
       this.git(['-C', record.path, 'rev-parse', '--short', 'HEAD']),
-      this.git(['-C', record.path, 'status', '--porcelain=v1', '-z', '--untracked-files=all']),
-      this.git(['-C', record.path, 'diff', '--numstat', 'HEAD']),
+      this.git(['-C', record.path, '--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all']),
+      this.git(['-C', record.path, '--no-optional-locks', 'diff', '--no-ext-diff', '--no-textconv', '--numstat', 'HEAD']),
     ]);
     if (state.code !== 0) {
       throw new WorktreeError(`git status failed: ${firstLine(state.stderr) || 'unknown error'}`);
@@ -319,14 +322,18 @@ export class WorktreeManager {
       const change = this.changedFile(status, wanted);
       if (change.untracked) return this.untrackedView(record, change);
       const result = await this.git([
-        '-C', record.path, 'diff', ...(staged ? ['--cached'] : []), '--no-color', '--', change.path,
+        '-C', record.path, '--no-optional-locks', 'diff', '--no-ext-diff', '--no-textconv',
+        ...(staged ? ['--cached'] : []), '--no-color', '--', change.path,
       ]);
       if (result.code !== 0) {
         throw new WorktreeError(`git diff failed: ${firstLine(result.stderr) || 'unknown error'}`);
       }
       return this.capped(record, change.path, staged, result.stdout);
     }
-    const result = await this.git(['-C', record.path, 'diff', ...(staged ? ['--cached'] : []), '--no-color']);
+    const result = await this.git([
+      '-C', record.path, '--no-optional-locks', 'diff', '--no-ext-diff', '--no-textconv',
+      ...(staged ? ['--cached'] : []), '--no-color',
+    ]);
     if (result.code !== 0) {
       throw new WorktreeError(`git diff failed: ${firstLine(result.stderr) || 'unknown error'}`);
     }
@@ -364,13 +371,49 @@ export class WorktreeManager {
     return found;
   }
 
-  /** An untracked file, rendered as a new file: there is no diff to ask git for. */
-  private untrackedView(record: AgentWorktree, change: WorktreeFileChange): WorktreeDiffView {
-    const target = resolve(record.path, change.path);
+  /**
+   * Resolves an untracked path to a regular file inside the worktree.
+   *
+   * The status list has already vouched for the name, but git reports symlinks as
+   * untracked entries too: reading through one would follow it to whatever it points
+   * at. Every component below the worktree root is therefore inspected without
+   * following links, and a symlink anywhere on the path is refused.
+   */
+  private resolveUntracked(record: AgentWorktree, changePath: string): { path: string; size: number } {
+    const target = resolve(record.path, changePath);
     const rel = relative(record.path, target);
     if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
       throw new WorktreeError('That path is outside the worktree');
     }
+    const parts = changePath.split('/').filter((part) => part !== '' && part !== '.');
+    if (parts.length === 0 || parts.some((part) => part === '..')) {
+      throw new WorktreeError('That path is outside the worktree');
+    }
+    let current = record.path;
+    let info: ReturnType<typeof lstatSync> | null = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      current = join(current, parts[i]!);
+      try {
+        info = lstatSync(current);
+      } catch {
+        throw new WorktreeError('That file is no longer there');
+      }
+      if (info.isSymbolicLink()) {
+        throw new WorktreeError('That path is a symbolic link and is not shown');
+      }
+      const last = i === parts.length - 1;
+      if (last && !info.isFile()) {
+        throw new WorktreeError('That path is not a regular file');
+      }
+      if (!last && !info.isDirectory()) {
+        throw new WorktreeError('That file is no longer there');
+      }
+    }
+    return { path: current, size: info?.size ?? 0 };
+  }
+
+  /** An untracked file, rendered as a new file: there is no diff to ask git for. */
+  private untrackedView(record: AgentWorktree, change: WorktreeFileChange): WorktreeDiffView {
     const view = (diff: string, truncated: boolean): WorktreeDiffView => ({
       worktreeId: record.id,
       path: record.path,
@@ -380,8 +423,7 @@ export class WorktreeManager {
       truncated,
       observedAt: this.clock(),
     });
-    if (!existsSync(target)) throw new WorktreeError('That file is no longer there');
-    const size = statSync(target).size;
+    const { path: target, size } = this.resolveUntracked(record, change.path);
     if (size > MAX_UNTRACKED_READ) {
       return view(`new file: ${change.path}\n(file too large to show: ${size} bytes)\n`, true);
     }
