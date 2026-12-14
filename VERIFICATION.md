@@ -12,6 +12,43 @@ TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3)
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
 
+## 2026-12-14 — seven Orca capabilities applied
+
+This pass applies all seven items the Orca comparison put forward: task ownership
+with a completion rule, provider session resume, a one-line status comment,
+worktree read-only change views, a plugin protocol for out-of-process adapters,
+scheduled and webhook triggers, and visible 429 rate windows. The contracts are
+written down in `docs/spec/PLUGIN-PROTOCOL.md`, `docs/spec/TRIGGERS.md` and
+`docs/spec/RATE-WINDOWS.md`. The rows below describe the current tree; the release
+artifacts were rebuilt from the clean commit containing this section and the full
+artifact gate was re-run against them. The authoritative hashes remain
+`release/SHA256SUMS.txt`.
+
+| Check | Command | Result |
+|---|---|---|
+| Compliance | `node scripts/compliance-check.mjs` | **PASS** — 261 files scanned, 15 declared dependencies attested, 8 built-in agent catalog entries |
+| Complete source gate | `pnpm run verify` | **PASS**, exit 0 — compliance, runtime, **829/829 tests**, five typechecks and icon |
+| Isolated behaviour suite | `node --test tests/*.test.ts` | **PASS — 829 tests, 829 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo**, 49.8 s |
+| Task ownership | `node --test tests/tasks.test.ts tests/dispatch-table.test.ts` | **PASS — 18 tests, 18 passed** — only the active dispatch completes a task, stale or duplicate reports are refused, three failures block it, `block()` abandons a running attempt, a task another task depends on cannot be deleted, and a restart returns a dispatched task with no running dispatch to ready |
+| Session resume and status | `node --test tests/session-resume.test.ts` | **PASS — 8 tests, 8 passed** — resume is used only when the adapter declares `session:resume`, and a handle that is not in the transcript falls back to the full context |
+| Worktree views | `node --test tests/worktrees.test.ts` | **PASS — 16 tests, 16 passed** — status and diff run only `rev-parse`, `status` and `diff`; a path git did not report never reaches argv; both views are read-only local API channels |
+| Plugin protocol | `node --test tests/plugins.test.ts` | **PASS — 21 tests, 21 passed** — a refused manifest lists every problem at once, the command must be an absolute existing path, the capability set is closed, timeout/oversize/unknown-kind/no-reply have distinct codes, disabling revokes, restore re-validates |
+| Triggers | `node --test tests/triggers.test.ts` | **PASS — 16 tests, 16 passed** — the secret is stored as a digest and shown once, missed slots are not replayed, three consecutive failures pause the trigger, the inbound endpoint requires the secret and never returns conversation content |
+| Rate windows | `node --test tests/rate-windows.test.ts` | **PASS — 21 tests, 21 passed** — `Retry-After` is honoured (short waits retried, long ones fail with the stated deadline), a window survives a restart, and failover skips a cooling target while saying so |
+| Line endings | `node --test tests/hygiene.test.ts` | **PASS** — every source file is stored with LF; a CR fails the test and names the file |
+| Typechecks | five `tsc --noEmit` projects in `verify` | **PASS** — `base`, `renderer`, `desktop`, `electron` (CJS host) and `node` (ESM entry points) |
+| Source + compiled bundles | `pnpm run verify:source` | **PASS**, exit 0 — source gate, `vite build` (renderer 418 KB), `build:main` (1369 KB), bundle gate 25/25 |
+| Packaging | `clean:release` → icon → `vite build` → `build:main:release` → `electron-builder --win nsis zip portable` (output `C:/looma-release`, ASCII path per `docs/SIGNING.md`) | **PASS**, exit 0 — NSIS, ZIP and portable built from the clean commit containing this section; `build:main:release` recorded the commit with `dirty false` |
+| Manifest | `node scripts/checksum-release.mjs --require-all` | **PASS** — three entries, LF, no BOM, three required artifacts |
+| Clean-checkout release gate | `pnpm run verify:release` | **PASS**, exit 0 — clean checkout, `build-info` commit/tree match HEAD, zip `app.asar` and build-info byte-identical to the unpacked tree, strict bundle gate and 3/3 checksum hashes |
+
+The suite grew from 741 to 829 tests. The 88 new cases cover task ownership and
+dispatch completion, session resume and its fallback, the worktree status and diff
+views, manifest validation and the plugin turn contract (including timeout, oversize
+and a missing reply), the trigger store's schedule and secret handling, the inbound
+webhook endpoint, `Retry-After` parsing, the persisted rate windows and failover's
+cooling skip, and the LF line-ending gate.
+
 ## 2026-12-13 — five Orca-inspired capabilities (`Claude`)
 
 This pass implements the five items the Orca study had left open: context
