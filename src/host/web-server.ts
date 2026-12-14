@@ -105,6 +105,8 @@ export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
   IPC_CHANNELS.worktreeList,
   IPC_CHANNELS.worktreeCreate,
   IPC_CHANNELS.worktreeRemove,
+  IPC_CHANNELS.worktreeStatus,
+  IPC_CHANNELS.worktreeDiff,
   IPC_CHANNELS.taskList,
   IPC_CHANNELS.taskCreate,
   IPC_CHANNELS.taskUpdate,

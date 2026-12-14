@@ -1,5 +1,6 @@
 import React from 'react';
 import type { Agent, AgentWorktree, Identifier } from '../../contracts/domain.ts';
+import type { WorktreePeek } from '../state/app-store.ts';
 import { Badge, Button, Card, EmptyState, ErrorBanner, Field, Toolbar } from '../components/primitives.tsx';
 import { formatAgentState, toneForAgentState, formatRelativeTime } from '../view-model/format.ts';
 import { t } from '../view-model/i18n.ts';
@@ -12,6 +13,7 @@ export function RosterPanel({
   worktrees,
   worktreeBusy,
   worktreeError,
+  changes,
   onCreate,
   onCreateWorktree,
   onRemoveWorktree,
@@ -25,6 +27,15 @@ export function RosterPanel({
   worktrees: AgentWorktree[];
   worktreeBusy: boolean;
   worktreeError: string | null;
+  /** read-only inspection of one worktree, plus the calls that drive it */
+  changes: {
+    peek: WorktreePeek | null;
+    busy: boolean;
+    error: string | null;
+    onOpen: (worktreeId: Identifier) => void;
+    onOpenFile: (worktreeId: Identifier, file: string, staged: boolean) => void;
+    onClose: () => void;
+  };
   onCreate: (displayName: string, persona: string) => void;
   onCreateWorktree: (agentId: Identifier, repoPath: string) => void;
   onRemoveWorktree: (worktreeId: Identifier) => void;
@@ -151,26 +162,124 @@ export function RosterPanel({
         ) : (
           <ul className="rows">
             {worktrees.map((w) => (
-              <li className="row" key={w.id}>
-                <div className="row__main">
-                  <span className="row__name">{agentName(w.agentId)}</span>
-                  <span className="row__sub" title={w.path}>{w.path}</span>
-                </div>
-                <div className="row__side">
-                  <span className="row__meta">{t('worktrees.base')}: {w.baseRef}</span>
-                  <Button
-                    variant="danger"
-                    onClick={() => onRemoveWorktree(w.id)}
-                    disabled={worktreeBusy}
-                  >
-                    {t('worktrees.remove')}
-                  </Button>
-                </div>
-              </li>
+              <React.Fragment key={w.id}>
+                <li className="row">
+                  <div className="row__main">
+                    <span className="row__name">{agentName(w.agentId)}</span>
+                    <span className="row__sub" title={w.path}>{w.path}</span>
+                  </div>
+                  <div className="row__side">
+                    <span className="row__meta">{t('worktrees.base')}: {w.baseRef}</span>
+                    <Button
+                      variant="ghost"
+                      onClick={() => changes.onOpen(w.id)}
+                      disabled={changes.busy}
+                      title={t('worktrees.inspectHint')}
+                    >
+                      {t('worktrees.inspect')}
+                    </Button>
+                    <Button
+                      variant="danger"
+                      onClick={() => onRemoveWorktree(w.id)}
+                      disabled={worktreeBusy}
+                    >
+                      {t('worktrees.remove')}
+                    </Button>
+                  </div>
+                </li>
+                {changes.peek?.worktreeId === w.id && (
+                  <li className="row row--peek">
+                    <WorktreeChanges
+                      peek={changes.peek}
+                      busy={changes.busy}
+                      error={changes.error}
+                      onOpenFile={(file, staged) => changes.onOpenFile(w.id, file, staged)}
+                      onClose={changes.onClose}
+                    />
+                  </li>
+                )}
+              </React.Fragment>
             ))}
           </ul>
         )}
       </Card>
+    </div>
+  );
+}
+
+/**
+ * What an agent actually changed.
+ *
+ * A worktree that cannot be inspected is a black box, and a black box is what makes
+ * an isolation primitive feel like a place work disappears into. The list is read from
+ * the host on demand and shows both halves of a change separately, because a patch
+ * that is staged and a patch that is not are different answers to "what will be
+ * committed".
+ */
+function WorktreeChanges({
+  peek,
+  busy,
+  error,
+  onOpenFile,
+  onClose,
+}: {
+  peek: WorktreePeek;
+  busy: boolean;
+  error: string | null;
+  onOpenFile: (file: string, staged: boolean) => void;
+  onClose: () => void;
+}): React.ReactElement {
+  const { status, selected, diff } = peek;
+  return (
+    <div className="peek">
+      <div className="peek__head">
+        <span className="row__meta">{t('worktrees.head')}: {status.head ?? t('common.none')}</span>
+        <span className="row__meta">{t('worktrees.files', { n: status.files.length })}</span>
+        <Button variant="ghost" onClick={onClose}>{t('common.close')}</Button>
+      </div>
+      {error && <ErrorBanner message={error} />}
+      {status.clean ? (
+        <EmptyState title={t('worktrees.clean.title')} hint={t('worktrees.clean.hint')} />
+      ) : (
+        <ul className="rows">
+          {status.files.map((file) => (
+            <li className="row" key={file.path}>
+              <div className="row__main">
+                <span className="row__sub" title={file.path}>{file.path}</span>
+              </div>
+              <div className="row__side">
+                {file.untracked && <Badge tone="attention">{t('worktrees.untracked')}</Badge>}
+                {file.staged && <Badge tone="active">{t('worktrees.staged')}</Badge>}
+                {file.unstaged && <Badge>{t('worktrees.unstaged')}</Badge>}
+                <span className="row__meta">
+                  {file.additions === null ? '—' : `+${file.additions}`}
+                  {' '}
+                  {file.deletions === null ? '' : `\u2212${file.deletions}`}
+                </span>
+                {/* A file can be both staged and unstaged; each half is its own patch. */}
+                <Button variant="ghost" disabled={busy} onClick={() => onOpenFile(file.path, true)}>
+                  {t('worktrees.showStaged')}
+                </Button>
+                <Button variant="ghost" disabled={busy} onClick={() => onOpenFile(file.path, false)}>
+                  {t('worktrees.showUnstaged')}
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {status.truncated && <p className="hint">{t('worktrees.truncated', { n: status.files.length })}</p>}
+      {selected && diff && (
+        <div className="peek__diff">
+          <div className="peek__head">
+            <span className="row__meta">
+              {selected.file} · {selected.staged ? t('worktrees.staged') : t('worktrees.unstaged')}
+            </span>
+            {diff.truncated && <Badge tone="attention">{t('worktrees.diffTruncated')}</Badge>}
+          </div>
+          <pre className="diff">{diff.diff.trim() || t('worktrees.diffEmpty')}</pre>
+        </div>
+      )}
     </div>
   );
 }

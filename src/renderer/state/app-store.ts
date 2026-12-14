@@ -1,6 +1,9 @@
 // Minimal external store. No state library: the renderer only needs
 // subscribe/snapshot semantics, and React 19's useSyncExternalStore covers it.
-import type { Agent, AgentWorktree, Group, GroupBudget, Message, Skill, MemoryRecord, AuditRecord, TrustedDevice, Identifier, UsageEntry, AgentModelBinding } from '../../contracts/domain.ts';
+import type {
+  Agent, AgentWorktree, Group, GroupBudget, Message, Skill, MemoryRecord, AuditRecord, TrustedDevice,
+  Identifier, UsageEntry, AgentModelBinding, WorktreeDiffView, WorktreeStatusView,
+} from '../../contracts/domain.ts';
 import type { IpcChannel, ToolchainStatus, UsageSummary } from '../../contracts/ipc.ts';
 import { IPC_CHANNELS } from '../../contracts/ipc.ts';
 import type { CatalogEntry, CatalogActionOutcome } from '../view-model/catalog-view.ts';
@@ -65,6 +68,21 @@ export interface PresetView {
   hint: string;
 }
 
+/**
+ * An open look at one worktree.
+ *
+ * Kept in the store rather than in the panel's local state: the file list and the
+ * diff arrive from two separate host calls, and a panel re-render in between must not
+ * lose the file whose text is still on its way.
+ */
+export interface WorktreePeek {
+  worktreeId: Identifier;
+  status: WorktreeStatusView;
+  /** the half of the change being shown: the index, or the working tree */
+  selected: { file: string; staged: boolean } | null;
+  diff: WorktreeDiffView | null;
+}
+
 export interface AppState {
   ready: boolean;
   error: string | null;
@@ -107,6 +125,10 @@ export interface AppState {
   /** the worktree form's last failure; kept off the page-wide banner */
   worktreeError: string | null;
   worktreeBusy: boolean;
+  /** the worktree whose changes are open, if any */
+  worktreePeek: WorktreePeek | null;
+  worktreePeekBusy: boolean;
+  worktreePeekError: string | null;
   /** installable agent CLIs and their local state; loaded on demand */
   catalog: CatalogEntry[];
   catalogError: string | null;
@@ -167,6 +189,9 @@ export const INITIAL_STATE: AppState = {
   worktrees: [],
   worktreeError: null,
   worktreeBusy: false,
+  worktreePeek: null,
+  worktreePeekBusy: false,
+  worktreePeekError: null,
   catalog: [],
   catalogError: null,
   catalogBusyId: null,
@@ -741,6 +766,45 @@ export class AppStore {
     } finally {
       this.set({ worktreeBusy: false });
     }
+  }
+
+  /**
+   * Reads what a worktree currently holds.
+   *
+   * Read-only: opening this view cannot change the agent's checkout, and closing it
+   * forgets the diff rather than caching it, so a stale patch is never shown as if it
+   * were current.
+   */
+  async openWorktree(worktreeId: Identifier): Promise<void> {
+    this.set({ worktreePeekBusy: true, worktreePeekError: null });
+    try {
+      const status = await this.invoke(IPC_CHANNELS.worktreeStatus, { worktreeId }) as WorktreeStatusView;
+      this.set({ worktreePeek: { worktreeId, status, selected: null, diff: null } });
+    } catch (e) {
+      this.set({ worktreePeekError: errorMessage(e) });
+    } finally {
+      this.set({ worktreePeekBusy: false });
+    }
+  }
+
+  async openWorktreeFile(worktreeId: Identifier, file: string, staged: boolean): Promise<void> {
+    this.set({ worktreePeekBusy: true, worktreePeekError: null });
+    try {
+      const diff = await this.invoke(IPC_CHANNELS.worktreeDiff, { worktreeId, file, staged }) as WorktreeDiffView;
+      const peek = this.state.worktreePeek;
+      // The person may have closed the view or opened another worktree while the diff
+      // was in flight; showing it then would attach the text to the wrong record.
+      if (!peek || peek.worktreeId !== worktreeId) return;
+      this.set({ worktreePeek: { ...peek, selected: { file, staged }, diff } });
+    } catch (e) {
+      this.set({ worktreePeekError: errorMessage(e) });
+    } finally {
+      this.set({ worktreePeekBusy: false });
+    }
+  }
+
+  closeWorktree(): void {
+    this.set({ worktreePeek: null, worktreePeekError: null });
   }
 
   async createGroup(title: string, agentIds: Identifier[]): Promise<void> {

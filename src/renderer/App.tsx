@@ -364,6 +364,14 @@ export function App(): React.ReactElement {
               worktrees={state.worktrees}
               worktreeBusy={state.worktreeBusy}
               worktreeError={state.worktreeError}
+              changes={{
+                peek: state.worktreePeek,
+                busy: state.worktreePeekBusy,
+                error: state.worktreePeekError,
+                onOpen: (id) => { void store.openWorktree(id); },
+                onOpenFile: (id, file, staged) => { void store.openWorktreeFile(id, file, staged); },
+                onClose: () => store.closeWorktree(),
+              }}
               onCreate={(n, p) => { void store.createAgent(n, p); }}
               onCreateWorktree={(id, path) => { void store.createWorktree(id, path); }}
               onRemoveWorktree={(id) => { void store.removeWorktree(id); }}

@@ -36,4 +36,27 @@ export const worktreesHandlers: HandlerTable = {
     }
     return { removed: await h.worktrees.remove(request.worktreeId) };
   },
+
+  // Read-only. Separated from the mutating pair above on purpose: a person inspecting
+  // what an agent did must not need the same permission as removing the worktree.
+  [IPC_CHANNELS.worktreeStatus]: async (host, payload) => {
+    const h = host as AppHost;
+    const request = payload as { worktreeId: Identifier };
+    if (typeof request?.worktreeId !== 'string' || !request.worktreeId) {
+      throw new Error('A worktree id is required');
+    }
+    return h.worktrees.status(request.worktreeId);
+  },
+
+  [IPC_CHANNELS.worktreeDiff]: async (host, payload) => {
+    const h = host as AppHost;
+    const request = payload as { worktreeId: Identifier; file?: string | null; staged?: boolean };
+    if (typeof request?.worktreeId !== 'string' || !request.worktreeId) {
+      throw new Error('A worktree id is required');
+    }
+    return h.worktrees.diff(request.worktreeId, {
+      ...(request.file === undefined ? {} : { file: request.file }),
+      ...(request.staged === undefined ? {} : { staged: request.staged }),
+    });
+  },
 };

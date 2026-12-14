@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { AppHost } from '../src/host/app-host.ts';
+import { LOCAL_API_CHANNELS } from '../src/host/web-server.ts';
 import { IPC_CHANNELS } from '../src/contracts/ipc.ts';
 import type { AgentWorktree } from '../src/contracts/domain.ts';
 import type { CommandResult, CommandRunner } from '../src/core/agents/agent-installer.ts';
@@ -18,6 +19,13 @@ class FakeGit implements CommandRunner {
   notARepo = false;
   addFails: string | null = null;
   removeFails: string | null = null;
+  /** porcelain v1 -z fixture, NUL-separated */
+  porcelain = '';
+  /** `git diff --numstat HEAD` fixture */
+  numstat = '';
+  /** `git diff` text fixture */
+  diffText = '';
+  head = 'abc1234\n';
 
   constructor(repo: string) {
     this.repo = repo;
@@ -26,6 +34,7 @@ class FakeGit implements CommandRunner {
   async run(command: string, args: string[]): Promise<CommandResult> {
     this.calls.push([command, ...args]);
     if (command !== 'git') return { code: 1, stdout: '', stderr: 'not git', notFound: false };
+    if (args[2] === 'rev-parse' && args[3] === '--short') return ok(this.head);
     if (args[2] === 'rev-parse') {
       return this.notARepo
         ? { code: 128, stdout: '', stderr: 'fatal: not a git repository', notFound: false }
@@ -42,6 +51,10 @@ class FakeGit implements CommandRunner {
         : ok();
     }
     if (args[2] === 'worktree' && args[3] === 'prune') return ok();
+    // Read-only inspection: the fixtures below stand in for a real checkout.
+    if (args[2] === 'status') return ok(this.porcelain);
+    if (args[2] === 'diff' && args.includes('--numstat')) return ok(this.numstat);
+    if (args[2] === 'diff') return ok(this.diffText);
     return { code: 1, stdout: '', stderr: 'unexpected command', notFound: false };
   }
 }
@@ -220,5 +233,178 @@ test('worktrees: a host round-trips worktree records through the database', asyn
     reopened.close();
   } finally {
     rmSync(base, { recursive: true, force: true });
+  }
+});
+
+// --- read-only inspection ----------------------------------------------------
+
+test('worktrees: status merges the index column, the worktree column and untracked files', async () => {
+  const { base, repo, git, manager } = setup();
+  try {
+    const record = await manager.create({ agentId: 'a1', repoPath: repo });
+    // A real `git worktree add` creates the checkout; the fake runner does not.
+    mkdirSync(record.path, { recursive: true });
+    // ' M' unstaged, 'M ' staged, '??' untracked, 'R ' rename with its origin following.
+    git.porcelain = ' M src/app.ts\u0000M  src/staged.ts\u0000?? notes.md\u0000R  src/new-name.ts\u0000src/old-name.ts\u0000';
+    git.numstat = '3\t1\tsrc/app.ts\n12\t0\tsrc/staged.ts\n';
+    const status = await manager.status(record.id);
+
+    assert.equal(status.clean, false);
+    assert.equal(status.truncated, false);
+    assert.equal(status.head, 'abc1234');
+    assert.deepEqual(status.files.map((f) => f.path), ['notes.md', 'src/app.ts', 'src/new-name.ts', 'src/staged.ts']);
+    const app = status.files.find((f) => f.path === 'src/app.ts');
+    assert.deepEqual(app, { path: 'src/app.ts', staged: false, unstaged: true, untracked: false, additions: 3, deletions: 1 });
+    const staged = status.files.find((f) => f.path === 'src/staged.ts');
+    assert.equal(staged?.staged, true);
+    assert.equal(staged?.unstaged, false);
+    const untracked = status.files.find((f) => f.path === 'notes.md');
+    assert.deepEqual(untracked, { path: 'notes.md', staged: false, unstaged: false, untracked: true, additions: null, deletions: null });
+    // A rename is reported under its new path, not as 'old -> new'.
+    assert.ok(status.files.some((f) => f.path === 'src/new-name.ts'));
+    assert.equal(status.files.some((f) => f.path === 'src/old-name.ts'), false);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('worktrees: a clean worktree and a long file list are both reported honestly', async () => {
+  const { base, repo, git, manager } = setup();
+  try {
+    const record = await manager.create({ agentId: 'a1', repoPath: repo });
+    // A real `git worktree add` creates the checkout; the fake runner does not.
+    mkdirSync(record.path, { recursive: true });
+    const clean = await manager.status(record.id);
+    assert.equal(clean.clean, true);
+    assert.deepEqual(clean.files, []);
+
+    const many = Array.from({ length: 205 }, (_, i) => `?? f${String(i).padStart(3, '0')}.txt`).join('\u0000') + '\u0000';
+    git.porcelain = many;
+    const capped = await manager.status(record.id);
+    assert.equal(capped.files.length, 200, 'the view is capped');
+    assert.equal(capped.truncated, true, 'and it says so');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('worktrees: a file diff is scoped to that path and honours the staged flag', async () => {
+  const { base, repo, git, manager } = setup();
+  try {
+    const record = await manager.create({ agentId: 'a1', repoPath: repo });
+    // A real `git worktree add` creates the checkout; the fake runner does not.
+    mkdirSync(record.path, { recursive: true });
+    git.porcelain = ' M src/app.ts\u0000';
+    git.diffText = 'diff --git a/src/app.ts b/src/app.ts\n+added line\n';
+
+    const unstaged = await manager.diff(record.id, { file: 'src/app.ts' });
+    assert.equal(unstaged.file, 'src/app.ts');
+    assert.equal(unstaged.staged, false);
+    assert.match(unstaged.diff, /\+added line/);
+    const plain = git.calls.at(-1) ?? [];
+    assert.deepEqual(plain.slice(3), ['diff', '--no-color', '--', 'src/app.ts']);
+
+    await manager.diff(record.id, { file: 'src/app.ts', staged: true });
+    const cached = git.calls.at(-1) ?? [];
+    assert.deepEqual(cached.slice(3), ['diff', '--cached', '--no-color', '--', 'src/app.ts']);
+
+    const whole = await manager.diff(record.id, {});
+    assert.equal(whole.file, null);
+    assert.deepEqual((git.calls.at(-1) ?? []).slice(3), ['diff', '--no-color']);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('worktrees: a path git did not report is refused without running git', async () => {
+  const { base, repo, git, manager } = setup();
+  try {
+    const record = await manager.create({ agentId: 'a1', repoPath: repo });
+    // A real `git worktree add` creates the checkout; the fake runner does not.
+    mkdirSync(record.path, { recursive: true });
+    git.porcelain = ' M src/app.ts\u0000';
+    const before = git.calls.length;
+    for (const file of ['../../etc/passwd', 'C:/Windows/win.ini', '--upload-pack=evil', 'src/other.ts', '']) {
+      await assert.rejects(() => manager.diff(record.id, { file }), WorktreeError, `should refuse ${JSON.stringify(file)}`);
+    }
+    const diffCalls = git.calls.slice(before).filter((call) => call[3] === 'diff' && !call.includes('--numstat'));
+    assert.deepEqual(diffCalls, [], 'no diff was requested for an unreported path');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('worktrees: an untracked file is shown from its content, binary is named as binary', async () => {
+  const { base, repo, git, manager } = setup();
+  try {
+    const record = await manager.create({ agentId: 'a1', repoPath: repo });
+    // A real `git worktree add` creates the checkout; the fake runner does not.
+    mkdirSync(record.path, { recursive: true });
+    mkdirSync(record.path, { recursive: true });
+    writeFileSync(join(record.path, 'notes.md'), 'first line\nsecond line\n');
+    writeFileSync(join(record.path, 'logo.bin'), Buffer.from([0x89, 0x50, 0x00, 0x01, 0x02]));
+    git.porcelain = '?? notes.md\u0000?? logo.bin\u0000';
+
+    const text = await manager.diff(record.id, { file: 'notes.md' });
+    assert.match(text.diff, /^new file: notes\.md/);
+    assert.match(text.diff, /\+first line/);
+    assert.match(text.diff, /\+second line/);
+    assert.equal(text.truncated, false);
+
+    const binary = await manager.diff(record.id, { file: 'logo.bin' });
+    assert.match(binary.diff, /binary file, 5 bytes/);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('worktrees: status and diff refuse a record whose directory is gone', async () => {
+  const { base, repo, manager } = setup();
+  try {
+    const record = await manager.create({ agentId: 'a1', repoPath: repo });
+    // A real `git worktree add` creates the checkout; the fake runner does not.
+    mkdirSync(record.path, { recursive: true });
+    rmSync(record.path, { recursive: true, force: true });
+    await assert.rejects(() => manager.status(record.id), /directory is gone/);
+    await assert.rejects(() => manager.diff(record.id, {}), /directory is gone/);
+    await assert.rejects(() => manager.status('unknown'), /Unknown worktree/);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('worktrees: the host serves both views over the local API', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'looma-worktree-host-'));
+  const repo = join(dir, 'repo');
+  mkdirSync(repo, { recursive: true });
+  const git = new FakeGit(repo);
+  const host = new AppHost({
+    dbPath: join(dir, 'state.sqlite'),
+    worktreeRunner: git,
+    worktreeRoot: join(dir, 'worktrees'),
+  });
+  try {
+    const agent = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'A', persona: '' }) as { id: string };
+    const worktree = await host.dispatch(IPC_CHANNELS.worktreeCreate, { agentId: agent.id, repoPath: repo }) as { id: string; path: string };
+    mkdirSync(worktree.path, { recursive: true });
+    writeFileSync(join(worktree.path, 'notes.md'), 'hello\n');
+    git.porcelain = '?? notes.md\u0000';
+
+    const status = await host.dispatch(IPC_CHANNELS.worktreeStatus, { worktreeId: worktree.id }) as {
+      clean: boolean; files: { path: string; untracked: boolean }[];
+    };
+    assert.equal(status.clean, false);
+    assert.equal(status.files[0]?.path, 'notes.md');
+    assert.equal(status.files[0]?.untracked, true);
+
+    const diff = await host.dispatch(IPC_CHANNELS.worktreeDiff, { worktreeId: worktree.id, file: 'notes.md' }) as { diff: string };
+    assert.match(diff.diff, /\+hello/);
+
+    for (const channel of [IPC_CHANNELS.worktreeStatus, IPC_CHANNELS.worktreeDiff]) {
+      assert.ok(LOCAL_API_CHANNELS.has(channel), `${channel} must be reachable over the local API`);
+    }
+  } finally {
+    host.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

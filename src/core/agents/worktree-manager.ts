@@ -5,9 +5,11 @@
 // object store; removing it is a single git command. The manager owns only paths
 // it created, under one root, so a corrupted record cannot make the app delete an
 // arbitrary directory.
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import type { AgentWorktree, Identifier } from '../../contracts/domain.ts';
+import type {
+  AgentWorktree, Identifier, WorktreeDiffView, WorktreeFileChange, WorktreeStatusView,
+} from '../../contracts/domain.ts';
 import { newId } from '../util.ts';
 import type { CommandRunner, CommandResult } from './agent-installer.ts';
 
@@ -25,6 +27,15 @@ export interface WorktreeManagerConfig {
 
 const GIT_TIMEOUT_MS = 30_000;
 const MAX_WORKTREES = 8;
+/** Files a status view lists; beyond this a person needs a narrower question. */
+const MAX_STATUS_FILES = 200;
+/** Characters of diff text returned to the caller. */
+const MAX_DIFF_CHARS = 120_000;
+/** An untracked file is shown in full only up to this size. */
+const MAX_UNTRACKED_BYTES = 64 * 1024;
+const MAX_PATH_LENGTH = 400;
+/** An untracked file larger than this is not read at all. */
+const MAX_UNTRACKED_READ = 8 * 1024 * 1024;
 /** Git refs are passed as argv, but a leading dash still reads as an option. */
 const SAFE_REF = /^[A-Za-z0-9._/@{}~^:+-]+$/;
 const SAFE_SEGMENT = /[^A-Za-z0-9._-]+/g;
@@ -37,6 +48,82 @@ function firstLine(text: string): string {
 function segment(value: string): string {
   const cleaned = value.replace(SAFE_SEGMENT, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 40);
   return cleaned || 'agent';
+}
+
+/** One line of `git status --porcelain=v1 -z`, before paths are merged. */
+interface StatusEntry {
+  path: string;
+  /** the index column */
+  x: string;
+  /** the working-tree column */
+  y: string;
+}
+
+/**
+ * Parses porcelain v1 in NUL mode.
+ *
+ * The copy mode (`-z`) is not cosmetic: without it a path containing a newline or a
+ * quote is escaped, and a rename is written as `old -> new` on one line. With it, every
+ * field is NUL-terminated and a rename is `XY new\0old\0`.
+ */
+function parsePorcelain(text: string): StatusEntry[] {
+  const out: StatusEntry[] = [];
+  const fields = text.split('\0');
+  for (let i = 0; i < fields.length; i += 1) {
+    const entry = fields[i];
+    if (!entry || entry.length < 4) continue;
+    // slice rather than index: an indexed read is `string | undefined` under
+    // noUncheckedIndexedAccess, and this entry has already been length-checked.
+    const x = entry.slice(0, 1);
+    const y = entry.slice(1, 2);
+    const path = entry.slice(3);
+    if (x === 'R' || x === 'C') i += 1;
+    out.push({ path, x, y });
+  }
+  return out;
+}
+
+/**
+ * Parses `git diff --numstat`.
+ *
+ * A rename is summarised as `old => new` or with a brace expression, which is why a
+ * path here may not match the status entry; the counts are then simply absent rather
+ * than wrong. Binary files are reported as `-\t-`.
+ */
+function parseNumstat(text: string): Map<string, { additions: number | null; deletions: number | null }> {
+  const counts = new Map<string, { additions: number | null; deletions: number | null }>();
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    const first = line.indexOf('\t');
+    const second = line.indexOf('\t', first + 1);
+    if (first < 0 || second < 0) continue;
+    const added = line.slice(0, first);
+    const removed = line.slice(first + 1, second);
+    const path = line.slice(second + 1).replace(/\\/g, '/');
+    const binary = added === '-' || removed === '-';
+    counts.set(path, {
+      additions: binary ? null : Number.parseInt(added, 10),
+      deletions: binary ? null : Number.parseInt(removed, 10),
+    });
+  }
+  return counts;
+}
+
+function combine(entries: StatusEntry[], counts: Map<string, { additions: number | null; deletions: number | null }>): WorktreeFileChange[] {
+  return entries
+    .map(({ path, x, y }) => {
+      const untracked = x === '?' && y === '?';
+      const counted = counts.get(path);
+      return {
+        path,
+        staged: !untracked && x !== ' ' && x !== '?',
+        unstaged: !untracked && y !== ' ' && y !== '?',
+        untracked,
+        additions: counted?.additions ?? null,
+        deletions: counted?.deletions ?? null,
+      } satisfies WorktreeFileChange;
+    })
+    .sort((a, b) => a.path.localeCompare(b.path));
 }
 
 export class WorktreeManager {
@@ -163,6 +250,150 @@ export class WorktreeManager {
     }
     this.worktrees.delete(id);
     return true;
+  }
+
+  /** A worktree record that exists, or an error a person can read. */
+  private requireRecord(id: Identifier): AgentWorktree {
+    const record = this.worktrees.get(id);
+    if (!record) throw new WorktreeError('Unknown worktree');
+    return record;
+  }
+
+  /**
+   * What an agent changed in its worktree.
+   *
+   * Read-only by construction: `rev-parse`, `status` and `diff` are the only commands
+   * used, and none of them writes to the index, the working tree or the object store.
+   * A worktree an agent has been editing is otherwise a black box — the reason this
+   * view exists rather than a raw shell escape.
+   */
+  async status(id: Identifier): Promise<WorktreeStatusView> {
+    const record = this.requireRecord(id);
+    if (!existsSync(record.path)) {
+      throw new WorktreeError('The worktree directory is gone; remove the record');
+    }
+    const [head, state, numstat] = await Promise.all([
+      this.git(['-C', record.path, 'rev-parse', '--short', 'HEAD']),
+      this.git(['-C', record.path, 'status', '--porcelain=v1', '-z', '--untracked-files=all']),
+      this.git(['-C', record.path, 'diff', '--numstat', 'HEAD']),
+    ]);
+    if (state.code !== 0) {
+      throw new WorktreeError(`git status failed: ${firstLine(state.stderr) || 'unknown error'}`);
+    }
+    const files = combine(parsePorcelain(state.stdout), parseNumstat(numstat.stdout));
+    return {
+      worktreeId: record.id,
+      path: record.path,
+      clean: files.length === 0,
+      files: files.slice(0, MAX_STATUS_FILES),
+      truncated: files.length > MAX_STATUS_FILES,
+      head: head.code === 0 ? firstLine(head.stdout) || null : null,
+      observedAt: this.clock(),
+    };
+  }
+
+  /**
+   * The text of one change, capped.
+   *
+   * `staged` selects which half is shown: `git diff` and `git diff --cached` answer
+   * different questions, and merging them would show a patch nobody applied. An
+   * untracked file has no diff at all, so its content is read instead — only inside the
+   * worktree root, and only up to the size a person can actually read.
+   */
+  async diff(
+    id: Identifier,
+    request: { file?: string | null; staged?: boolean } = {},
+  ): Promise<WorktreeDiffView> {
+    const record = this.requireRecord(id);
+    if (!existsSync(record.path)) {
+      throw new WorktreeError('The worktree directory is gone; remove the record');
+    }
+    const staged = request.staged === true;
+    const wanted = request.file ?? null;
+    // The status call is not decoration: it is the list this method may diff, which is
+    // what makes a path from a caller harmless.
+    const status = await this.status(id);
+    // Only an absent file means "the whole worktree". An empty string is a bad request,
+    // not a request for everything.
+    if (wanted !== null) {
+      const change = this.changedFile(status, wanted);
+      if (change.untracked) return this.untrackedView(record, change);
+      const result = await this.git([
+        '-C', record.path, 'diff', ...(staged ? ['--cached'] : []), '--no-color', '--', change.path,
+      ]);
+      if (result.code !== 0) {
+        throw new WorktreeError(`git diff failed: ${firstLine(result.stderr) || 'unknown error'}`);
+      }
+      return this.capped(record, change.path, staged, result.stdout);
+    }
+    const result = await this.git(['-C', record.path, 'diff', ...(staged ? ['--cached'] : []), '--no-color']);
+    if (result.code !== 0) {
+      throw new WorktreeError(`git diff failed: ${firstLine(result.stderr) || 'unknown error'}`);
+    }
+    return this.capped(record, null, staged, result.stdout);
+  }
+
+  private capped(record: AgentWorktree, file: string | null, staged: boolean, text: string): WorktreeDiffView {
+    const truncated = text.length > MAX_DIFF_CHARS;
+    return {
+      worktreeId: record.id,
+      path: record.path,
+      file,
+      staged,
+      diff: truncated ? text.slice(0, MAX_DIFF_CHARS) : text,
+      truncated,
+      observedAt: this.clock(),
+    };
+  }
+
+  /**
+   * Resolves a requested file against the status list.
+   *
+   * A path that git did not report is refused, so a traversal attempt never reaches
+   * `resolve` and an argv that starts with a dash never reaches git.
+   */
+  private changedFile(status: WorktreeStatusView, requested: string): WorktreeFileChange {
+    const cleaned = requested.trim();
+    const hasControl = [...cleaned].some((char) => (char.codePointAt(0) ?? 0) < 32);
+    if (!cleaned || cleaned.length > MAX_PATH_LENGTH || cleaned.startsWith('-') || hasControl) {
+      throw new WorktreeError('That file name is not usable');
+    }
+    const normalized = cleaned.split('\\').join('/').replace(/^\.\//, '');
+    const found = status.files.find((file) => file.path === normalized);
+    if (!found) throw new WorktreeError('That file has no changes in this worktree');
+    return found;
+  }
+
+  /** An untracked file, rendered as a new file: there is no diff to ask git for. */
+  private untrackedView(record: AgentWorktree, change: WorktreeFileChange): WorktreeDiffView {
+    const target = resolve(record.path, change.path);
+    const rel = relative(record.path, target);
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+      throw new WorktreeError('That path is outside the worktree');
+    }
+    const view = (diff: string, truncated: boolean): WorktreeDiffView => ({
+      worktreeId: record.id,
+      path: record.path,
+      file: change.path,
+      staged: false,
+      diff,
+      truncated,
+      observedAt: this.clock(),
+    });
+    if (!existsSync(target)) throw new WorktreeError('That file is no longer there');
+    const size = statSync(target).size;
+    if (size > MAX_UNTRACKED_READ) {
+      return view(`new file: ${change.path}\n(file too large to show: ${size} bytes)\n`, true);
+    }
+    const raw = readFileSync(target);
+    if (raw.subarray(0, 8192).includes(0)) {
+      return view(`new file: ${change.path}\n(binary file, ${size} bytes)\n`, false);
+    }
+    const slice = raw.subarray(0, MAX_UNTRACKED_BYTES);
+    const lines = slice.toString('utf8').split('\n');
+    const body = lines.map((line) => `+${line.endsWith('\r') ? line.slice(0, -1) : line}`).join('\n');
+    const text = `new file: ${change.path}\n@@ ${lines.length} lines, ${size} bytes @@\n${body}\n`;
+    return view(text, raw.length > MAX_UNTRACKED_BYTES);
   }
 
   private insideRoot(path: string): boolean {

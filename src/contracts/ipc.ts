@@ -13,6 +13,8 @@ import type {
   AgentWorktree,
   AgentModelBinding,
   AgentStatusLine,
+  WorktreeDiffView,
+  WorktreeStatusView,
   TaskDispatch,
   WorkTask,
 } from './domain.ts';
@@ -94,6 +96,9 @@ export const IPC_CHANNELS = {
   worktreeList: 'looma:worktree.list',
   worktreeCreate: 'looma:worktree.create',
   worktreeRemove: 'looma:worktree.remove',
+  // Read-only: what an isolated worktree holds, and the text of one change.
+  worktreeStatus: 'looma:worktree.status',
+  worktreeDiff: 'looma:worktree.diff',
   // The catalog of installable agent CLIs.
   agentCatalogList: 'looma:catalog.list',
   agentCatalogInstall: 'looma:catalog.install',
@@ -246,6 +251,8 @@ export interface IpcRequestMap {
   'looma:worktree.list': { agentId?: Identifier } | undefined;
   'looma:worktree.create': { agentId: Identifier; repoPath: string; baseRef?: string };
   'looma:worktree.remove': { worktreeId: Identifier };
+  'looma:worktree.status': { worktreeId: Identifier };
+  'looma:worktree.diff': { worktreeId: Identifier; file?: string | null; staged?: boolean };
   'looma:catalog.list': undefined;
   'looma:catalog.install': { id: string };
   'looma:catalog.update': { id: string };
@@ -357,6 +364,8 @@ export interface IpcResponseMap {
   'looma:worktree.list': AgentWorktree[];
   'looma:worktree.create': AgentWorktree;
   'looma:worktree.remove': { removed: boolean };
+  'looma:worktree.status': WorktreeStatusView;
+  'looma:worktree.diff': WorktreeDiffView;
   'looma:catalog.list': {
     entries: {
       id: string; name: string; publisher: string; description: string;
