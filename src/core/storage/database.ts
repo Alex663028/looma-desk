@@ -17,6 +17,8 @@ const ALLOWED_TABLES = new Set([
   'memory_records', 'injection_logs', 'usage_entries', 'ledger_hard_stops',
   'audit_records', 'paired_devices', 'schema_migrations',
   'providers', 'models', 'model_bindings', 'worktrees',
+  'agent_sessions', 'tasks', 'task_dispatches', 'agent_status', 'triggers',
+  'provider_rate_limits', 'plugins',
 ]);
 
 function assertTable(table: string): void {

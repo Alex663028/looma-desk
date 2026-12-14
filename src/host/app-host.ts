@@ -33,6 +33,8 @@ import { channelHandlers } from './handlers/index.ts';
 import { AgentInstaller, type CommandRunner } from '../core/agents/agent-installer.ts';
 import { RuntimeManager } from '../core/agents/runtime-manager.ts';
 import { WorktreeManager, worktreeRootFor } from '../core/agents/worktree-manager.ts';
+import { SessionRefStore } from '../core/conversation/session-refs.ts';
+import type { AgentSessionRef, AgentStatusLine } from '../contracts/domain.ts';
 import { nodeInstallCandidates, resolveCommand } from '../core/agents/binary-locator.ts';
 import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, chmodSync } from 'node:fs';
 import { newId, now } from '../core/util.ts';
@@ -175,6 +177,10 @@ export class AppHost {
   agentInstaller: AgentInstaller;
   /** per-agent git worktrees; see worktree-manager.ts */
   worktrees: WorktreeManager;
+  /** provider session handles, per group and agent; see session-refs.ts */
+  sessionRefs: SessionRefStore;
+  /** the last one-line report from each agent, for its card */
+  statusLines = new Map<Identifier, AgentStatusLine>();
   /** directories searched for node/npm before PATH; persisted beside the database */
   toolchainDirs: string[];
   /** path of the state database, used to locate the toolchain settings file */
@@ -256,9 +262,13 @@ export class AppHost {
     });
     this.roster = new AgentRoster(this.sink);
     this.ledger = new BudgetLedger();
+    this.sessionRefs = new SessionRefStore(this.clock);
     this.engine = new GroupEngine({
       adapter: this.adapter,
       ledger: this.ledger,
+      // A reply that carried a provider session handle is kept here, so the next
+      // turn continues the conversation instead of re-sending it.
+      sessionRefs: this.sessionRefs,
       sink: this.sink,
       clock: this.clock,
       // The pre-inference estimate is priced from the agent's bound model, so a
@@ -267,6 +277,9 @@ export class AppHost {
       personaFor: (agentId) => this.roster.get(agentId)?.persona ?? '',
       outputTokensFor: (agentId) => this.modelAdapter.outputTokensFor(agentId),
       onAgentActivity: (agentId, active) => this.noteAgentActivity(agentId, active),
+      // The agent's own one-line report, kept for its card. Not persisted here: the
+      // save path writes it, and a report that arrives mid-round must not force one.
+      onAgentStatus: (line) => { this.statusLines.set(line.agentId, line); },
       onRoundEnded: (summary) => {
         try {
           config.notify?.(summary);
@@ -302,6 +315,11 @@ export class AppHost {
   /** Agents currently inside an adapter call, in stable order for the UI. */
   activeAgentIds(): Identifier[] {
     return [...this.agentTurns.keys()].sort();
+  }
+
+  /** The last reported status line for every agent that has one. */
+  agentStatuses(): AgentStatusLine[] {
+    return [...this.statusLines.values()].sort((a, b) => a.agentId.localeCompare(b.agentId));
   }
 
   private noteAgentActivity(agentId: Identifier, active: boolean): void {
@@ -449,6 +467,18 @@ export class AppHost {
       'worktrees',
       this.worktrees.export().map((record) => ({ id: record.id, data: record })),
       () => ({ kind: 'worktree' }),
+    );
+    // The row id is the (group, agent) pair, so one agent can resume a different
+    // session in each conversation it takes part in.
+    w.write(
+      'agent_sessions',
+      this.sessionRefs.export().map((record) => ({ id: `${record.groupId}::${record.agentId}`, data: record })),
+      () => ({ kind: 'agent-session' }),
+    );
+    w.write(
+      'agent_status',
+      [...this.statusLines.values()].map((line) => ({ id: line.agentId, data: line })),
+      () => ({ kind: 'agent-status' }),
     );
   }
 
@@ -810,6 +840,17 @@ export class AppHost {
       this.log('worktrees pruned', `${worktreeRows.length - restoredWorktrees} invalid rows`);
     }
     n += restoredWorktrees;
+    const sessionRows = this.db.entries<AgentSessionRef>('agent_sessions');
+    this.sessionRefs.restore(sessionRows.map((row) => row.data));
+    // Adopt the on-disk ids so a handle dropped by validation is deleted on the next
+    // save instead of surviving as a promise the next turn would try to resume.
+    this.writer.adopt('agent_sessions', sessionRows.map((row) => row.id));
+    n += this.sessionRefs.list().length;
+    const statusRows = this.db.entries<AgentStatusLine>('agent_status');
+    this.statusLines.clear();
+    for (const row of statusRows) this.statusLines.set(row.id, row.data);
+    this.writer.adopt('agent_status', statusRows.map((row) => row.id));
+    n += statusRows.length;
     return n;
   }
 

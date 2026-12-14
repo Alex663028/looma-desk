@@ -58,6 +58,7 @@ export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
   IPC_CHANNELS.appInfo,
   IPC_CHANNELS.agentList,
   IPC_CHANNELS.agentActivity,
+  IPC_CHANNELS.agentStatus,
   IPC_CHANNELS.agentCreate,
   IPC_CHANNELS.agentTransition,
   IPC_CHANNELS.groupList,

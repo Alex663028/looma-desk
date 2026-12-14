@@ -294,3 +294,157 @@ export interface AgentWorktree {
   baseRef: string;
   createdAt: Timestamp;
 }
+
+/**
+ * One file with uncommitted changes inside a worktree.
+ *
+ * `staged` and `unstaged` are independent: a path can be both, and collapsing them
+ * into one flag would hide the half of the change that is not yet in the index.
+ */
+export interface WorktreeFileChange {
+  path: string;
+  /** the change is recorded in the index (`git diff --cached`) */
+  staged: boolean;
+  /** the working tree differs from the index (`git diff`) */
+  unstaged: boolean;
+  /** never added to the index */
+  untracked: boolean;
+  /** lines added across both views; null when git reported a binary file */
+  additions: number | null;
+  deletions: number | null;
+}
+
+/** A read-only view of what an isolated worktree currently holds. */
+export interface WorktreeStatusView {
+  worktreeId: Identifier;
+  path: string;
+  /** true when nothing is staged, unstaged or untracked */
+  clean: boolean;
+  /** files reported, capped by the manager's own limit */
+  files: WorktreeFileChange[];
+  /** true when git reported more files than the cap allowed */
+  truncated: boolean;
+  /** the commit checked out at HEAD, when git could report it */
+  head: string | null;
+  /** when this view was read */
+  observedAt: Timestamp;
+}
+
+/** A capped text diff. `truncated` says the text is not the whole change. */
+export interface WorktreeDiffView {
+  worktreeId: Identifier;
+  path: string;
+  /** the relative file the diff was scoped to, or null for the whole worktree */
+  file: string | null;
+  staged: boolean;
+  diff: string;
+  truncated: boolean;
+  observedAt: Timestamp;
+}
+
+/**
+ * A unit of work in a group, dispatched to one agent at a time.
+ *
+ * The conversation is who is talking; a task is who owes what. A task that is
+ * merely described in chat has no owner, no state and no way to be finished, which
+ * is what this record adds.
+ */
+export type TaskStatus = 'pending' | 'ready' | 'dispatched' | 'completed' | 'failed' | 'blocked';
+
+export interface WorkTask {
+  id: Identifier;
+  groupId: Identifier;
+  title: string;
+  detail: string;
+  /** the agent expected to do it; null when unassigned */
+  ownerAgentId: Identifier | null;
+  status: TaskStatus;
+  /** tasks that must be completed before this one becomes ready */
+  dependsOn: Identifier[];
+  /** why the task is blocked, when it is; safe to show */
+  blockedReason: string | null;
+  /** one line the worker reported when it finished */
+  resultNote: string | null;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+  closedAt: Timestamp | null;
+}
+
+/**
+ * One attempt at a task.
+ *
+ * A dispatch is the only thing allowed to complete its task: the worker that holds
+ * it reports back with both ids, so a stale or duplicated report cannot finish work
+ * someone else is still doing.
+ */
+export type DispatchStatus = 'running' | 'completed' | 'failed' | 'abandoned';
+
+export interface TaskDispatch {
+  id: Identifier;
+  taskId: Identifier;
+  agentId: Identifier;
+  /** 1-based attempt number for this task */
+  attempt: number;
+  status: DispatchStatus;
+  startedAt: Timestamp;
+  endedAt: Timestamp | null;
+  /** the worker's own one-line report */
+  note: string | null;
+}
+
+/** What an agent is doing, as opposed to what it is configured to be. */
+export type AgentWorkState = 'idle' | 'in-progress' | 'in-review' | 'completed';
+
+export interface AgentStatusLine {
+  agentId: Identifier;
+  /** one short line, already trimmed for display */
+  comment: string;
+  state: AgentWorkState;
+  /** the task this line came from, when it came from a dispatched task */
+  taskId: Identifier | null;
+  at: Timestamp;
+}
+
+/**
+ * A stored provider session handle.
+ *
+ * Adapters that can continue a conversation on the provider side (a CLI that
+ * supports `--resume`, for example) return one; the engine stores it per group and
+ * agent so a later turn — or a later launch — continues instead of replaying the
+ * whole transcript.
+ */
+export interface AgentSessionRef {
+  groupId: Identifier;
+  agentId: Identifier;
+  /** adapter-owned opaque handle; never parsed here */
+  ref: string;
+  /** the reply this ref was learned from */
+  messageId: Identifier;
+  updatedAt: Timestamp;
+}
+
+export type TriggerKind = 'interval' | 'webhook';
+
+/**
+ * Something that starts a round without a person typing.
+ *
+ * `secret` is only meaningful for a webhook trigger: it is the value the caller
+ * must present, and it is compared in constant time before anything runs.
+ */
+export interface Trigger {
+  id: Identifier;
+  groupId: Identifier;
+  kind: TriggerKind;
+  /** the instruction posted to the group when this fires */
+  prompt: string;
+  /** interval triggers: how often, in milliseconds */
+  intervalMs: number | null;
+  /** the next time an interval trigger is due */
+  nextRunAt: Timestamp | null;
+  /** webhook triggers: the bearer value the caller must present */
+  secret: string | null;
+  enabled: boolean;
+  lastRunAt: Timestamp | null;
+  runs: number;
+  createdAt: Timestamp;
+}

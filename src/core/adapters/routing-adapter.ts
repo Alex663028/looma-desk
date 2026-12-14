@@ -10,6 +10,10 @@ export interface RoutingAdapterConfig {
   selectFor: (agentId: Identifier) => AgentAdapter | null;
 }
 
+function adapterSupports(adapter: AgentAdapter, capability: string): boolean {
+  return adapter.supports?.(capability) ?? adapter.capabilities().includes(capability);
+}
+
 export class RoutingAgentAdapter implements AgentAdapter {
   id = 'routing';
   fallback: AgentAdapter;
@@ -29,6 +33,35 @@ export class RoutingAgentAdapter implements AgentAdapter {
 
   capabilities(): string[] {
     return ['chat', 'routing', ...this.fallback.capabilities()];
+  }
+
+  /**
+   * Reports a capability of the adapter that will actually answer for `agentId`.
+   *
+   * Answering from the fallback's list would be wrong in both directions: a
+   * model-backed agent would claim it can resume because the mock can, and a plugin
+   * agent's real capability would be invisible. Without an agent id this is the
+   * union of what the router can reach.
+   */
+  supports(capability: string, agentId?: Identifier): boolean {
+    if (agentId !== undefined) return adapterSupports(this.forAgent(agentId), capability);
+    return this.selectedAdapters().some((adapter) => adapterSupports(adapter, capability));
+  }
+
+  /** The adapter that would answer for one agent, without invoking it. */
+  forAgent(agentId: Identifier): AgentAdapter {
+    try {
+      return this.selectFor(agentId) ?? this.fallback;
+    } catch {
+      return this.fallback;
+    }
+  }
+
+  /** Every distinct adapter this router has handed work to. */
+  private selectedAdapters(): AgentAdapter[] {
+    const seen = new Set<AgentAdapter>([this.fallback]);
+    for (const entry of this.active.values()) seen.add(entry.adapter);
+    return [...seen];
   }
 
   async invoke(request: AgentInvocation, token?: CancelToken): Promise<AgentReply> {

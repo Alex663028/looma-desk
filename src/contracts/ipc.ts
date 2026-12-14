@@ -12,6 +12,7 @@ import type {
   AuditRecord,
   AgentWorktree,
   AgentModelBinding,
+  AgentStatusLine,
 } from './domain.ts';
 
 export const IPC_CHANNELS = {
@@ -21,6 +22,10 @@ export const IPC_CHANNELS = {
   // work, kept separate from the roster's configured state: the same agent can be
   // configured idle and still be answering a turn.
   agentActivity: 'looma:agent.activity',
+  // What each agent says it is doing, in one line, for its card. Distinct from the
+  // live `agent.activity` badge: this is the agent's own report, and it survives the
+  // turn it came from.
+  agentStatus: 'looma:agent.status',
   agentCreate: 'looma:agent.create',
   agentTransition: 'looma:agent.transition',
   groupList: 'looma:group.list',
@@ -146,6 +151,7 @@ export interface IpcRequestMap {
   'looma:app.info': undefined;
   'looma:agent.list': undefined;
   'looma:agent.activity': undefined;
+  'looma:agent.status': undefined;
   'looma:agent.create': { displayName: string; persona: string };
   'looma:agent.transition': { agentId: Identifier; to: string };
   'looma:group.list': undefined;
@@ -231,6 +237,7 @@ export interface IpcResponseMap {
   'looma:agent.list': Agent[];
   /** agents currently waiting on an adapter; empty when no round is running */
   'looma:agent.activity': { active: Identifier[] };
+  'looma:agent.status': AgentStatusLine[];
   'looma:agent.create': Agent;
   'looma:agent.transition': Agent;
   'looma:group.list': Group[];

@@ -8,6 +8,9 @@ import { HostError, type AppHost } from '../app-host.ts';
 import type { HandlerTable } from './registry.ts';
 
 export const agentsHandlers: HandlerTable = {
+  // --- agent status ----------------------------------------------------------
+  [IPC_CHANNELS.agentStatus]: (host) => (host as AppHost).agentStatuses(),
+
   // --- catalog ---------------------------------------------------------------
   [IPC_CHANNELS.agentCatalogList]: async (host) => {
     const h = host as AppHost;

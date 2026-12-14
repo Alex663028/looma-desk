@@ -11,7 +11,7 @@
 // created, so a fresh database and an upgraded one differed forever. Add a new
 // version instead of editing an old one.
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export const TABLES = [
   'agents',
@@ -29,6 +29,13 @@ export const TABLES = [
   'models',
   'model_bindings',
   'worktrees',
+  'agent_sessions',
+  'tasks',
+  'task_dispatches',
+  'agent_status',
+  'triggers',
+  'provider_rate_limits',
+  'plugins',
   'schema_migrations',
 ] as const;
 
@@ -74,12 +81,33 @@ const V2_STATEMENTS: string[] = [entityTable('ledger_hard_stops')];
 const V3_STATEMENTS: string[] = [entityTable('worktrees')];
 
 /**
+ * v4: work that outlives a turn.
+ *
+ * `agent_sessions` keeps a provider session handle so a restart continues instead of
+ * replaying; `tasks`/`task_dispatches` are the assign/finish record; `agent_status`
+ * is the one-line self report; `triggers` are the scheduled and webhook entry points;
+ * `provider_rate_limits` keeps a provider's own window across a restart so failover
+ * can avoid a target that is still cooling; `plugins` is the installed adapter list.
+ */
+const V4_STATEMENTS: string[] = [
+  entityTable('agent_sessions'),
+  entityTable('tasks'),
+  entityTable('task_dispatches'),
+  entityTable('agent_status'),
+  entityTable('triggers'),
+  entityTable('provider_rate_limits'),
+  entityTable('plugins'),
+  'CREATE INDEX IF NOT EXISTS idx_tasks_group ON tasks(kind, updated_at)',
+  'CREATE INDEX IF NOT EXISTS idx_dispatches_task ON task_dispatches(kind, updated_at)',
+];
+
+/**
  * Every statement the current schema consists of, newest last.
  *
  * Useful for inspection and for a test that proves the frozen versions add up to
  * this list; it is not what `open()` runs.
  */
-export const DDL: string[] = [...V1_STATEMENTS, ...V2_STATEMENTS, ...V3_STATEMENTS];
+export const DDL: string[] = [...V1_STATEMENTS, ...V2_STATEMENTS, ...V3_STATEMENTS, ...V4_STATEMENTS];
 
 export interface Migration {
   version: number;
@@ -91,4 +119,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'initial schema', statements: V1_STATEMENTS },
   { version: 2, name: 'persist ledger hard stops', statements: V2_STATEMENTS },
   { version: 3, name: 'persist agent worktrees', statements: V3_STATEMENTS },
+  { version: 4, name: 'persist tasks, sessions, status, triggers and rate limits', statements: V4_STATEMENTS },
 ];

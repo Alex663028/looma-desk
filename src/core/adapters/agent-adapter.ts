@@ -23,6 +23,21 @@ export interface AgentInvocation {
    * with. Adapters that cannot stream simply never call it.
    */
   onDelta?: (delta: string) => void;
+  /**
+   * A provider session this turn continues, or null to start a fresh one.
+   *
+   * Only set when the adapter declared `session:resume`. The value is whatever that
+   * adapter returned last time, so it is passed back verbatim and never inspected
+   * here. Without it, a restart could only replay the transcript.
+   */
+  sessionRef?: string | null;
+  /**
+   * The task this turn is doing, when it came from a dispatch.
+   *
+   * An adapter that can act on files needs to know what it is being asked to
+   * finish; the conversation alone does not say who owes what.
+   */
+  taskId?: Identifier;
 }
 
 export interface AgentReply {
@@ -40,6 +55,23 @@ export interface AgentReply {
    * one broke without re-reading configuration that may have changed since.
    */
   servedByFallback?: ModelTarget | null;
+  /**
+   * The session to continue next time, when this adapter can resume one.
+   *
+   * Absent means "this adapter has no resumable session", which is different from
+   * an empty string: an adapter that cannot resume must not make the engine believe
+   * the next turn will continue where this one stopped.
+   */
+  sessionRef?: string | null;
+  /** The session this reply continued, echoed so a caller can verify a resume. */
+  resumedFrom?: string | null;
+  /**
+   * One short line about what the agent did, for its card.
+   *
+   * Reported by the agent rather than inferred from the conversation-wide busy
+   * flag: "working" says nothing, "reproduced the failure; testing a fix" does.
+   */
+  statusComment?: string | null;
 }
 
 /**
@@ -69,6 +101,14 @@ export interface AgentAdapter {
   id: string;
   capabilities(): string[];
   /**
+   * Whether this adapter (or, when `agentId` is given, the one that will answer for
+   * that agent) declares a capability.
+   *
+   * A router needs this per agent: the same engine talks to a mock, a model and a
+   * plugin at once, and only one of them may be able to resume a session.
+   */
+  supports?(capability: string, agentId?: Identifier): boolean;
+  /**
    * `token` is the caller's handle for THIS request. Passing it lets the caller
    * cancel its own turn without touching another conversation that shares the
    * same agent; adapters that cannot honour it may ignore the argument.
@@ -88,6 +128,16 @@ export interface MockAdapterOptions {
   failWith?: string | null;
   /** Synthetic per-turn price for the offline adapter; defaults to free. */
   price?: { input: number; output: number };
+  /**
+   * Declares and honours `session:resume`.
+   *
+   * Off by default: enabling it changes what the engine sends on every later turn
+   * (only the delta), and an offline adapter used as a stand-in for a stateless HTTP
+   * provider must not silently pretend it can continue one.
+   */
+  resume?: boolean;
+  /** One line reported on every reply, for the agent's card. */
+  statusComment?: string | null;
 }
 
 /**
@@ -112,7 +162,11 @@ export class MockAgentAdapter implements AgentAdapter {
   }
 
   capabilities(): string[] {
-    return ['chat', 'streaming:false'];
+    return this.options.resume ? ['chat', 'streaming:false', 'session:resume'] : ['chat', 'streaming:false'];
+  }
+
+  supports(capability: string): boolean {
+    return this.capabilities().includes(capability);
   }
 
   async invoke(request: AgentInvocation, _token?: CancelToken): Promise<AgentReply> {
@@ -125,6 +179,10 @@ export class MockAgentAdapter implements AgentAdapter {
     const price = this.options.price ?? MOCK_PRICE;
     return {
       body: `[${request.agentId}] reply #${prior}: ${request.prompt.slice(0, 60)}`,
+      ...(this.options.resume
+        ? { sessionRef: `mock:${request.agentId}:${prior}`, resumedFrom: request.sessionRef ?? null }
+        : {}),
+      ...(this.options.statusComment ? { statusComment: this.options.statusComment } : {}),
       usage: {
         tokensIn,
         tokensOut,
