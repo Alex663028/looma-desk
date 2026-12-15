@@ -45,16 +45,17 @@ test('renderer cdp: page target selection ignores devtools and foreign pages', (
   const targets = [
     { type: 'background_page', url: 'chrome-extension://abc/background.js', webSocketDebuggerUrl: 'ws://127.0.0.1:1/a' },
     { type: 'page', url: 'devtools://devtools/bundled/devtools_app.html', webSocketDebuggerUrl: 'ws://127.0.0.1:1/b' },
+    { type: 'page', url: 'https://example.com/', title: 'Looma Desk', webSocketDebuggerUrl: 'ws://127.0.0.1:1/x' },
     { type: 'page', url: 'http://127.0.0.1:5555/', webSocketDebuggerUrl: 'ws://127.0.0.1:1/c' },
-    { type: 'page', url: 'http://127.0.0.1:4311/#looma-token=secret', title: 'Looma Desk', webSocketDebuggerUrl: 'ws://127.0.0.1:1/d' },
+    { type: 'page', url: 'http://127.0.0.1:56791/#looma-token=secret', title: 'Looma Desk', webSocketDebuggerUrl: 'ws://127.0.0.1:1/d' },
   ];
-  const chosen = pickPageTarget(targets, 4311);
+  // The page is served on the host's random port, unrelated to the DevTools port.
+  const chosen = pickPageTarget(targets);
   assert.equal(chosen?.webSocketDebuggerUrl, 'ws://127.0.0.1:1/d');
-  assert.equal(pickPageTarget(targets, 9999), null);
-  assert.equal(pickPageTarget('not a list', 4311), null);
-  assert.equal(pickPageTarget([{ type: 'page', url: 'http://127.0.0.1:4311/' }], 4311), null);
-  const withoutPort = pickPageTarget(targets.slice(0, 3));
-  assert.equal(withoutPort?.url, 'http://127.0.0.1:5555/');
+  assert.equal(pickPageTarget('not a list'), null);
+  assert.equal(pickPageTarget([{ type: 'page', url: 'http://127.0.0.1:4311/', webSocketDebuggerUrl: '' }]), null);
+  const untitled = pickPageTarget(targets.filter((entry) => entry.title !== 'Looma Desk' && entry.type === 'page' && entry.url.startsWith('http')));
+  assert.equal(untitled?.url, 'http://127.0.0.1:5555/');
 });
 
 test('renderer cdp: observation judge accepts a clean renderer', () => {

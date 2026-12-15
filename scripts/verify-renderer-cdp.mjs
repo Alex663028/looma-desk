@@ -33,19 +33,26 @@ const TARGET_PREFIX_RE = /^http:\/\/127\.0\.0\.1(?::\d+)?\//;
 const MAX_TAIL = 6000;
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
-/** Picks the local page target from a DevTools `/json/list` response. */
-export function pickPageTarget(targets, port) {
+/**
+ * Picks the local app page from a DevTools `/json/list` response.
+ *
+ * The UI is served on the host's own random loopback port (`port: 0` in the main
+ * process), so the page URL's port is unrelated to the DevTools port. Match any
+ * loopback HTTP page and prefer the one carrying the app title.
+ */
+export function pickPageTarget(targets) {
   if (!Array.isArray(targets)) return null;
-  const prefix = typeof port === 'number' && port > 0 ? `http://127.0.0.1:${port}/` : null;
+  let fallback = null;
   for (const entry of targets) {
     if (!entry || typeof entry !== 'object') continue;
     if (entry.type !== 'page') continue;
     if (typeof entry.url !== 'string' || typeof entry.webSocketDebuggerUrl !== 'string') continue;
     if (entry.webSocketDebuggerUrl.length === 0) continue;
-    const matches = prefix ? entry.url.startsWith(prefix) : TARGET_PREFIX_RE.test(entry.url);
-    if (matches) return entry;
+    if (!TARGET_PREFIX_RE.test(entry.url)) continue;
+    if (entry.title === EXPECTED_TITLE) return entry;
+    if (!fallback) fallback = entry;
   }
-  return null;
+  return fallback;
 }
 
 /** Judges a renderer observation; returns every failed expectation. */
@@ -449,7 +456,7 @@ export async function runCdpCheck(options = {}) {
         const res = await fetch(`${base}/json/list`, { signal: AbortSignal.timeout(1200) });
         if (res.ok) {
           const list = await res.json();
-          const picked = pickPageTarget(list, port);
+          const picked = pickPageTarget(list);
           if (picked) { target = picked; break; }
         }
       } catch {
