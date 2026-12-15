@@ -20,9 +20,19 @@
 
 ```sh
 pnpm install
-pnpm run verify        # source gate: compliance + runtime + tests + five typechecks + icon
+pnpm run verify        # source gate: compliance + runtime + quality gate + golden journey + tests + five typechecks + icon
 pnpm run verify:source # also build UI/main and check the compiled bundles
 ```
+
+The quality gate (`pnpm run quality`, changed files only; `pnpm run quality:all`
+for the whole tree) checks formatting-style rules, the compliance scan and the
+TypeScript projects affected by the change. Existing debt lives in
+`docs/quality/ratchet-baseline.json`: a changed file may not exceed its recorded
+counts, and `node scripts/quality-gate.mjs --update-baseline` only accepts a
+baseline that shrinks. `pnpm run verify:golden` runs the canonical first-run →
+configuration → group round → backup journey; `pnpm run verify:cdp` boots the
+Electron shell with a hidden window and drives the renderer over loopback
+DevTools (it needs a usable desktop session, and runs in CI on `windows-latest`).
 
 `verify` never requires `dist/` or `release/`, so it works on a clean checkout.
 Packaging runs its own strict post-build checks (`asar` payload, ZIP contents, runtime
@@ -41,6 +51,9 @@ For a focused run:
 pnpm test            # all behaviour tests, in-process
 pnpm run typecheck   # strict TypeScript
 pnpm run compliance  # compliance gate only
+pnpm run quality     # changed-file quality gate and affected typechecks
+pnpm run verify:golden # canonical end-to-end journey
+pnpm run verify:cdp  # hidden-renderer CDP check (needs Electron GUI)
 ```
 
 ## Spec changes

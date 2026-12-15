@@ -53,6 +53,11 @@ jobs:
       - name: Runtime capability
         run: pnpm run verify:runtime
 
+      - name: Quality gate and debt ratchet
+        # Full-tree scan: existing debt is frozen in docs/quality/ratchet-baseline.json
+        # and may only shrink. Local runs default to the changed-file scope.
+        run: node scripts/quality-gate.mjs --all --no-typecheck
+
       - name: Typecheck (core, renderer, desktop, host, CLI)
         # `pnpm run verify` runs five projects; this step used to run three and
         # silently omitted `typecheck:host`, so the gate claimed coverage it did not
@@ -65,6 +70,9 @@ jobs:
       - name: Behaviour tests
         run: pnpm run test
 
+      - name: Golden journey
+        run: pnpm run verify:golden
+
       - name: Icon
         run: pnpm run verify:icon
 
@@ -73,6 +81,12 @@ jobs:
 
       - name: Desktop bundle integrity
         run: pnpm run verify:bundle
+
+      - name: Hidden-renderer CDP check
+        # Boots the real Electron shell with the window hidden and drives the
+        # renderer over loopback DevTools, so the UI is exercised without a visible
+        # desktop.
+        run: pnpm run verify:cdp
 
   # Packaging is its own job: it needs a real electron-builder run (slow) and it is
   # the step most likely to break for environment reasons rather than code reasons.

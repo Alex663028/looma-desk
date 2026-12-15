@@ -12,6 +12,36 @@ TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3)
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
 
+## 2026-12-15 — Orca follow-up: quality ratchet, hidden CDP check, golden journey (`Claude`)
+
+This pass completes the three Orca borrow points left open by the re-review: a
+changed-file quality gate with a debt ratchet, a hidden-renderer CDP check wired
+into CI, and a golden end-to-end journey. Details are in
+`docs/review/CODE-DEFECTS.md`. The source-gate rows below were run directly with
+Node v26.12.1 because pnpm is not on this shell's PATH. Packaging files were not
+changed and release artifacts were not rebuilt for this source-only follow-up;
+the hashes in `release/SHA256SUMS.txt` still describe the 2026-12-14 build.
+
+| Check | Command | Result |
+|---|---|---|
+| Compliance | `node scripts/compliance-check.mjs` | **PASS** — 268 files scanned, 15 declared dependencies attested, 8 built-in agent catalog entries |
+| Quality gate (full tree) | `node scripts/quality-gate.mjs --all --no-typecheck` | **PASS** — 269 files scanned, 30 files with recorded baseline debt, no file exceeds its recorded debt, compliance scan 266 files |
+| Golden journey | `node scripts/golden-journey.mjs` | **PASS**, exit 0 — 11/11 checks; agents 2, groups 1, replies 2, messages 3, tokensIn 40, schema `looma-desk/backup@1`, 353 ms |
+| Golden journey suite | `node --test tests/golden-journey.test.ts` | **PASS — 3 tests, 3 passed** — in-process run, CLI report and argument parsing |
+| Renderer CDP suite | `node --test tests/renderer-cdp.test.ts` | **PASS — 6 tests, 6 passed** — target selection, observation failures, argument validation, missing-executable fast failure, shell and CI wiring |
+| Quality gate suite | `node --test tests/quality-gate.test.ts` | **PASS — 6 tests, 6 passed** — rule analysis, changed-file selection, ratchet refusal on growth, baseline tightening |
+| Isolated behaviour suite | `node --test tests/*.test.ts` | **PASS — 848 tests, 848 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo**, 62.8 s |
+| Runtime verification | `node scripts/verify-runtime.mjs` | **PASS**, exit 0 — host Node v26.12.1, `node:sqlite` in host and pinned Electron 45.4.1 |
+| Typechecks | five `tsc --noEmit` projects (`base`, `renderer`, `desktop`, `electron`, `node`) | **PASS** — all exit 0 |
+| Icon gate | `node scripts/make-icon.mjs` → `node scripts/verify-icon.mjs` | **PASS**, exit 0 — PNG 512x512, ICO with seven sizes |
+| Source + compiled bundles | `node node_modules/vite/bin/vite.js build` → `node scripts/build-main.mjs` → `node scripts/verify-desktop-bundle.mjs` | **PASS**, exit 0 — renderer bundle 418 KB, main bundle 1373 KB, bundle gate 25/25 |
+| Hidden-renderer CDP against Electron | `node scripts/verify-renderer-cdp.mjs` | **NOT RUN locally** — the Electron GUI process crashes at startup in this agent session (exit code `2147483651`, reproduced with a minimal Electron app and with `--no-sandbox`/stripped environment), which also blocks the existing GUI smoke modes. The CDP protocol and DOM expressions were validated against the built renderer in headless Chrome (nine rail items, navigation to the last pane, `/api/health` 200 and authenticated invoke, zero renderer errors). The real Electron run is the `Hidden-renderer CDP check` CI step on `windows-latest` (`pnpm run verify:cdp`). |
+
+The suite grew from 833 to 848 tests. The fifteen new cases cover the quality
+gate rules and ratchet (six), the renderer CDP target selection, observation
+checks, arguments and shell/CI wiring (six), and the golden journey in-process,
+CLI and argument parsing (three).
+
 ## 2026-12-14 — re-review of the seven Orca capabilities (`Claude`)
 
 This pass re-reads the seven Orca capabilities against their contracts and fixes

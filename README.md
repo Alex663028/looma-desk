@@ -35,7 +35,7 @@ pnpm run dist:nsis         # NSIS installer (needs an interactive desktop)
 ```
 
 ```sh
-pnpm run verify            # compliance + runtime + tests + 5 typechecks + icon
+pnpm run verify            # compliance + runtime + quality gate + golden journey + tests + 5 typechecks + icon
 ```
 
 ## What works today
@@ -54,7 +54,7 @@ pnpm run verify            # compliance + runtime + tests + 5 typechecks + icon
 | Phone protocol client | implemented + tested |
 | Local persistence — SQLite, frozen migrations, durable per turn | implemented + tested |
 | Renderer UI — nine panes, draft-safe composer, cost panel | implemented + tested |
-| Electron desktop app — window, single instance, remote gateway | window title, DOM load, `window shown` and `/api/health` → 200 observed on the packaged build of the 2026-12-13 tree; sealed `LOOMA_SMOKE=1` probe and `verify:release` provenance checks pass |
+| Electron desktop app — window, single instance, remote gateway | window title, DOM load, `window shown` and `/api/health` → 200 observed on the packaged build of the 2026-12-13 tree; sealed `LOOMA_SMOKE=1` probe and `verify:release` provenance checks pass; CI adds a hidden-renderer CDP check (`verify:cdp`) |
 | Storage runtime | requires `node:sqlite` (Node 24, the engine the package declares); confirmed in both host Node and the pinned Electron — see `EVIDENCE.md` |
 | QR pairing payload + SVG | implemented + tested |
 | Phone UI — inbox, agents, usage, settings over TLS | implemented + tested (not yet used on a physical phone) |
@@ -71,6 +71,8 @@ pnpm run verify            # compliance + runtime + tests + 5 typechecks + icon
 | `docs/compliance/` | Clean-room record + gate rules |
 | `docs/REVIEW.md` | Index to the review log: three volumes under `docs/review/` |
 | `scripts/compliance-check.mjs` | Forbidden-identifier and dependency-license gate |
+| `scripts/quality-gate.mjs` | Changed-file quality gate and debt ratchet (`docs/quality/ratchet-baseline.json`) |
+| `scripts/golden-journey.mjs` | Canonical first-run → configuration → group round → backup journey |
 | `src/contracts/` | Domain types, events, narrow IPC contract |
 | `src/core/` | Pure-TS domain: roster, conversation, capabilities, recall, ledger, storage, remote, **models**, adapters |
 | `src/host/` | Application host, typed dispatch, SQLite persistence, web server, loopback gateway |
@@ -254,7 +256,7 @@ and the verification commands for each platform.
 ## Building and releasing
 
 ```bash
-pnpm run verify       # source gate: compliance, runtime, tests, five typechecks, icon
+pnpm run verify       # source gate: compliance, runtime, quality gate, golden journey, tests, five typechecks, icon
 pnpm run verify:source # also builds UI/main and checks dist/ (no release artifacts needed)
 pnpm run dist:dir     # unpacked app in release/win-unpacked
 pnpm run dist         # zip + portable
@@ -358,11 +360,14 @@ persistence layer or the remote surface.
   isolation and read-only change views, streaming output, provider failover, task
   ownership and dispatch, provider session resume with a status line, an
   out-of-process plugin protocol, scheduled and webhook triggers, and visible 429
-  rate windows; the 2026-12-14 re-review hardened them. The commit containing this
-  file is the source of the current artifacts, with 261 files scanned by the
-  compliance gate and a clean working tree.
-- The source gate passes 833/833 tests. The Orca-inspired capabilities above are
-  implemented in this commit; `release/` was rebuilt from it and `verify:release`
+  rate windows; the 2026-12-14 re-review hardened them. The 2026-12-15 follow-up
+  adds a changed-file quality gate with a debt ratchet, a hidden-renderer CDP
+  check and a golden end-to-end journey. Release artifacts were last rebuilt from
+  the 2026-12-14 commit; the follow-up is source-only, with 268 files scanned by
+  the compliance gate.
+- The source gate passes 848/848 tests and includes the quality gate, golden
+  journey and new suites. The Orca-inspired capabilities above are
+  implemented; `release/` was rebuilt from the 2026-12-14 commit and `verify:release`
   passed (clean checkout, build-info matching HEAD, byte-identical zip `app.asar`,
   bundle gate 25/25 and a 3/3 checksum manifest). The release build records its commit and tree in
   `dist/build-info.json`, embedded in the asar and in `resources/`; `node scripts/verify-release.mjs`

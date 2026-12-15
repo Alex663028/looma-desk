@@ -1545,3 +1545,84 @@ HEAD by `verify:release`.
   `node scripts/verify-release.mjs`: **PASS** (clean checkout, build-info
   commit/tree matching HEAD, byte-identical zip `app.asar`, strict bundle gate and
   3/3 checksum hashes). Authoritative hashes remain in `release/SHA256SUMS.txt`.
+
+## 2026-12-15 — Orca follow-up: quality ratchet, hidden CDP check, golden journey (`Claude`)
+
+ALEX asked for the three remaining Orca borrow points from the re-review to be
+completed. All three are implemented and wired into the source gate or CI.
+
+### Changed-file quality gate and debt ratchet
+
+`scripts/quality-gate.mjs` runs focused checks over the files a change touches:
+style rules (trailing whitespace, missing final newline, code lines over 160
+characters, type suppressions, explicit `any`, issue markers), hard rejection of
+CRLF line endings, the compliance identifier scan, and the TypeScript projects
+affected by the changed paths. Its default scope is files changed against `HEAD`
+plus untracked files (`--base <ref>` changes the base); `--all` checks the whole
+tracked text tree. `scripts/quality-gate.mjs --update-baseline` records current
+counts in `docs/quality/ratchet-baseline.json` and refuses any increase, so the
+debt baseline can only shrink. `--no-typecheck` skips the focused `tsc` pass
+where CI has a dedicated typecheck step. The full-tree scan is part of
+`pnpm run verify`, and `pnpm run quality` / `pnpm run quality:all` expose the
+local entry points. `tests/quality-gate.test.ts` covers changed-file selection,
+ratchet refusal on growth, baseline tightening and the rule analysis.
+
+### Hidden-renderer CDP check
+
+`src/shell/main.ts` now reads `LOOMA_CDP_PORT` and `LOOMA_HIDDEN_WINDOW`. When a
+port is set it enables Chromium's remote debugging on `127.0.0.1` only, and the
+window stays hidden while the rest of the boot path (`load`, smoke-free window
+creation, renderer serving) runs. `scripts/verify-renderer-cdp.mjs` launches the
+built Electron shell (or a packaged executable via `--exe`) with a temporary data
+directory, discovers the loopback page target from `/json/list`, drives it over
+the DevTools protocol, reloads to capture startup errors, then checks the app
+shell, all nine rail items, navigation to the last pane, `/api/health` and an
+authenticated `/api/invoke` call. Console errors or uncaught exceptions fail the
+check. `pnpm run verify:cdp` runs it; `.github/workflows/ci.yml` runs that step on
+`windows-latest`. `tests/renderer-cdp.test.ts` covers target selection, every
+observation failure path, argument validation, the missing-executable fast
+failure and the shell/CI wiring.
+
+### Golden end-to-end journey
+
+`scripts/golden-journey.mjs` (`pnpm run verify:golden`) starts a real `AppHost`
+with a temporary SQLite database and a loopback `WebServer`, then walks one
+canonical path: health check, empty first-run catalogues, app metadata, the
+token boundary (an unauthenticated invoke is refused with 401), creating two
+agents, creating a group containing them, completing one group round (both
+mock replies and token usage recorded), checking the stored history, and
+exporting a backup archive whose file on disk matches the API document and
+whose schema, counts and redaction list reflect the round. It prints one line
+per check, a summary line and `GOLDEN PASS`/`GOLDEN FAIL`, supports `--report`
+and `--keep`, and runs inside `pnpm run verify` and CI. The whole journey takes
+under half a second. `tests/golden-journey.test.ts` covers the in-process run,
+the CLI report and argument parsing.
+
+### Verification of this follow-up
+
+- Isolated suite `node --test tests/*.test.ts`: **PASS** — 848 tests, 848
+  passed, 0 failed, 0 cancelled, 0 skipped, 0 todo, 62.8 s. The suite grew from
+  833 to 848 tests (six quality-gate, six renderer-CDP, three golden-journey).
+- Quality gate `node scripts/quality-gate.mjs --all --no-typecheck`: **PASS** —
+  269 files scanned, 30 files carrying recorded baseline debt, no changed file
+  exceeds its recorded debt; compliance scan 266 files.
+- Compliance gate `node scripts/compliance-check.mjs`: **PASS** — 268 files,
+  15 declared dependencies, 8 built-in agent catalog entries. Runtime
+  verification, the five `tsc --noEmit` projects and the icon gate: **PASS**.
+- Golden journey `node scripts/golden-journey.mjs`: **PASS** — 11/11 checks,
+  agents 2, groups 1, replies 2, messages 3, tokensIn 40, backup schema
+  `looma-desk/backup@1`, 353 ms.
+- `vite build` (renderer 418 KB), `build-main` (1373 KB) and the bundle gate
+  **25/25**: **PASS**.
+- `node scripts/verify-renderer-cdp.mjs` could not be run against Electron in
+  this agent session: the Electron GUI process crashes at startup on this host
+  (exit code `2147483651`, reproduced with a minimal Electron app and with
+  `--no-sandbox`/stripped environment), and the same limit blocks the existing
+  GUI smoke modes. The CDP protocol code and DOM expressions were validated
+  against the built renderer in headless Chrome (nine rail items, navigation to
+  the last pane, health and authenticated invoke all observed with zero renderer
+  errors), and the real Electron run is the `Hidden-renderer CDP check` step in
+  CI on `windows-latest`.
+- Release artifacts were not rebuilt for this source-only follow-up; packaging
+  files were untouched. `release/SHA256SUMS.txt` remains authoritative for the
+  artifacts built from the 2026-12-14 commit.
