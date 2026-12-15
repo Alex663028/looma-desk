@@ -72,6 +72,18 @@ if (process.env['LOOMA_ENABLE_GPU'] !== '1') {
   app.disableHardwareAcceleration();
 }
 
+// Hidden-renderer CDP check. When LOOMA_CDP_PORT names a loopback port the
+// renderer is exercised through the DevTools protocol while the window stays
+// hidden, so CI can verify the real UI without an interactive desktop. The
+// debugger is bound to 127.0.0.1 and only exists when a caller asks for it.
+const cdpPortRaw = process.env['LOOMA_CDP_PORT'] ?? '';
+const cdpPort = /^\d+$/.test(cdpPortRaw) ? Number(cdpPortRaw) : 0;
+const hiddenWindow = process.env['LOOMA_HIDDEN_WINDOW'] === '1' || cdpPort > 0;
+if (cdpPort > 0) {
+  app.commandLine.appendSwitch('remote-debugging-port', String(cdpPort));
+  app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1');
+}
+
 // Chromium switches have to be set before any child process exists. Environment
 // overrides are resolved now; a recorded-failure fallback is applied after
 // prepareStartup() has selected the final writable user-data directory.
@@ -208,7 +220,7 @@ function notifyRound(summary: RoundEndedSummary): void {
   };
   const state = {
     // Smoke runs are unattended evidence collection, not a person waiting.
-    enabled: process.env['LOOMA_NOTIFY'] !== '0' && process.env['LOOMA_SMOKE'] !== '1',
+    enabled: process.env['LOOMA_NOTIFY'] !== '0' && process.env['LOOMA_SMOKE'] !== '1' && !hiddenWindow,
     supported: Notification.isSupported(),
     windowVisible: win !== null && win.isVisible() && !win.isMinimized(),
     windowFocused: win !== null && win.isFocused(),
@@ -374,6 +386,10 @@ function createWindow(context: AppContext): BrowserWindow {
     shown = true;
     rendered = true;
     clearBootMarker();
+    if (hiddenWindow) {
+      note('window shown', `${why} (hidden window mode)`);
+      return;
+    }
     note('window shown', why);
     win.show();
     win.focus();
@@ -685,7 +701,7 @@ export async function bootstrap(): Promise<void> {
   startupLog = startup.log;
   // Written before any service starts, in the final user-data directory. It is
   // diagnostic only: a stale marker must never trigger an unsandboxed relaunch.
-  if (!smoke) markBooting();
+  if (!smoke && !hiddenWindow) markBooting();
   // prepareStartup() may substitute an unwritable user-data directory. Only now is
   // it safe to look for the dedicated marker in the directory later launches use.
   //
@@ -722,7 +738,7 @@ export async function bootstrap(): Promise<void> {
     note('instance-lock threw', e instanceof Error ? e.message : String(e));
     haveLock = true;
   }
-  if (!smoke && !haveLock) {
+  if (!smoke && !hiddenWindow && !haveLock) {
     // Another copy owns the app. Previously this quit silently, which reads as
     // "the shortcut does nothing".
     note('single-instance lock refused');
