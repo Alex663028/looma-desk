@@ -1,0 +1,292 @@
+import React from 'react';
+import type { Identifier, McpServerRecord, McpToolInfo } from '../../contracts/domain.ts';
+import { Badge, Button, Card, EmptyState, ErrorBanner, Field, Toolbar } from '../components/primitives.tsx';
+import { t } from '../view-model/i18n.ts';
+
+export interface McpCallOutcome {
+  serverId: Identifier;
+  tool: string;
+  text: string;
+  isError: boolean;
+}
+
+function parseArgs(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // fall through to the caller's message
+  }
+  return null;
+}
+
+export function McpPanel({
+  servers,
+  busy,
+  error,
+  tools,
+  callResult,
+  onInstall,
+  onSetEnabled,
+  onRemove,
+  onLoadTools,
+  onCall,
+}: {
+  servers: McpServerRecord[];
+  busy: boolean;
+  error: string | null;
+  tools: Record<Identifier, McpToolInfo[]>;
+  callResult: McpCallOutcome | null;
+  onInstall: (document: string) => Promise<boolean>;
+  onSetEnabled: (serverId: Identifier, enabled: boolean) => void;
+  onRemove: (serverId: Identifier) => void;
+  onLoadTools: (serverId: Identifier) => void;
+  onCall: (serverId: Identifier, tool: string, args: Record<string, unknown>) => void;
+}): React.ReactElement {
+  const [document, setDocument] = React.useState('');
+  const [installError, setInstallError] = React.useState<string | null>(null);
+  const [submitting, setSubmitting] = React.useState(false);
+  const [callServerId, setCallServerId] = React.useState('');
+  const [callTool, setCallTool] = React.useState('');
+  const [callArgs, setCallArgs] = React.useState('{}');
+  const [callError, setCallError] = React.useState<string | null>(null);
+  const [calling, setCalling] = React.useState(false);
+
+  const enabled = servers.filter((s) => s.enabled);
+
+  // Keep the call target valid as servers are added, disabled or removed.
+  React.useEffect(() => {
+    if (enabled.some((s) => s.serverId === callServerId)) return;
+    setCallServerId(enabled[0]?.serverId ?? '');
+  }, [servers, callServerId]);
+
+  React.useEffect(() => {
+    setCallTool('');
+    setCallArgs('{}');
+    setCallError(null);
+  }, [callServerId]);
+
+  const serverTools = callServerId ? tools[callServerId] : undefined;
+  React.useEffect(() => {
+    if (!serverTools) return;
+    if (serverTools.length === 0) setCallTool('');
+    else if (!serverTools.some((tool) => tool.name === callTool)) setCallTool(serverTools[0]!.name);
+  }, [serverTools, callServerId, callTool]);
+
+  async function submitInstall(e: React.FormEvent): Promise<void> {
+    e.preventDefault();
+    const value = document.trim();
+    if (!value || submitting) return;
+    setInstallError(null);
+    setSubmitting(true);
+    try {
+      const ok = await onInstall(value);
+      if (ok) setDocument('');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function submitCall(e: React.FormEvent): void {
+    e.preventDefault();
+    const tool = callTool.trim();
+    if (!callServerId || !tool || calling) return;
+    const args = parseArgs(callArgs);
+    if (args === null) {
+      setCallError(t('mcp.argsInvalid'));
+      return;
+    }
+    setCallError(null);
+    setCalling(true);
+    // The store owns the call result; clear the local busy flag once the host answers.
+    let settled = false;
+    const done = (): void => {
+      if (settled) return;
+      settled = true;
+      setCalling(false);
+    };
+    void Promise.resolve(onCall(callServerId, tool, args)).finally(done);
+  }
+
+  return (
+    <div className="panel">
+      {error && <ErrorBanner message={error} />}
+      <Card title={t('mcp.title')} meta={<span>{t('mcp.count', { n: servers.length })}</span>}>
+        <p className="hint">{t('mcp.hint')}</p>
+        <form onSubmit={(e) => { void submitInstall(e); }} className="form">
+          <Field label={t('mcp.document')} hint={t('mcp.documentHint')}>
+            <textarea
+              className="input input--area input--code"
+              value={document}
+              onChange={(e) => setDocument(e.target.value)}
+              placeholder={t('mcp.documentPlaceholder')}
+              rows={6}
+              spellCheck={false}
+            />
+          </Field>
+          {installError && <p className="hint hint--danger" role="alert">{installError}</p>}
+          <Toolbar>
+            <Button
+              variant="primary"
+              type="submit"
+              disabled={busy || submitting || document.trim().length === 0}
+            >
+              {busy || submitting ? t('mcp.installing') : t('mcp.install')}
+            </Button>
+          </Toolbar>
+        </form>
+      </Card>
+
+      <Card title={t('mcp.servers')}>
+        {servers.length === 0 ? (
+          <EmptyState title={t('mcp.empty.title')} hint={t('mcp.empty.hint')} />
+        ) : (
+          <ul className="rows">
+            {servers.map((server) => {
+              const envKeys = Object.keys(server.env);
+              const cached = tools[server.serverId];
+              return (
+                <React.Fragment key={server.serverId}>
+                  <li className="row">
+                    <div className="row__main">
+                      <span className="row__name">{server.name}</span>
+                      <span className="row__sub mono" title={`${server.command} ${server.args.join(' ')}`.trim()}>
+                        {server.serverId} · {server.command}
+                      </span>
+                      <span className="row__meta">
+                        {t('mcp.timeout', { n: server.timeoutMs })}
+                        {envKeys.length > 0 ? ` · ${t('mcp.envCount', { n: envKeys.length })}` : ''}
+                      </span>
+                    </div>
+                    <div className="row__side">
+                      <Badge tone={server.enabled ? 'active' : 'attention'}>
+                        {server.enabled ? t('mcp.enabled') : t('mcp.disabled')}
+                      </Badge>
+                      <Button
+                        variant="ghost"
+                        disabled={busy || !server.enabled}
+                        onClick={() => onLoadTools(server.serverId)}
+                      >
+                        {t('mcp.tools')}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => onSetEnabled(server.serverId, !server.enabled)}
+                      >
+                        {server.enabled ? t('mcp.disable') : t('mcp.enable')}
+                      </Button>
+                      <Button
+                        variant="danger"
+                        disabled={busy}
+                        onClick={() => onRemove(server.serverId)}
+                      >
+                        {t('mcp.remove')}
+                      </Button>
+                    </div>
+                  </li>
+                  {cached && (
+                    <li className="row row--peek">
+                      {cached.length === 0 ? (
+                        <p className="hint">{t('mcp.toolsEmpty')}</p>
+                      ) : (
+                        <ul className="rows">
+                          {cached.map((tool) => (
+                            <li className="row" key={tool.name}>
+                              <div className="row__main">
+                                <span className="row__name mono">{tool.name}</span>
+                                <span className="row__sub">{tool.description}</span>
+                                {tool.inputSchema && (
+                                  <span className="row__meta mono">{JSON.stringify(tool.inputSchema)}</span>
+                                )}
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </li>
+                  )}
+                </React.Fragment>
+              );
+            })}
+          </ul>
+        )}
+      </Card>
+
+      <Card title={t('mcp.call')}>
+        {enabled.length === 0 ? (
+          <p className="hint">{t('mcp.noEnabled')}</p>
+        ) : (
+          <form onSubmit={submitCall} className="form">
+            <Field label={t('mcp.callServer')}>
+              <select
+                className="input"
+                value={callServerId}
+                onChange={(e) => setCallServerId(e.target.value)}
+              >
+                {enabled.map((s) => (
+                  <option key={s.serverId} value={s.serverId}>{s.name}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label={t('mcp.callTool')} hint={t('mcp.callToolHint')}>
+              {serverTools && serverTools.length > 0 ? (
+                <select
+                  className="input"
+                  value={callTool}
+                  onChange={(e) => setCallTool(e.target.value)}
+                >
+                  {serverTools.map((tool) => (
+                    <option key={tool.name} value={tool.name}>{tool.name}</option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  className="input mono"
+                  value={callTool}
+                  onChange={(e) => setCallTool(e.target.value)}
+                  placeholder={t('mcp.callToolPlaceholder')}
+                />
+              )}
+            </Field>
+            <Field label={t('mcp.callArgs')} hint={t('mcp.callArgsHint')}>
+              <textarea
+                className="input input--area input--code"
+                value={callArgs}
+                onChange={(e) => setCallArgs(e.target.value)}
+                rows={3}
+                spellCheck={false}
+              />
+            </Field>
+            {callError && <p className="hint hint--danger" role="alert">{callError}</p>}
+            <Toolbar>
+              <Button
+                variant="primary"
+                type="submit"
+                disabled={busy || calling || !callServerId || callTool.trim().length === 0}
+              >
+                {busy || calling ? t('mcp.calling') : t('mcp.callRun')}
+              </Button>
+            </Toolbar>
+          </form>
+        )}
+        {callResult && (
+          <>
+            <div className={`banner ${callResult.isError ? 'banner--danger' : 'banner--info'}`} role="status">
+              <span>
+                {callResult.isError ? t('mcp.callError') : t('mcp.callOk')}
+                {' · '}
+                <span className="mono">{callResult.tool}</span>
+              </span>
+            </div>
+            <pre className="msg__toolpre">{callResult.text}</pre>
+          </>
+        )}
+      </Card>
+    </div>
+  );
+}

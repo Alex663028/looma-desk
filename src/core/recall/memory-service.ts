@@ -27,9 +27,52 @@ export interface RetrieveQuery {
   groupId?: Identifier | null;
 }
 
+export interface MemoryPatch {
+  text?: string;
+  keywords?: string[];
+  importance?: number;
+  expiresAt?: number | null;
+}
+
+export interface RecallScopeRequest {
+  scope: MemoryScope;
+  text: string;
+  policy: RetrievalPolicy;
+  ownerId?: Identifier | null;
+  groupId?: Identifier | null;
+  /** Optional token ceiling for this scope; bounded by `MultiScopeRecall.maxTokens` too. */
+  maxTokens?: number;
+}
+
+export interface MultiScopeRecall {
+  /** Order is priority: earlier scopes are packed first under the combined budget. */
+  requests: RecallScopeRequest[];
+  /** Combined token budget across every scope. */
+  maxTokens: number;
+}
+
 export interface ScoredRecord {
   record: MemoryRecord;
   score: number;
+}
+
+export const MEMORY_SCOPES: readonly MemoryScope[] = ['session', 'long-term', 'persona', 'shared'];
+export const MEMORY_TEXT_MAX = 4_000;
+export const MEMORY_KEYWORDS_MAX = 32;
+export const MEMORY_KEYWORD_MAX = 64;
+
+/**
+ * A memory input the person (or an agent acting for them) can fix.
+ *
+ * `safeToDisplay` lets the HTTP bridge show the message verbatim instead of the
+ * generic "request failed", matching skills and MCP configuration errors.
+ */
+export class MemoryError extends Error {
+  readonly safeToDisplay = true;
+  constructor(message: string) {
+    super(message);
+    this.name = 'MemoryError';
+  }
 }
 
 export const DEFAULT_RETRIEVAL: RetrievalPolicy = {
@@ -58,6 +101,52 @@ export const DEFAULT_INJECTION_RETENTION: InjectionRetention = {
   maxEntries: 2_000,
   ttlMs: 30 * 24 * 60 * 60 * 1000,
 };
+
+function validScope(scope: unknown): MemoryScope {
+  if (typeof scope === 'string' && (MEMORY_SCOPES as readonly string[]).includes(scope)) {
+    return scope as MemoryScope;
+  }
+  throw new MemoryError(`Unknown memory scope: ${String(scope)}. Use session, long-term, persona or shared.`);
+}
+
+function cleanText(value: unknown): string {
+  if (typeof value !== 'string') throw new MemoryError('Memory text must be a string');
+  const text = value.trim();
+  if (!text) throw new MemoryError('Memory text must not be empty');
+  if (text.length > MEMORY_TEXT_MAX) {
+    throw new MemoryError(`Memory text is limited to ${MEMORY_TEXT_MAX} characters`);
+  }
+  return text;
+}
+
+function normalizeKeywords(keywords: unknown): string[] {
+  if (!Array.isArray(keywords) || keywords.some((k) => typeof k !== 'string')) {
+    throw new MemoryError('Memory keywords must be a list of strings');
+  }
+  const out: string[] = [];
+  for (const raw of keywords as string[]) {
+    const word = raw.trim().toLowerCase().slice(0, MEMORY_KEYWORD_MAX);
+    if (!word || out.includes(word)) continue;
+    out.push(word);
+    if (out.length >= MEMORY_KEYWORDS_MAX) break;
+  }
+  return out;
+}
+
+function validImportance(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
+    throw new MemoryError('Memory importance must be a number between 0 and 1');
+  }
+  return value;
+}
+
+function validExpiresAt(value: unknown): number | null {
+  if (value === null) return null;
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new MemoryError('Memory expiry must be a timestamp or null');
+  }
+  return value;
+}
 
 export class MemoryService {
   records = new Map<Identifier, MemoryRecord>();
@@ -99,19 +188,28 @@ export class MemoryService {
   }
 
   write(input: WriteMemoryInput): MemoryRecord {
-    const text = input.text.trim();
-    if (!text) throw new Error('Memory text must not be empty');
+    if (!input || typeof input !== 'object') throw new MemoryError('Memory input is required');
+    const scope = validScope(input.scope);
+    const text = cleanText(input.text);
+    const keywords = input.keywords !== undefined ? normalizeKeywords(input.keywords) : tokenize(text);
     const ts = this.clock();
+    let expiresAt: number | null = null;
+    if (input.ttlMs !== undefined && input.ttlMs !== null && input.ttlMs !== 0) {
+      if (typeof input.ttlMs !== 'number' || !Number.isFinite(input.ttlMs) || input.ttlMs < 0) {
+        throw new MemoryError('Memory expiry must be a positive duration in milliseconds');
+      }
+      expiresAt = ts + input.ttlMs;
+    }
     const record: MemoryRecord = {
       id: newId('mem'),
-      scope: input.scope,
+      scope,
       ownerId: input.ownerId ?? null,
       groupId: input.groupId ?? null,
       text,
-      keywords: input.keywords ?? tokenize(text),
+      keywords,
       importance: Math.min(1, Math.max(0, input.importance ?? 0.5)),
       createdAt: ts,
-      expiresAt: input.ttlMs ? ts + input.ttlMs : null,
+      expiresAt,
     };
     this.records.set(record.id, record);
     this.sink.emit({ type: 'memory.written', at: ts, recordId: record.id });
@@ -122,26 +220,63 @@ export class MemoryService {
     return this.records.get(id);
   }
 
-  edit(id: Identifier, patch: Partial<Pick<MemoryRecord, 'text' | 'keywords' | 'importance' | 'expiresAt'>>): MemoryRecord {
+  edit(id: Identifier, patch: MemoryPatch): MemoryRecord {
     const r = this.records.get(id);
-    if (!r) throw new Error(`Unknown memory record: ${id}`);
-    const next = { ...r, ...patch };
+    if (!r) throw new MemoryError(`Unknown memory record: ${id}`);
+    if (!patch || typeof patch !== 'object') throw new MemoryError('Memory patch is required');
+    const next: MemoryRecord = { ...r };
+    if (patch.text !== undefined) {
+      next.text = cleanText(patch.text);
+      // Text changed without an explicit keyword list: keep keywords in step with the
+      // new text instead of leaving the old keywords matching a record that no longer
+      // says what they describe.
+      next.keywords = tokenize(next.text);
+    }
+    if (patch.keywords !== undefined) {
+      const keywords = normalizeKeywords(patch.keywords);
+      next.keywords = keywords.length > 0 ? keywords : tokenize(next.text);
+    }
+    if (patch.importance !== undefined) {
+      next.importance = validImportance(patch.importance);
+    }
+    if (patch.expiresAt !== undefined) {
+      next.expiresAt = validExpiresAt(patch.expiresAt);
+    }
     this.records.set(id, next);
+    this.sink.emit({ type: 'memory.edited', at: this.clock(), recordId: id });
     return next;
   }
 
   forget(id: Identifier): boolean {
-    return this.records.delete(id);
+    const removed = this.records.delete(id);
+    if (removed) this.sink.emit({ type: 'memory.forgotten', at: this.clock(), recordId: id });
+    return removed;
   }
 
-  clear(filter: { scope?: MemoryScope; ownerId?: Identifier } = {}): number {
+  clear(filter: { scope?: MemoryScope; ownerId?: Identifier; groupId?: Identifier } = {}): number {
+    if (filter.scope !== undefined) validScope(filter.scope);
     let removed = 0;
     for (const [id, r] of this.records) {
       if (filter.scope && r.scope !== filter.scope) continue;
       if (filter.ownerId && r.ownerId !== filter.ownerId) continue;
+      if (filter.groupId && r.groupId !== filter.groupId) continue;
       this.records.delete(id);
       removed += 1;
     }
+    if (removed > 0) this.sink.emit({ type: 'memory.cleared', at: this.clock(), removed });
+    return removed;
+  }
+
+  /** Deletes records whose expiry has passed. Returns how many were dropped. */
+  pruneExpired(at: number = this.clock()): number {
+    let removed = 0;
+    for (const [id, r] of this.records) {
+      if (r.expiresAt !== null && r.expiresAt <= at) {
+        this.records.delete(id);
+        removed += 1;
+      }
+    }
+    if (removed > 0) this.sink.emit({ type: 'memory.expired', at, removed });
     return removed;
   }
 
@@ -153,6 +288,19 @@ export class MemoryService {
     if (r.scope !== q.scope) return false;
     if (q.ownerId !== undefined && q.ownerId !== null && r.ownerId !== q.ownerId) return false;
     if (q.groupId !== undefined && q.groupId !== null && r.groupId !== q.groupId) return false;
+    if (r.expiresAt !== null && r.expiresAt <= ts) return false;
+    return true;
+  }
+
+  /**
+   * Visibility for multi-scope recall: a record with no owner/group is global
+   * (writable from the settings panel without knowing ids) and visible to every
+   * matching scope request; a record bound to another owner or group stays hidden.
+   */
+  private isVisibleForRecall(r: MemoryRecord, req: RecallScopeRequest, ts: number): boolean {
+    if (r.scope !== req.scope) return false;
+    if (req.ownerId !== undefined && req.ownerId !== null && r.ownerId !== null && r.ownerId !== req.ownerId) return false;
+    if (req.groupId !== undefined && req.groupId !== null && r.groupId !== null && r.groupId !== req.groupId) return false;
     if (r.expiresAt !== null && r.expiresAt <= ts) return false;
     return true;
   }
@@ -208,6 +356,73 @@ export class MemoryService {
       id: newId('inj'),
       at: ts,
       scope: q.scope,
+      scopes: [q.scope],
+      recordIds: hits.map((h) => h.record.id),
+      estimatedTokens: estimateTokens(text),
+      target,
+      targetId,
+    };
+    this.injections.push(log);
+    this.pruneInjections();
+    this.sink.emit({ type: 'memory.injected', at: ts, targetId, recordIds: log.recordIds });
+    return { text, log, hits };
+  }
+
+  /**
+   * Retrieves across several scopes under one combined token budget.
+   *
+   * Earlier requests get priority: they are scored and packed first, and later scopes
+   * only spend what remains. A record can only be injected once across all scopes.
+   */
+  buildInjectionAcross(
+    q: MultiScopeRecall,
+    target: 'chat' | 'group',
+    targetId: Identifier,
+  ): { text: string; log: InjectionLog; hits: ScoredRecord[] } {
+    const ts = this.clock();
+    const budget = Math.max(0, Math.floor(q.maxTokens));
+    const seen = new Set<Identifier>();
+    const hits: ScoredRecord[] = [];
+    const scopesUsed: MemoryScope[] = [];
+    let used = 0;
+    const requests = Array.isArray(q.requests) ? q.requests : [];
+
+    for (const req of requests) {
+      const scopeCap = Math.min(
+        Math.max(0, Math.floor(req.policy.maxTokens)),
+        Math.max(0, budget - used),
+      );
+      if (scopeCap <= 0) continue;
+      const queryTokens = tokenize(req.text);
+      const scored: ScoredRecord[] = [];
+      for (const r of this.records.values()) {
+        if (seen.has(r.id)) continue;
+        if (!this.isVisibleForRecall(r, req, ts)) continue;
+        const s = this.score(r, queryTokens, ts, req.policy.recencyHalfLifeMs);
+        if (s < req.policy.minScore) continue;
+        scored.push({ record: r, score: s });
+      }
+      scored.sort((a, b) => b.score - a.score);
+      let scopeUsed = 0;
+      for (const item of scored) {
+        const cost = estimateTokens(item.record.text);
+        if (scopeUsed + cost > scopeCap) continue;
+        if (used + cost > budget) continue;
+        seen.add(item.record.id);
+        hits.push(item);
+        scopeUsed += cost;
+        used += cost;
+        if (!scopesUsed.includes(item.record.scope)) scopesUsed.push(item.record.scope);
+      }
+    }
+
+    const text = hits.map((h) => `- ${h.record.text}`).join('\n');
+    const primaryScope: MemoryScope = requests[0]?.scope ?? 'long-term';
+    const log: InjectionLog = {
+      id: newId('inj'),
+      at: ts,
+      scope: primaryScope,
+      scopes: scopesUsed.length > 0 ? scopesUsed : [primaryScope],
       recordIds: hits.map((h) => h.record.id),
       estimatedTokens: estimateTokens(text),
       target,

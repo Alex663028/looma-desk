@@ -7,6 +7,8 @@ import { AgentsStorePanel } from './panels/AgentsStorePanel.tsx';
 import { GroupPanel } from './panels/GroupPanel.tsx';
 import { SkillsPanel } from './panels/SkillsPanel.tsx';
 import { MemoryPanel } from './panels/MemoryPanel.tsx';
+import { McpPanel } from './panels/McpPanel.tsx';
+import { TasksPanel } from './panels/TasksPanel.tsx';
 import { RemotePanel } from './panels/RemotePanel.tsx';
 import { UsagePanel } from './panels/UsagePanel.tsx';
 import { ModelsPanel } from './panels/ModelsPanel.tsx';
@@ -31,10 +33,12 @@ import {
 const PANES = [
   { id: 'conversations', key: '1' },
   { id: 'agents', key: '2' },
+  { id: 'tasks', key: '9' },
   { id: 'store', key: '8' },
   { id: 'models', key: '3' },
   { id: 'skills', key: '4' },
   { id: 'memory', key: '5' },
+  { id: 'mcp', key: '0' },
   { id: 'remote', key: '6' },
   { id: 'usage', key: '7' },
   { id: 'settings', key: ',' },
@@ -106,6 +110,35 @@ export function App(): React.ReactElement {
   React.useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 15_000);
     return () => clearInterval(t);
+  }, []);
+
+  // Triggers run on the host, not in this window: a webhook or a scheduled slot
+  // changes their counters with no reply to any click here. Poll only while the
+  // Settings pane (the only place the list is shown) is open, and skip hidden windows.
+  React.useEffect(() => {
+    if (pane !== 'settings') return;
+    void store.refreshTriggers();
+    const poll = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        void store.refreshTriggers();
+      }
+    }, 10_000);
+    return () => clearInterval(poll);
+  }, [pane]);
+
+  // Returning to the window is the other moment the list may be stale, whatever pane
+  // is open: the focus event and the visibility event both cover how people come back.
+  React.useEffect(() => {
+    const refresh = (): void => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void store.refreshTriggers();
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, []);
 
   // All entry paths use this one navigation boundary. Side effects live outside the
@@ -462,9 +495,47 @@ export function App(): React.ReactElement {
           ) : pane === 'memory' ? (
             <MemoryPanel
               memories={state.memories}
+              injections={state.memoryInjections}
+              busy={state.memoryBusy}
+              error={state.memoryError}
               now={now}
               onWrite={(t, s) => store.writeMemory(t, s)}
               onForget={(id) => { void store.forgetMemory(id); }}
+              onEdit={(id, patch) => store.editMemory(id, patch)}
+              onClearAll={() => store.clearMemories()}
+              onExport={() => store.exportMemories()}
+            />
+          ) : pane === 'mcp' ? (
+            <McpPanel
+              servers={state.mcpServers}
+              busy={state.mcpBusy}
+              error={state.mcpError}
+              tools={state.mcpTools}
+              callResult={state.mcpCallResult}
+              onInstall={(document) => store.installMcpServer(document)}
+              onSetEnabled={(id, enabled) => { void store.setMcpEnabled(id, enabled); }}
+              onRemove={(id) => { void store.removeMcpServer(id); }}
+              onLoadTools={(id) => { void store.loadMcpTools(id); }}
+              onCall={(id, tool, args) => { void store.callMcpTool(id, tool, args); }}
+            />
+          ) : pane === 'tasks' ? (
+            <TasksPanel
+              groups={state.groups}
+              agents={state.agents}
+              tasks={state.tasks}
+              dispatches={state.taskDispatches}
+              busy={state.taskBusy}
+              error={state.taskError}
+              now={now}
+              onCreate={(input) => store.createTask(input)}
+              onUpdate={(taskId, patch) => store.updateTask(taskId, patch)}
+              onRemove={(taskId) => { void store.removeTask(taskId); }}
+              onDispatch={(taskId, agentId) => store.dispatchTask(taskId, agentId)}
+              onRun={(taskId) => store.runTask(taskId)}
+              onComplete={(taskId, dispatchId, note) => store.completeTask(taskId, dispatchId, note)}
+              onBlock={(taskId, reason) => store.blockTask(taskId, reason)}
+              onUnblock={(taskId) => store.unblockTask(taskId)}
+              onLoadDispatches={(taskId) => store.loadTaskDispatches(taskId)}
             />
           ) : pane === 'remote' ? (
             <RemotePanel

@@ -344,6 +344,26 @@ test('web: a failing dispatch does not echo internal detail to the caller', asyn
   } finally { await s.close(); }
 });
 
+test('web: an invalid skill document reports the precise reason, not a generic failure', async () => {
+  const s = await serve();
+  try {
+    const res = await fetch(`${s.base}/api/invoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-looma-local-token': s.token },
+      body: JSON.stringify({
+        channel: IPC_CHANNELS.skillInstall,
+        payload: { document: 'no frontmatter here', source: 'test' },
+      }),
+    });
+    assert.equal(res.status, 400);
+    const body = (await res.json()) as { error?: string };
+    // The parser's reason is fixed text the person can act on; a generic
+    // "request failed" told them nothing about what was wrong with the document.
+    assert.match(body.error ?? '', /Invalid skill document: document must start with a "---" frontmatter delimiter/);
+    assert.doesNotMatch(body.error ?? '', /sqlite|SELECT |\.ts:\d+|at Object\./);
+  } finally { await s.close(); }
+});
+
 test('web: a failed save answers 507 with fixed text, not a generic 400', async () => {
   const host = new AppHost({ dbPath: ':memory:' });
   host.save = () => { throw new Error('disk full at C:\\secret\\state.sqlite'); };

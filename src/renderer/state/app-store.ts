@@ -3,7 +3,8 @@
 import type {
   Agent, AgentWorktree, Group, GroupBudget, Message, Skill, MemoryRecord, AuditRecord, TrustedDevice,
   Identifier, UsageEntry, AgentModelBinding, WorktreeDiffView, WorktreeStatusView,
-  PluginRecord, PluginBinding, Trigger, RateWindow,
+  PluginRecord, PluginBinding, Trigger, RateWindow, McpServerRecord, McpToolInfo, McpCallResult,
+  WorkTask, TaskDispatch, MemoryScope, InjectionLog,
 } from '../../contracts/domain.ts';
 import type { IpcChannel, ToolchainStatus, UsageSummary } from '../../contracts/ipc.ts';
 import { IPC_CHANNELS } from '../../contracts/ipc.ts';
@@ -136,6 +137,24 @@ export interface AppState {
   pluginBusy: boolean;
   /** the plugin form's last failure; kept off the page-wide banner */
   pluginError: string | null;
+  /** external tool servers installed through a manifest, and their cached tool lists */
+  mcpServers: McpServerRecord[];
+  mcpTools: Record<Identifier, McpToolInfo[]>;
+  mcpCallResult: { serverId: Identifier; tool: string; text: string; isError: boolean } | null;
+  mcpBusy: boolean;
+  /** the MCP form's last failure; kept off the page-wide banner */
+  mcpError: string | null;
+  /** tasks and their loaded dispatch histories */
+  tasks: WorkTask[];
+  taskDispatches: Record<Identifier, TaskDispatch[]>;
+  taskBusy: boolean;
+  /** the task form's last failure; kept off the page-wide banner */
+  taskError: string | null;
+  /** what memory recall injected, newest first; loaded on demand */
+  memoryInjections: InjectionLog[];
+  memoryBusy: boolean;
+  /** the memory form's last failure; kept off the page-wide banner */
+  memoryError: string | null;
   /** schedules and webhooks that start a round on their own */
   triggers: Trigger[];
   /**
@@ -218,6 +237,18 @@ export const INITIAL_STATE: AppState = {
   pluginBindings: [],
   pluginBusy: false,
   pluginError: null,
+  mcpServers: [],
+  mcpTools: {},
+  mcpCallResult: null,
+  mcpBusy: false,
+  mcpError: null,
+  tasks: [],
+  taskDispatches: {},
+  taskBusy: false,
+  taskError: null,
+  memoryInjections: [],
+  memoryBusy: false,
+  memoryError: null,
   triggers: [],
   rateWindows: [],
   rateWindowsAt: 0,
@@ -477,6 +508,22 @@ export class AppStore {
    * Best-effort for the same reason as activity: a missed poll must not put an
    * error banner over a round that is still running.
    */
+  /**
+   * Re-reads only the trigger list.
+   *
+   * A trigger fires on the host (a timer or an incoming webhook), not in reply to
+   * anything clicked here, so nothing in this window knows the counters moved. The
+   * full `refresh()` is too heavy for a focus or a poll; this reads the one list.
+   */
+  async refreshTriggers(): Promise<void> {
+    try {
+      const result = await this.invoke(IPC_CHANNELS.triggerList, undefined);
+      if (Array.isArray(result)) this.set({ triggers: result as Trigger[] });
+    } catch {
+      // A transient read failure leaves the list already on screen in place.
+    }
+  }
+
   async refreshStream(groupId: Identifier): Promise<void> {
     try {
       const r = (await this.invoke(IPC_CHANNELS.groupStream, { groupId })) as
@@ -492,7 +539,7 @@ export class AppStore {
 
   async refresh(): Promise<void> {
     try {
-      const [agents, groups, skills, memories, usage, remote, providers, models, presets, devices, worktrees, plugins, triggers, rateWindows] = await Promise.all([
+      const [agents, groups, skills, memories, usage, remote, providers, models, presets, devices, worktrees, plugins, triggers, rateWindows, mcpServers, taskRows, injectionRows] = await Promise.all([
         this.invoke(IPC_CHANNELS.agentList, undefined),
         this.invoke(IPC_CHANNELS.groupList, undefined),
         this.invoke(IPC_CHANNELS.skillList, undefined),
@@ -516,6 +563,19 @@ export class AppStore {
         this.invoke(IPC_CHANNELS.modelRateWindows, undefined)
           .then((r) => (r as { windows?: RateWindow[] } | undefined) ?? { windows: [] })
           .catch(() => ({ windows: [] as RateWindow[] })),
+        // An optional list, degraded the same way: a host without the MCP channel
+        // must not blank a page that has nothing to do with it.
+        this.invoke(IPC_CHANNELS.mcpList, undefined)
+          .then((r) => (Array.isArray(r) ? r as McpServerRecord[] : [] as McpServerRecord[]))
+          .catch(() => [] as McpServerRecord[]),
+        // Task board and injection history are optional reads too: older hosts and
+        // minimal test invokers answer nothing, and the rest of the page must stand.
+        this.invoke(IPC_CHANNELS.taskList, undefined)
+          .then((r) => (Array.isArray(r) ? r as WorkTask[] : [] as WorkTask[]))
+          .catch(() => [] as WorkTask[]),
+        this.invoke(IPC_CHANNELS.memoryInjections, { limit: 100 })
+          .then((r) => (Array.isArray(r) ? r as InjectionLog[] : [] as InjectionLog[]))
+          .catch(() => [] as InjectionLog[]),
       ]);
       const groupList = groups as Group[];
       const selected = this.state.selectedGroupId ?? groupList[0]?.id ?? null;
@@ -566,6 +626,9 @@ export class AppStore {
         plugins: pluginPayload.plugins ?? [],
         pluginBindings: pluginPayload.bindings ?? [],
         triggers: triggerPayload,
+        mcpServers: Array.isArray(mcpServers) ? mcpServers : [],
+        tasks: taskRows,
+        memoryInjections: injectionRows,
         rateWindows: Array.isArray((rateWindows as { windows?: RateWindow[] }).windows)
           ? (rateWindows as { windows: RateWindow[] }).windows
           : [],
@@ -844,6 +907,103 @@ export class AppStore {
       this.set({ pluginError: errorMessage(e) });
     } finally {
       this.set({ pluginBusy: false });
+    }
+  }
+
+  /**
+   * Installs an MCP server from the manifest text the person pasted.
+   *
+   * The document goes over the wire as text, so a missing brace is reported as
+   * "not valid JSON" by the host rather than as a shape error locally.
+   */
+  async installMcpServer(document: string): Promise<boolean> {
+    this.set({ mcpBusy: true, mcpError: null });
+    try {
+      await this.invoke(IPC_CHANNELS.mcpInstall, { document });
+      await this.refresh();
+      this.set({ notice: t('mcp.installed') });
+      return true;
+    } catch (e) {
+      this.set({ mcpError: errorMessage(e) });
+      return false;
+    } finally {
+      this.set({ mcpBusy: false });
+    }
+  }
+
+  async setMcpEnabled(serverId: Identifier, enabled: boolean): Promise<void> {
+    this.set({ mcpBusy: true, mcpError: null });
+    try {
+      await this.invoke(IPC_CHANNELS.mcpEnable, { serverId, enabled });
+      const mcpTools = { ...this.state.mcpTools };
+      const mcpCallResult = this.state.mcpCallResult?.serverId === serverId ? null : this.state.mcpCallResult;
+      if (!enabled) delete mcpTools[serverId];
+      this.set({ mcpTools, mcpCallResult });
+      await this.refresh();
+    } catch (e) {
+      this.set({ mcpError: errorMessage(e) });
+    } finally {
+      this.set({ mcpBusy: false });
+    }
+  }
+
+  async removeMcpServer(serverId: Identifier): Promise<void> {
+    this.set({ mcpBusy: true, mcpError: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.mcpRemove, { serverId }) as { removed?: boolean };
+      const failure = failureDetail(result);
+      if (failure) {
+        this.set({ mcpError: failure });
+        return;
+      }
+      const mcpTools = { ...this.state.mcpTools };
+      delete mcpTools[serverId];
+      const mcpCallResult = this.state.mcpCallResult?.serverId === serverId ? null : this.state.mcpCallResult;
+      this.set({ mcpTools, mcpCallResult });
+      await this.refresh();
+      this.set({ notice: t('mcp.removed') });
+    } catch (e) {
+      this.set({ mcpError: errorMessage(e) });
+    } finally {
+      this.set({ mcpBusy: false });
+    }
+  }
+
+  /** Asks a server for its tool list; cached per server until disabled or removed. */
+  async loadMcpTools(serverId: Identifier): Promise<void> {
+    this.set({ mcpBusy: true, mcpError: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.mcpTools, { serverId });
+      const list = Array.isArray(result) ? result as McpToolInfo[] : [];
+      this.set({ mcpTools: { ...this.state.mcpTools, [serverId]: list } });
+    } catch (e) {
+      this.set({ mcpError: errorMessage(e) });
+    } finally {
+      this.set({ mcpBusy: false });
+    }
+  }
+
+  /** Calls one tool and keeps the outcome, error text included, for the call card. */
+  async callMcpTool(
+    serverId: Identifier,
+    tool: string,
+    args: Record<string, unknown> = {},
+  ): Promise<void> {
+    this.set({ mcpBusy: true, mcpError: null, mcpCallResult: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.mcpCall, { serverId, tool, args }) as McpCallResult | undefined;
+      this.set({
+        mcpCallResult: {
+          serverId,
+          tool,
+          text: typeof result?.text === 'string' ? result.text : '',
+          isError: result?.isError === true,
+        },
+      });
+    } catch (e) {
+      this.set({ mcpError: errorMessage(e) });
+    } finally {
+      this.set({ mcpBusy: false });
     }
   }
 
@@ -1147,6 +1307,231 @@ export class AppStore {
     }
   }
 
+  // ---- tasks ----------------------------------------------------------------
+
+  /** Re-reads the task board; a failed read leaves the previous list standing. */
+  async refreshTasks(): Promise<void> {
+    try {
+      const result = await this.invoke(IPC_CHANNELS.taskList, undefined);
+      if (Array.isArray(result)) this.set({ tasks: result as WorkTask[] });
+    } catch {
+      // optional read; keep what is already shown
+    }
+  }
+
+  async loadTaskDispatches(taskId: Identifier): Promise<ActionResult> {
+    try {
+      const result = await this.invoke(IPC_CHANNELS.taskDispatches, { taskId });
+      const list = Array.isArray(result) ? result as TaskDispatch[] : [];
+      this.set({ taskDispatches: { ...this.state.taskDispatches, [taskId]: list } });
+      return { ok: true, detail: '' };
+    } catch (e) {
+      const detail = errorMessage(e);
+      this.set({ taskError: detail });
+      return { ok: false, detail };
+    }
+  }
+
+  async createTask(input: {
+    groupId: Identifier;
+    title: string;
+    detail?: string;
+    ownerAgentId?: Identifier | null;
+    dependsOn?: Identifier[];
+  }): Promise<ActionResult> {
+    this.set({ taskBusy: true, taskError: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.taskCreate, input);
+      const failure = failureDetail(result);
+      if (failure) {
+        this.set({ taskError: failure });
+        return { ok: false, detail: failure };
+      }
+      await this.refresh();
+      this.set({ notice: t('tasks.notice.created') });
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return this.taskFailure(e);
+    } finally {
+      this.set({ taskBusy: false });
+    }
+  }
+
+  async updateTask(
+    taskId: Identifier,
+    patch: { title?: string; detail?: string; ownerAgentId?: Identifier | null },
+  ): Promise<ActionResult> {
+    this.set({ taskBusy: true, taskError: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.taskUpdate, { taskId, ...patch });
+      const failure = failureDetail(result);
+      if (failure) {
+        this.set({ taskError: failure });
+        return { ok: false, detail: failure };
+      }
+      await this.refresh();
+      this.set({ notice: t('tasks.notice.updated') });
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return this.taskFailure(e);
+    } finally {
+      this.set({ taskBusy: false });
+    }
+  }
+
+  async removeTask(taskId: Identifier): Promise<ActionResult> {
+    this.set({ taskBusy: true, taskError: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.taskRemove, { taskId }) as { removed?: boolean };
+      const failure = failureDetail(result);
+      if (failure) {
+        this.set({ taskError: failure });
+        return { ok: false, detail: failure };
+      }
+      const taskDispatches = { ...this.state.taskDispatches };
+      delete taskDispatches[taskId];
+      this.set({ taskDispatches });
+      await this.refresh();
+      this.set({ notice: t('tasks.notice.removed') });
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return this.taskFailure(e);
+    } finally {
+      this.set({ taskBusy: false });
+    }
+  }
+
+  async dispatchTask(taskId: Identifier, agentId: Identifier): Promise<ActionResult> {
+    this.set({ taskBusy: true, taskError: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.taskDispatch, { taskId, agentId }) as TaskDispatch | undefined;
+      const failure = failureDetail(result);
+      if (failure) {
+        this.set({ taskError: failure });
+        return { ok: false, detail: failure };
+      }
+      await this.refresh();
+      await this.reloadDispatchesIfLoaded(taskId);
+      this.set({ notice: t('tasks.notice.dispatched') });
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return this.taskFailure(e);
+    } finally {
+      this.set({ taskBusy: false });
+    }
+  }
+
+  async runTask(taskId: Identifier): Promise<ActionResult> {
+    this.set({ taskBusy: true, taskError: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.taskRun, { taskId }) as {
+        task?: WorkTask;
+        dispatch?: TaskDispatch;
+        reason?: string;
+        detail?: string | null;
+      } | undefined;
+      const reason = typeof result?.reason === 'string' ? result.reason : '';
+      await this.refresh();
+      await this.reloadDispatchesIfLoaded(taskId);
+      if (reason === 'completed') {
+        this.set({ notice: t('tasks.notice.completed') });
+        return { ok: true, detail: '' };
+      }
+      const detail = result?.detail || reason || t('common.actionFailed');
+      const message = t('tasks.notice.failed', { detail });
+      this.set({ taskError: message });
+      return { ok: false, detail: message };
+    } catch (e) {
+      return this.taskFailure(e);
+    } finally {
+      this.set({ taskBusy: false });
+    }
+  }
+
+  async completeTask(taskId: Identifier, dispatchId: Identifier, note?: string): Promise<ActionResult> {
+    this.set({ taskBusy: true, taskError: null });
+    try {
+      const trimmed = note?.trim() ?? '';
+      const result = await this.invoke(IPC_CHANNELS.taskComplete, {
+        taskId,
+        dispatchId,
+        ...(trimmed ? { note: trimmed } : {}),
+      });
+      const failure = failureDetail(result);
+      if (failure) {
+        this.set({ taskError: failure });
+        return { ok: false, detail: failure };
+      }
+      await this.refresh();
+      await this.reloadDispatchesIfLoaded(taskId);
+      this.set({ notice: t('tasks.notice.completed') });
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return this.taskFailure(e);
+    } finally {
+      this.set({ taskBusy: false });
+    }
+  }
+
+  async blockTask(taskId: Identifier, reason: string): Promise<ActionResult> {
+    this.set({ taskBusy: true, taskError: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.taskBlock, { taskId, reason: reason.trim() });
+      const failure = failureDetail(result);
+      if (failure) {
+        this.set({ taskError: failure });
+        return { ok: false, detail: failure };
+      }
+      await this.refresh();
+      await this.reloadDispatchesIfLoaded(taskId);
+      this.set({ notice: t('tasks.notice.blocked') });
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return this.taskFailure(e);
+    } finally {
+      this.set({ taskBusy: false });
+    }
+  }
+
+  async unblockTask(taskId: Identifier): Promise<ActionResult> {
+    this.set({ taskBusy: true, taskError: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.taskUnblock, { taskId });
+      const failure = failureDetail(result);
+      if (failure) {
+        this.set({ taskError: failure });
+        return { ok: false, detail: failure };
+      }
+      await this.refresh();
+      this.set({ notice: t('tasks.notice.unblocked') });
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return this.taskFailure(e);
+    } finally {
+      this.set({ taskBusy: false });
+    }
+  }
+
+  private taskFailure(error: unknown): ActionResult {
+    const detail = errorMessage(error);
+    this.set({ taskError: detail });
+    return { ok: false, detail };
+  }
+
+  private async reloadDispatchesIfLoaded(taskId: Identifier): Promise<void> {
+    if (!(taskId in this.state.taskDispatches)) return;
+    try {
+      const result = await this.invoke(IPC_CHANNELS.taskDispatches, { taskId });
+      if (Array.isArray(result)) {
+        this.set({ taskDispatches: { ...this.state.taskDispatches, [taskId]: result as TaskDispatch[] } });
+      }
+    } catch {
+      // keep the cached attempts; the next explicit load retries
+    }
+  }
+
+  // ---- memory ---------------------------------------------------------------
+
   async writeMemory(text: string, scope: string): Promise<ActionResult> {
     try {
       await this.invoke(IPC_CHANNELS.memoryWrite, { text, scope });
@@ -1169,6 +1554,78 @@ export class AppStore {
       return { ok: true, detail: '' };
     } catch (e) {
       return this.actionFailure(e);
+    }
+  }
+
+  async editMemory(
+    recordId: Identifier,
+    patch: { text?: string; keywords?: string[]; importance?: number; expiresAt?: number | null },
+  ): Promise<ActionResult> {
+    this.set({ memoryBusy: true, memoryError: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.memoryEdit, { recordId, ...patch });
+      const failure = failureDetail(result);
+      if (failure) {
+        this.set({ memoryError: failure });
+        return { ok: false, detail: failure };
+      }
+      await this.refresh();
+      this.set({ notice: t('memory.edited') });
+      return { ok: true, detail: '' };
+    } catch (e) {
+      const detail = errorMessage(e);
+      this.set({ memoryError: detail });
+      return { ok: false, detail };
+    } finally {
+      this.set({ memoryBusy: false });
+    }
+  }
+
+  async clearMemories(filter?: { scope?: MemoryScope; ownerId?: Identifier; groupId?: Identifier }): Promise<ActionResult> {
+    this.set({ memoryBusy: true, memoryError: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.memoryClear, filter) as { removed?: number } | undefined;
+      const failure = failureDetail(result);
+      if (failure) {
+        this.set({ memoryError: failure });
+        return { ok: false, detail: failure };
+      }
+      const removed = typeof result?.removed === 'number' ? result.removed : 0;
+      await this.refresh();
+      this.set({ notice: t('memory.cleared', { n: removed }) });
+      return { ok: true, detail: '' };
+    } catch (e) {
+      const detail = errorMessage(e);
+      this.set({ memoryError: detail });
+      return { ok: false, detail };
+    } finally {
+      this.set({ memoryBusy: false });
+    }
+  }
+
+  async exportMemories(): Promise<{ ok: boolean; filename: string; document: string | null; detail: string }> {
+    this.set({ memoryBusy: true, memoryError: null });
+    try {
+      const result = await this.invoke(IPC_CHANNELS.memoryExport, undefined) as {
+        kind?: string;
+        version?: number;
+        exportedAt?: number;
+        records?: MemoryRecord[];
+        injections?: InjectionLog[];
+      } | undefined;
+      if (!result || !Array.isArray(result.records)) throw new Error(t('common.actionFailed'));
+      const at = typeof result.exportedAt === 'number' ? result.exportedAt : Date.now();
+      const date = new Date(at).toISOString().slice(0, 10);
+      const filename = `looma-memory-${date}.json`;
+      const document = JSON.stringify(result, null, 2);
+      this.set({ notice: t('memory.exported') });
+      return { ok: true, filename, document, detail: '' };
+    } catch (e) {
+      const detail = errorMessage(e);
+      this.set({ memoryError: t('memory.exportFailed', { reason: detail }) });
+      return { ok: false, filename: '', document: null, detail };
+    } finally {
+      this.set({ memoryBusy: false });
     }
   }
 

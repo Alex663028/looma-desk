@@ -1,0 +1,177 @@
+// Installed MCP servers: admission, lifecycle and tool access.
+//
+// The registry owns three rules:
+//
+//   1. A server answers only while it is enabled. Disabling or removing aborts any
+//      in-flight session, so "revoke" is immediate rather than "revoke after this call".
+//   2. A stored record is revalidated on the way back in. The database is not a trust
+//      boundary — a hand-edited row must not be able to run a command that an install
+//      would have refused.
+//   3. Installing over an existing id is refused rather than replaced: silently
+//      swapping the executable behind a server id is the moment a person most wants
+//      to be asked.
+import type { Identifier, McpCallResult, McpServerRecord, McpToolInfo } from '../../contracts/domain.ts';
+import { now } from '../util.ts';
+import { parseMcpManifest, McpManifestError } from './manifest.ts';
+import { callMcpTool, listMcpTools, McpError, type McpClientConfig, type McpSpawn } from './client.ts';
+
+export { McpError } from './client.ts';
+export { McpManifestError } from './manifest.ts';
+
+export interface McpRegistryConfig {
+  clock?: () => number;
+  /** injectable process launcher, for tests */
+  spawn?: McpSpawn;
+  /** extra environment handed to every server, for tests */
+  env?: Record<string, string | undefined>;
+}
+
+function cloneRecord(record: McpServerRecord): McpServerRecord {
+  return {
+    ...record,
+    args: [...record.args],
+    env: { ...record.env },
+  };
+}
+
+export class McpRegistry {
+  private records = new Map<Identifier, McpServerRecord>();
+  private sessions = new Map<Identifier, Set<AbortController>>();
+  private readonly clock: () => number;
+  private readonly spawnImpl: McpSpawn | undefined;
+  private readonly env: Record<string, string | undefined>;
+
+  constructor(config: McpRegistryConfig = {}) {
+    this.clock = config.clock ?? now;
+    this.spawnImpl = config.spawn;
+    this.env = config.env ?? {};
+  }
+
+  install(raw: unknown): McpServerRecord {
+    const manifest = parseMcpManifest(raw);
+    if (this.records.has(manifest.serverId)) {
+      throw new McpError('duplicate', `An MCP server with the id "${manifest.serverId}" is already installed`);
+    }
+    const ts = this.clock();
+    const record: McpServerRecord = { ...manifest, enabled: true, installedAt: ts, updatedAt: ts };
+    this.records.set(record.serverId, record);
+    return cloneRecord(record);
+  }
+
+  get(serverId: Identifier): McpServerRecord | undefined {
+    const record = this.records.get(serverId);
+    return record ? cloneRecord(record) : undefined;
+  }
+
+  list(): McpServerRecord[] {
+    return [...this.records.values()]
+      .map(cloneRecord)
+      .sort((a, b) => a.name.localeCompare(b.name) || a.serverId.localeCompare(b.serverId));
+  }
+
+  setEnabled(serverId: Identifier, enabled: boolean): McpServerRecord {
+    const record = this.records.get(serverId);
+    if (!record) throw new McpError('unknown', 'Unknown MCP server');
+    if (!enabled) this.stop(serverId);
+    const next: McpServerRecord = { ...record, enabled, updatedAt: this.clock() };
+    this.records.set(serverId, next);
+    return cloneRecord(next);
+  }
+
+  remove(serverId: Identifier): { removed: boolean } {
+    if (!this.records.has(serverId)) return { removed: false };
+    this.stop(serverId);
+    this.records.delete(serverId);
+    return { removed: true };
+  }
+
+  /** Lists the tools of an enabled server by opening one short session. */
+  async tools(serverId: Identifier): Promise<McpToolInfo[]> {
+    const record = this.requireEnabled(serverId);
+    return await this.run(serverId, (config) => listMcpTools(record, config));
+  }
+
+  /** Calls one tool on an enabled server by opening one short session. */
+  async call(
+    serverId: Identifier,
+    tool: string,
+    args: Record<string, unknown> | undefined,
+  ): Promise<McpCallResult> {
+    const record = this.requireEnabled(serverId);
+    return await this.run(serverId, (config) => callMcpTool(record, tool, args, config));
+  }
+
+  exportRecords(): McpServerRecord[] {
+    return this.list();
+  }
+
+  /**
+   * Rehydrates persisted servers, revalidating every stored record.
+   *
+   * Anything the manifest rules would refuse today is dropped. Absent `enabled` is
+   * treated as off: a row that does not say it was enabled must not be the reason a
+   * process starts running after a restart.
+   */
+  restore(rows: readonly unknown[]): number {
+    this.close();
+    this.records.clear();
+    let restored = 0;
+    for (const row of rows) {
+      if (typeof row !== 'object' || row === null) continue;
+      let manifest;
+      try {
+        manifest = parseMcpManifest(row);
+      } catch (error) {
+        if (error instanceof McpManifestError) continue;
+        throw error;
+      }
+      const candidate = row as Partial<McpServerRecord>;
+      const enabled = candidate.enabled === true;
+      const installedAt = typeof candidate.installedAt === 'number' ? candidate.installedAt : this.clock();
+      const updatedAt = typeof candidate.updatedAt === 'number' ? candidate.updatedAt : installedAt;
+      this.records.set(manifest.serverId, { ...manifest, enabled, installedAt, updatedAt });
+      restored += 1;
+    }
+    return restored;
+  }
+
+  /** Stops every in-flight session; used on disable, remove and shutdown. */
+  close(): void {
+    for (const set of [...this.sessions.values()]) {
+      for (const controller of [...set]) controller.abort();
+    }
+    this.sessions.clear();
+  }
+
+  private stop(serverId: Identifier): void {
+    const set = this.sessions.get(serverId);
+    if (!set) return;
+    for (const controller of [...set]) controller.abort();
+    this.sessions.delete(serverId);
+  }
+
+  private requireEnabled(serverId: Identifier): McpServerRecord {
+    const record = this.records.get(serverId);
+    if (!record) throw new McpError('unknown', 'Unknown MCP server');
+    if (!record.enabled) throw new McpError('disabled', 'That MCP server is disabled; enable it first');
+    return { ...record };
+  }
+
+  private async run<T>(serverId: Identifier, fn: (config: McpClientConfig) => Promise<T>): Promise<T> {
+    const controller = new AbortController();
+    const set = this.sessions.get(serverId) ?? new Set<AbortController>();
+    set.add(controller);
+    this.sessions.set(serverId, set);
+    try {
+      const config: McpClientConfig = {
+        ...(this.spawnImpl ? { spawn: this.spawnImpl } : {}),
+        env: this.env,
+        signal: controller.signal,
+      };
+      return await fn(config);
+    } finally {
+      set.delete(controller);
+      if (set.size === 0) this.sessions.delete(serverId);
+    }
+  }
+}

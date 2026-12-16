@@ -1,0 +1,74 @@
+// External tool servers over the Model Context Protocol.
+//
+// Thin by design: manifest validation and process lifecycle live in mcp/, where they
+// can be tested without a host. What belongs here is turning renderer payloads into
+// those calls and reporting bad input with a message the interface can show.
+import { IPC_CHANNELS } from '../../contracts/ipc.ts';
+import type { Identifier } from '../../contracts/domain.ts';
+import { McpError } from '../../core/mcp/registry.ts';
+import type { AppHost } from '../app-host.ts';
+import type { HandlerTable } from './registry.ts';
+
+function requireServerId(value: unknown): Identifier {
+  if (typeof value !== 'string' || !value.trim()) throw new McpError('configuration', 'A server id is required');
+  return value.trim();
+}
+
+export const mcpHandlers: HandlerTable = {
+  [IPC_CHANNELS.mcpList]: (host) => (host as AppHost).mcp.list(),
+
+  [IPC_CHANNELS.mcpInstall]: (host, payload) => {
+    const h = host as AppHost;
+    const p = payload as { document?: unknown };
+    if (typeof p?.document !== 'string' || !p.document.trim()) {
+      throw new McpError('configuration', 'An MCP server configuration is required');
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(p.document);
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : String(e);
+      throw new McpError('configuration', `That is not valid JSON: ${detail.slice(0, 160)}`);
+    }
+    return h.mcp.install(parsed);
+  },
+
+  [IPC_CHANNELS.mcpEnable]: (host, payload) => {
+    const h = host as AppHost;
+    const p = payload as { serverId?: unknown; enabled?: unknown };
+    const serverId = requireServerId(p?.serverId);
+    if (typeof p.enabled !== 'boolean') throw new McpError('configuration', 'enabled must be true or false');
+    return h.mcp.setEnabled(serverId, p.enabled);
+  },
+
+  [IPC_CHANNELS.mcpRemove]: (host, payload) => {
+    const h = host as AppHost;
+    const p = payload as { serverId?: unknown };
+    return h.mcp.remove(requireServerId(p?.serverId));
+  },
+
+  [IPC_CHANNELS.mcpTools]: async (host, payload) => {
+    const h = host as AppHost;
+    const p = payload as { serverId?: unknown };
+    return await h.mcp.tools(requireServerId(p?.serverId));
+  },
+
+  [IPC_CHANNELS.mcpCall]: async (host, payload) => {
+    const h = host as AppHost;
+    const p = payload as { serverId?: unknown; tool?: unknown; args?: unknown };
+    const serverId = requireServerId(p?.serverId);
+    if (typeof p?.tool !== 'string' || !p.tool.trim()) {
+      throw new McpError('configuration', 'A tool name is required');
+    }
+    const rawArgs = p.args;
+    if (rawArgs !== undefined && rawArgs !== null
+      && (typeof rawArgs !== 'object' || Array.isArray(rawArgs))) {
+      throw new McpError('configuration', 'Tool arguments must be a JSON object');
+    }
+    return await h.mcp.call(
+      serverId,
+      p.tool.trim(),
+      rawArgs === null || rawArgs === undefined ? undefined : rawArgs as Record<string, unknown>,
+    );
+  },
+};

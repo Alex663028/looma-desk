@@ -37,8 +37,9 @@ import { SessionRefStore } from '../core/conversation/session-refs.ts';
 import { TaskBoard } from '../core/tasks/task-board.ts';
 import { MAX_PAYLOAD, TriggerStore } from '../core/triggers/trigger-store.ts';
 import { PluginRegistry } from '../core/plugins/plugin-registry.ts';
+import { McpRegistry } from '../core/mcp/registry.ts';
 import type {
-  AgentSessionRef, AgentStatusLine, PluginBinding, PluginRecord, RateWindow, TaskDispatch, Trigger, WorkTask,
+  AgentSessionRef, AgentStatusLine, McpServerRecord, PluginBinding, PluginRecord, RateWindow, TaskDispatch, Trigger, WorkTask,
 } from '../contracts/domain.ts';
 import { nodeInstallCandidates, resolveCommand } from '../core/agents/binary-locator.ts';
 import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, chmodSync } from 'node:fs';
@@ -144,6 +145,8 @@ const MUTATING_CHANNELS = new Set<string>([
   IPC_CHANNELS.skillInstall,
   IPC_CHANNELS.memoryWrite,
   IPC_CHANNELS.memoryForget,
+  IPC_CHANNELS.memoryEdit,
+  IPC_CHANNELS.memoryClear,
   IPC_CHANNELS.remotePair,
   IPC_CHANNELS.remoteRevoke,
   IPC_CHANNELS.providerAdd,
@@ -173,6 +176,10 @@ const MUTATING_CHANNELS = new Set<string>([
   IPC_CHANNELS.pluginEnable,
   IPC_CHANNELS.pluginRemove,
   IPC_CHANNELS.pluginBind,
+  // Which external tool servers are available changes what the app can run.
+  IPC_CHANNELS.mcpInstall,
+  IPC_CHANNELS.mcpEnable,
+  IPC_CHANNELS.mcpRemove,
 ]);
 
 export class AppHost {
@@ -228,6 +235,8 @@ export class AppHost {
   private ticking = false;
   /** installed adapter plugins and the agents they answer for; see plugins/ */
   plugins: PluginRegistry;
+  /** installed MCP tool servers; see mcp/ */
+  mcp: McpRegistry;
   /** directories searched for node/npm before PATH; persisted beside the database */
   toolchainDirs: string[];
   /** path of the state database, used to locate the toolchain settings file */
@@ -310,6 +319,7 @@ export class AppHost {
       coolingFor: (target) => this.rateWindows.coolingAt(target.providerId, target.model, this.clock()),
     });
     this.plugins = new PluginRegistry({ clock: this.clock });
+    this.mcp = new McpRegistry({ clock: this.clock });
     const mock = new MockAgentAdapter();
     this.adapter = config.adapter ?? new RoutingAgentAdapter({
       fallback: mock,
@@ -632,20 +642,30 @@ export class AppHost {
   }
 
   /**
-   * Long-term memories relevant to this turn, and an audit row for the injection.
+   * Memories relevant to this turn across every scope, plus one audit row.
    *
    * The person's instruction is the query, because that is the text a relevant memory
    * shares keywords with. Retrieval that scored against the agent id always returned
    * nothing, which made both the memory feature and its audit log look implemented
    * while doing no work.
+   *
+   * Long-term facts come first so they keep the primary scope recorded on the log, then
+   * persona, session and shared notes share whatever token budget is left. Records with
+   * no owner or group (the ones written from the settings panel) are global and match
+   * every request; records bound to another agent or group stay hidden.
    */
   recallFor(agentId: Identifier, groupId: Identifier, queryText: string): string[] {
     const query = queryText.trim() || agentId;
-    const { hits } = this.memory.buildInjection(
+    const policy = { maxTokens: 160, recencyHalfLifeMs: 7 * 24 * 3600 * 1000, minScore: 0.01 };
+    const { hits } = this.memory.buildInjectionAcross(
       {
-        scope: 'long-term',
-        text: query,
-        policy: { maxTokens: 200, recencyHalfLifeMs: 7 * 24 * 3600 * 1000, minScore: 0.01 },
+        maxTokens: 400,
+        requests: [
+          { scope: 'long-term', text: query, policy, ownerId: agentId, groupId },
+          { scope: 'persona', text: query, policy, ownerId: agentId },
+          { scope: 'session', text: query, policy, ownerId: agentId, groupId },
+          { scope: 'shared', text: query, policy, groupId },
+        ],
       },
       'group',
       groupId,
@@ -777,6 +797,11 @@ export class AppHost {
       'plugin_bindings',
       this.plugins.exportBindings().map((binding) => ({ id: binding.agentId, data: binding })),
       () => ({ kind: 'plugin-binding' }),
+    );
+    w.write(
+      'mcp_servers',
+      this.mcp.exportRecords().map((record) => ({ id: record.serverId, data: record })),
+      () => ({ kind: 'mcp-server' }),
     );
     // Pruned in the save cycle rather than on read: the deletion has to be committed too,
     // or the table grows with windows about the past that nothing will ever consult.
@@ -1161,6 +1186,15 @@ export class AppHost {
       );
     }
     n += restoredPlugins.records;
+    // MCP servers are revalidated on the way in for the same reason plugins are: a
+    // stored row must not be able to launch a command that an install would refuse.
+    const mcpRows = this.db.entries<McpServerRecord>('mcp_servers');
+    const restoredMcp = this.mcp.restore(mcpRows.map((row) => row.data));
+    this.writer.adopt('mcp_servers', mcpRows.map((row) => row.id));
+    if (restoredMcp < mcpRows.length) {
+      this.log('mcp servers pruned', `${mcpRows.length - restoredMcp} invalid rows`);
+    }
+    n += restoredMcp;
     // Worktree rows are adopted even when stale on disk: the record is still the
     // only way the person can see and remove it from the interface.
     const worktreeRows = this.db.entries<ReturnType<WorktreeManager['export']>[number]>('worktrees');
@@ -1222,6 +1256,8 @@ export class AppHost {
     // A plugin turn owns a child process; closing the database under a running child
     // would leave it writing into nothing. Stop them first.
     this.plugins.close();
+    // MCP sessions own child processes too; abort them so nothing outlives the host.
+    this.mcp.close();
     this.db.close();
   }
 

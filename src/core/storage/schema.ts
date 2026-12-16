@@ -11,7 +11,7 @@
 // created, so a fresh database and an upgraded one differed forever. Add a new
 // version instead of editing an old one.
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 export const TABLES = [
   'agents',
@@ -37,6 +37,7 @@ export const TABLES = [
   'provider_rate_limits',
   'plugins',
   'plugin_bindings',
+  'mcp_servers',
   'schema_migrations',
 ] as const;
 
@@ -111,12 +112,20 @@ const V4_STATEMENTS: string[] = [
 const V5_STATEMENTS: string[] = [entityTable('plugin_bindings')];
 
 /**
+ * v6: installed MCP servers.
+ *
+ * Kept apart from the plugin tables because an MCP server is a tool provider, not an
+ * adapter that answers a turn: the two have different manifests and different limits.
+ */
+const V6_STATEMENTS: string[] = [entityTable('mcp_servers')];
+
+/**
  * Every statement the current schema consists of, newest last.
  *
  * Useful for inspection and for a test that proves the frozen versions add up to
  * this list; it is not what `open()` runs.
  */
-export const DDL: string[] = [...V1_STATEMENTS, ...V2_STATEMENTS, ...V3_STATEMENTS, ...V4_STATEMENTS, ...V5_STATEMENTS];
+export const DDL: string[] = [...V1_STATEMENTS, ...V2_STATEMENTS, ...V3_STATEMENTS, ...V4_STATEMENTS, ...V5_STATEMENTS, ...V6_STATEMENTS];
 
 export interface Migration {
   version: number;
@@ -130,4 +139,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 3, name: 'persist agent worktrees', statements: V3_STATEMENTS },
   { version: 4, name: 'persist tasks, sessions, status, triggers and rate limits', statements: V4_STATEMENTS },
   { version: 5, name: 'persist plugin bindings', statements: V5_STATEMENTS },
+  { version: 6, name: 'persist mcp servers', statements: V6_STATEMENTS },
 ];

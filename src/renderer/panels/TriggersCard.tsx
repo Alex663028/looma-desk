@@ -7,7 +7,7 @@
 import React from 'react';
 import type { Group, Identifier, Trigger } from '../../contracts/domain.ts';
 import { Badge, Button, Card, EmptyState, Field } from '../components/primitives.tsx';
-import { formatRelativeTime, truncate } from '../view-model/format.ts';
+import { formatUntil, truncate } from '../view-model/format.ts';
 import { t } from '../view-model/i18n.ts';
 
 export interface CreateTriggerInput {
@@ -215,7 +215,7 @@ export function TriggersCard({
                     {' · '}
                     {trigger.nextRunAt === null
                       ? t('triggers.notScheduled')
-                      : t('triggers.next', { time: formatRelativeTime(trigger.nextRunAt, now) })}
+                      : t('triggers.next', { time: formatUntil(trigger.nextRunAt, now) })}
                     {' · '}
                     {t('triggers.runs', { n: trigger.runs })}
                   </span>

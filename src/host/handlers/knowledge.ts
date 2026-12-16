@@ -1,10 +1,14 @@
 // Skills, memory and the usage ledger.
 import { IPC_CHANNELS } from '../../contracts/ipc.ts';
 import type { UsageSummary } from '../../contracts/ipc.ts';
-import type { Identifier, MemoryRecord, UsageEntry } from '../../contracts/domain.ts';
+import type { Identifier, InjectionLog, MemoryRecord, MemoryScope, UsageEntry } from '../../contracts/domain.ts';
+import { MemoryError } from '../../core/recall/memory-service.ts';
 import { addUsage, emptyUsage } from '../../core/util.ts';
 import type { AppHost } from '../app-host.ts';
 import type { HandlerTable } from './registry.ts';
+
+const MEMORY_INJECTION_PAGE_MAX = 500;
+const MEMORY_INJECTION_PAGE_DEFAULT = 100;
 
 export const knowledgeHandlers: HandlerTable = {
   [IPC_CHANNELS.skillList]: (host) => (host as AppHost).skills.list(),
@@ -23,7 +27,71 @@ export const knowledgeHandlers: HandlerTable = {
 
   [IPC_CHANNELS.memoryForget]: (host, payload) => {
     const p = payload as { recordId: Identifier };
+    if (!p || typeof p.recordId !== 'string' || !p.recordId.trim()) {
+      throw new MemoryError('A memory id is required');
+    }
     return { removed: (host as AppHost).memory.forget(p.recordId) };
+  },
+
+  [IPC_CHANNELS.memoryEdit]: (host, payload) => {
+    const p = payload as {
+      recordId?: unknown;
+      text?: unknown;
+      keywords?: unknown;
+      importance?: unknown;
+      expiresAt?: unknown;
+    };
+    if (!p || typeof p.recordId !== 'string' || !p.recordId.trim()) {
+      throw new MemoryError('A memory id is required');
+    }
+    const h = host as AppHost;
+    const patch: {
+      text?: string;
+      keywords?: string[];
+      importance?: number;
+      expiresAt?: number | null;
+    } = {};
+    if (p.text !== undefined) patch.text = p.text as string;
+    if (p.keywords !== undefined) patch.keywords = p.keywords as string[];
+    if (p.importance !== undefined) patch.importance = p.importance as number;
+    if (p.expiresAt !== undefined) patch.expiresAt = p.expiresAt as number | null;
+    return h.memory.edit(p.recordId, patch);
+  },
+
+  [IPC_CHANNELS.memoryClear]: (host, payload) => {
+    const p = (payload ?? {}) as {
+      scope?: MemoryScope;
+      ownerId?: Identifier;
+      groupId?: Identifier;
+    };
+    const filter: { scope?: MemoryScope; ownerId?: Identifier; groupId?: Identifier } = {};
+    if (p.scope !== undefined) filter.scope = p.scope;
+    if (p.ownerId !== undefined) filter.ownerId = p.ownerId;
+    if (p.groupId !== undefined) filter.groupId = p.groupId;
+    return { removed: (host as AppHost).memory.clear(filter) };
+  },
+
+  [IPC_CHANNELS.memoryExport]: (host) => {
+    const h = host as AppHost;
+    const snap = h.memory.export();
+    return {
+      kind: 'looma-desk-memory' as const,
+      version: 1 as const,
+      exportedAt: Date.now(),
+      records: snap.records,
+      injections: snap.injections,
+    };
+  },
+
+  [IPC_CHANNELS.memoryInjections]: (host, payload) => {
+    const p = (payload ?? {}) as { limit?: unknown };
+    let limit = MEMORY_INJECTION_PAGE_DEFAULT;
+    if (typeof p.limit === 'number' && Number.isFinite(p.limit)) {
+      limit = Math.min(MEMORY_INJECTION_PAGE_MAX, Math.max(1, Math.floor(p.limit)));
+    }
+    const indexed = (host as AppHost).memory.injections.map((log: InjectionLog, index: number) => ({ log, index }));
+    indexed.sort((a, b) => b.log.at - a.log.at || b.index - a.index);
+    return indexed.slice(0, limit).map((entry) => entry.log);
   },
 
   [IPC_CHANNELS.usageSummary]: (host) => {

@@ -115,7 +115,7 @@ test('i18n: every key used in the interface exists in both dictionaries', () => 
 test('i18n: dynamic key families are complete', () => {
   const known = new Set(allKeys());
   // These are built with a template literal, so a plain scan cannot see them.
-  for (const pane of ['conversations', 'agents', 'store', 'models', 'skills', 'memory', 'remote', 'usage', 'settings']) {
+  for (const pane of ['conversations', 'agents', 'tasks', 'store', 'models', 'skills', 'memory', 'mcp', 'remote', 'usage', 'settings']) {
     assert.ok(known.has(`app.pane.${pane}`), `app.pane.${pane}`);
   }
   for (const group of ['go', 'conversation', 'agent', 'model', 'remote', 'app']) {
@@ -154,6 +154,18 @@ test('i18n: dynamic key families are complete', () => {
   }
   for (const outcome of ['allowed', 'denied']) {
     assert.ok(known.has(`remote.outcome.${outcome}`), `remote.outcome.${outcome}`);
+  }
+  for (const status of ['pending', 'ready', 'dispatched', 'completed', 'failed', 'blocked']) {
+    assert.ok(known.has(`tasks.status.${status}`), `tasks.status.${status}`);
+  }
+  for (const status of ['running', 'completed', 'failed', 'abandoned']) {
+    assert.ok(known.has(`tasks.dispatchStatus.${status}`), `tasks.dispatchStatus.${status}`);
+  }
+  for (const state of ['active', 'expired']) {
+    assert.ok(known.has(`memory.state.${state}`), `memory.state.${state}`);
+  }
+  for (const target of ['chat', 'group']) {
+    assert.ok(known.has(`memory.injectionTarget.${target}`), `memory.injectionTarget.${target}`);
   }
 });
 

@@ -23,7 +23,7 @@ import { RequestVerifier, SignatureError, type SignedRequest } from '../core/rem
 import { randomToken } from '../core/remote/device-identity.ts';
 import type { PrivateIdentity, PublicIdentity } from '../core/remote/device-identity.ts';
 import { PairRateLimiter } from './local-auth.ts';
-import { BodyTooLargeError, isInsideDir, readJsonBody } from './http-util.ts';
+import { BodyTooLargeError, displayableError, isInsideDir, readJsonBody } from './http-util.ts';
 
 export class SecureGatewayError extends Error {}
 
@@ -541,14 +541,16 @@ export class SecureGateway {
       }
       // JSON syntax and handshake errors are caller mistakes; a host/registry
       // failure is not. SecureGatewayError retains its established 400 mapping.
+      const displayable = displayableError(e);
       const isCaller = e instanceof HandshakeError || e instanceof SecureGatewayError || e instanceof SyntaxError;
       // The detail stays in the log. A message can name a file path or a SQL
       // fragment, and a remote caller has no business seeing either.
-      if (!isCaller) {
+      if (!isCaller && displayable === null) {
         console.error('[secure-gateway] request failed:', e instanceof Error ? e.message : String(e));
       }
-      this.send(res, isCaller ? 400 : 500, {
-        error: isCaller ? (e instanceof Error ? e.message : String(e)) : 'request failed',
+      const callerMessage = displayable ?? (e instanceof Error ? e.message : String(e));
+      this.send(res, isCaller || displayable !== null ? 400 : 500, {
+        error: isCaller || displayable !== null ? callerMessage : 'request failed',
       });
     }
   }

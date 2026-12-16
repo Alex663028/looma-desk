@@ -25,7 +25,7 @@ import { IPC_CHANNELS } from '../contracts/ipc.ts';
 import type { AppHost } from './app-host.ts';
 import { PersistenceError } from './persistence-error.ts';
 import { authorizeLocalRequest, PairRateLimiter, TOKEN_HEADER } from './local-auth.ts';
-import { BodyTooLargeError, isInsideDir, readJsonBody } from './http-util.ts';
+import { BodyTooLargeError, displayableError, isInsideDir, readJsonBody } from './http-util.ts';
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -75,6 +75,10 @@ export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
   IPC_CHANNELS.memoryList,
   IPC_CHANNELS.memoryWrite,
   IPC_CHANNELS.memoryForget,
+  IPC_CHANNELS.memoryEdit,
+  IPC_CHANNELS.memoryClear,
+  IPC_CHANNELS.memoryExport,
+  IPC_CHANNELS.memoryInjections,
   IPC_CHANNELS.usageSummary,
   IPC_CHANNELS.remoteStatus,
   IPC_CHANNELS.remotePair,
@@ -115,6 +119,12 @@ export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
   IPC_CHANNELS.pluginEnable,
   IPC_CHANNELS.pluginRemove,
   IPC_CHANNELS.pluginBind,
+  IPC_CHANNELS.mcpList,
+  IPC_CHANNELS.mcpInstall,
+  IPC_CHANNELS.mcpEnable,
+  IPC_CHANNELS.mcpRemove,
+  IPC_CHANNELS.mcpTools,
+  IPC_CHANNELS.mcpCall,
   IPC_CHANNELS.taskList,
   IPC_CHANNELS.taskCreate,
   IPC_CHANNELS.taskUpdate,
@@ -124,6 +134,7 @@ export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
   IPC_CHANNELS.taskComplete,
   IPC_CHANNELS.taskBlock,
   IPC_CHANNELS.taskUnblock,
+  IPC_CHANNELS.taskDispatches,
   // Triggers are configuration, not conversation: listing them and editing them is the
   // same kind of action as editing a task. Firing one is included because a script on
   // this machine driving a round is exactly what the local API is for.
@@ -492,6 +503,14 @@ export class WebServer {
         // safe to show; the SQLite detail is not.
         console.error(`[web-server] persist failed after ${e.channel}: ${e.detail}`);
         this.send(res, 507, { error: e.message });
+        return;
+      }
+      // A caller mistake that opted in to a precise, bounded message (for example an
+      // invalid skill document) is shown as-is: "request failed" gives the person
+      // nothing to act on.
+      const displayable = displayableError(e);
+      if (displayable !== null) {
+        this.send(res, 400, { error: displayable });
         return;
       }
       // The detail goes to the log, not to the caller: a message can name a file

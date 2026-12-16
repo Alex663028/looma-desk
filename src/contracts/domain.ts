@@ -226,7 +226,10 @@ export interface RetrievalPolicy {
 export interface InjectionLog {
   id: Identifier;
   at: Timestamp;
+  /** The primary scope the injection was requested for. */
   scope: MemoryScope;
+  /** Every scope that contributed at least one memory; omitted on older entries. */
+  scopes?: MemoryScope[];
   recordIds: Identifier[];
   estimatedTokens: number;
   target: 'chat' | 'group';
@@ -551,4 +554,48 @@ export interface PluginBinding {
   agentId: Identifier;
   pluginId: Identifier;
   boundAt: Timestamp;
+}
+
+// ---------------------------------------------------------------------------
+// MCP servers (Model Context Protocol, stdio transport)
+// ---------------------------------------------------------------------------
+
+/**
+ * The validated shape of an MCP server declaration.
+ *
+ * A server is a separate process speaking JSON-RPC over stdin/stdout. The manifest
+ * names the executable, its arguments, the environment it receives and the ceiling
+ * on how long one request may take; parsing decides it, the registry owns it.
+ */
+export interface McpServerManifestFields {
+  serverId: Identifier;
+  name: string;
+  /** absolute path of the executable; a bare name would depend on PATH order */
+  command: string;
+  args: string[];
+  /** absolute working directory, or null for a private temporary directory */
+  workdir: string | null;
+  /** extra environment variables handed to the server */
+  env: Record<string, string>;
+  timeoutMs: number;
+}
+
+export interface McpServerRecord extends McpServerManifestFields {
+  enabled: boolean;
+  installedAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+/** One tool a server advertises through `tools/list`. */
+export interface McpToolInfo {
+  name: string;
+  description: string;
+  /** the JSON Schema the server declared for the tool's arguments, if any */
+  inputSchema: Record<string, unknown> | null;
+}
+
+/** The flattened answer of one `tools/call`. */
+export interface McpCallResult {
+  text: string;
+  isError: boolean;
 }

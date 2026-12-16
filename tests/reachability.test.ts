@@ -68,7 +68,7 @@ function installDocument(): { lang: string } {
 test('pane navigation: only Store and Remote request pane data', () => {
   assert.deepEqual(paneLoads('store'), ['runtime', 'catalog', 'toolchain']);
   assert.deepEqual(paneLoads('remote'), ['audit']);
-  for (const pane of ['conversations', 'agents', 'models', 'skills', 'memory', 'usage', 'settings', 'unknown', '']) {
+  for (const pane of ['conversations', 'agents', 'tasks', 'models', 'skills', 'memory', 'mcp', 'usage', 'settings', 'unknown', '']) {
     assert.deepEqual(paneLoads(pane), [], pane);
   }
 });
@@ -92,6 +92,17 @@ test('desktop wiring: rail, keyboard and palette all cross the central navigatio
   assert.match(navigate, /paneEntryLoads\(paneRef\.current, next\)/, 'the ref guard decides whether to load');
   assert.match(navigate, /setPane\(next\);\n    for \(const load of loads\)/, 'effects run after the render update, outside an updater');
   assert.doesNotMatch(app, /setPane\(\([^)]*\)\s*=>/, 'StrictMode cannot replay load side effects from an updater');
+});
+
+test('triggers: next run uses the forward-time formatter and the list refreshes without a click', () => {
+  const card = readFileSync(fileURLToPath(new URL('../src/renderer/panels/TriggersCard.tsx', import.meta.url)), 'utf8');
+  assert.match(card, /formatUntil\(trigger\.nextRunAt, now\)/, 'a future slot must not be rendered as past tense');
+  assert.doesNotMatch(card, /formatRelativeTime\(trigger\.nextRunAt/);
+  const app = readFileSync(fileURLToPath(new URL('../src/renderer/App.tsx', import.meta.url)), 'utf8');
+  assert.match(app, /store\.refreshTriggers\(\)/, 'triggers refresh on focus and while Settings is open');
+  assert.match(app, /addEventListener\('focus'/, 'returning to the window refreshes triggers');
+  assert.match(app, /addEventListener\('visibilitychange'/, 'showing the window refreshes triggers');
+  assert.match(app, /pane !== 'settings'/, 'polling is limited to the pane that shows triggers');
 });
 
 const catalogEntry: CatalogEntry = {

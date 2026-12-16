@@ -3,6 +3,15 @@ import { fnv1a } from '../util.ts';
 
 export class SkillDocumentError extends Error {
   reason: string;
+  /**
+   * Marks this error as safe to show to the caller as-is.
+   *
+   * The host's HTTP surfaces hide internal error text behind a fixed "request
+   * failed" message; a malformed skill document is a caller mistake whose message
+   * is composed only of fixed phrases, so it is opted in explicitly instead of
+   * loosening the default for every other error.
+   */
+  readonly safeToDisplay = true;
   constructor(reason: string) {
     super(`Invalid skill document: ${reason}`);
     this.reason = reason;

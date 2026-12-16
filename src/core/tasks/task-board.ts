@@ -17,7 +17,11 @@ import type {
 } from '../../contracts/domain.ts';
 import { newId, now } from '../util.ts';
 
-export class TaskError extends Error {}
+export class TaskError extends Error {
+  // Task validation messages describe what the person typed and are safe to show
+  // over the local API; host lookups raise HostError, which stays generic remotely.
+  readonly safeToDisplay = true;
+}
 
 export interface TaskBoardConfig {
   clock?: () => number;

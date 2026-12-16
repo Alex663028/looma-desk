@@ -1,0 +1,334 @@
+// MCP tool servers: manifest rules, process isolation, tool listing and calls.
+//
+// The fixture in tests/fixtures/mcp-stub.mjs is a real child process speaking the
+// protocol, including the noisy parts (notifications, server-initiated requests,
+// pagination) and the hostile parts (bad lines, crashes, hangs, protocol errors).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  MCP_LIMITS,
+  McpManifestError,
+  parseMcpManifest,
+} from '../src/core/mcp/manifest.ts';
+import { mcpEnvironment } from '../src/core/mcp/client.ts';
+import { McpError, McpRegistry } from '../src/core/mcp/registry.ts';
+import { AppHost } from '../src/host/app-host.ts';
+import { WebServer } from '../src/host/web-server.ts';
+import { IPC_CHANNELS } from '../src/contracts/ipc.ts';
+
+const STUB = fileURLToPath(new URL('./fixtures/mcp-stub.mjs', import.meta.url));
+const NODE = process.execPath;
+
+function stubManifest(mode = 'normal', overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'stub',
+    name: 'Stub server',
+    command: NODE,
+    args: [STUB, mode],
+    ...overrides,
+  };
+}
+
+function tempDir(): string {
+  return mkdtempSync(join(tmpdir(), 'looma-mcp-'));
+}
+
+// --- manifest -----------------------------------------------------------------
+
+test('mcp: manifest defaults name and timeout and keeps declared fields', () => {
+  const workdir = tempDir();
+  try {
+    const parsed = parseMcpManifest({
+      id: 'local.tools',
+      command: NODE,
+      args: ['--version'],
+      workdir,
+      env: { TOKEN_NAME: 'allowed-because-explicit' },
+    });
+    assert.equal(parsed.serverId, 'local.tools');
+    assert.equal(parsed.name, 'local.tools');
+    assert.equal(parsed.command, NODE);
+    assert.deepEqual(parsed.args, ['--version']);
+    assert.equal(parsed.workdir, workdir);
+    assert.deepEqual(parsed.env, { TOKEN_NAME: 'allowed-because-explicit' });
+    assert.equal(parsed.timeoutMs, MCP_LIMITS.defaultTimeoutMs);
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test('mcp: manifest refuses bad fields by name, reporting all problems at once', () => {
+  assert.throws(() => parseMcpManifest(null), McpManifestError);
+  assert.throws(
+    () => parseMcpManifest({ id: 'Bad Id', command: 'node', args: [1], timeoutMs: 5 }),
+    (error: unknown) => {
+      assert.ok(error instanceof McpManifestError);
+      assert.equal(error.safeToDisplay, true);
+      assert.match(error.message, /id must be/);
+      assert.match(error.message, /command must be an absolute path/);
+      assert.match(error.message, /args\[0\] is not a string/);
+      assert.match(error.message, /timeoutMs must be/);
+      return true;
+    },
+  );
+  assert.throws(
+    () => parseMcpManifest({ id: 'missing', command: join(tempDir(), 'does-not-exist.exe') }),
+    /command does not exist/,
+  );
+  assert.throws(
+    () => parseMcpManifest({ id: 'workdir', command: NODE, workdir: 'relative' }),
+    /workdir must be an absolute path/,
+  );
+  assert.throws(
+    () => parseMcpManifest({ id: 'env', command: NODE, env: { 'BAD-KEY': 'x' } }),
+    /not a valid variable name/,
+  );
+  assert.throws(
+    () => parseMcpManifest({ id: 'env2', command: NODE, env: { GOOD: 2 } }),
+    /must be a string/,
+  );
+});
+
+// --- environment --------------------------------------------------------------
+
+test('mcp: the inherited environment drops secret-shaped names but keeps ordinary ones', () => {
+  const env = mcpEnvironment({
+    PATH: '/bin',
+    HOME: '/home/u',
+    OPENAI_API_KEY: 'sk-secret',
+    GITHUB_TOKEN: 'ghp-secret',
+    DB_PASSWORD: 'pw',
+    LOOMA_TEST_SECRET: 'shh',
+    LOOMA_STUB_ALLOWED: 'yes',
+  });
+  assert.equal(env.PATH, '/bin');
+  assert.equal(env.HOME, '/home/u');
+  assert.equal(env.LOOMA_STUB_ALLOWED, 'yes');
+  assert.equal('OPENAI_API_KEY' in env, false);
+  assert.equal('GITHUB_TOKEN' in env, false);
+  assert.equal('DB_PASSWORD' in env, false);
+  assert.equal('LOOMA_TEST_SECRET' in env, false);
+});
+
+// --- registry and real process ------------------------------------------------
+
+test('mcp: installing the same id twice is refused and remove reports what happened', () => {
+  const registry = new McpRegistry();
+  const installed = registry.install(stubManifest());
+  assert.equal(installed.enabled, true);
+  assert.throws(() => registry.install(stubManifest()), (error: unknown) => {
+    assert.ok(error instanceof McpError);
+    assert.equal(error.code, 'duplicate');
+    return true;
+  });
+  assert.equal(registry.remove('missing').removed, false);
+  assert.equal(registry.remove('stub').removed, true);
+  assert.equal(registry.get('stub'), undefined);
+});
+
+test('mcp: a disabled server refuses tool listing and calls', async () => {
+  const registry = new McpRegistry();
+  registry.install(stubManifest());
+  registry.setEnabled('stub', false);
+  await assert.rejects(registry.tools('stub'), (error: unknown) => {
+    assert.ok(error instanceof McpError);
+    assert.equal(error.code, 'disabled');
+    assert.equal(error.safeToDisplay, true);
+    return true;
+  });
+  await assert.rejects(
+    registry.call('stub', 'echo', { text: 'x' }),
+    /disabled/,
+  );
+  assert.throws(() => registry.setEnabled('missing', true), /Unknown MCP server/);
+  await assert.rejects(registry.tools('missing'), /Unknown MCP server/);
+});
+
+test('mcp: tools lists every page and ignores notifications and server requests', async () => {
+  const registry = new McpRegistry();
+  registry.install(stubManifest('normal'));
+  const tools = await registry.tools('stub');
+  assert.deepEqual(tools.map((tool) => tool.name), ['echo', 'fail', 'env']);
+  assert.equal(tools[0]?.description, 'Echo the text back');
+  assert.deepEqual(tools[0]?.inputSchema, { type: 'object', properties: { text: { type: 'string' } } });
+});
+
+test('mcp: calling a tool returns its text, flags tool errors and rejects unknown tools', async () => {
+  const registry = new McpRegistry();
+  registry.install(stubManifest('normal'));
+  const ok = await registry.call('stub', 'echo', { text: 'hello' });
+  assert.equal(ok.isError, false);
+  assert.equal(ok.text, 'echo:hello');
+
+  const failed = await registry.call('stub', 'fail', {});
+  assert.equal(failed.isError, true);
+  assert.match(failed.text, /tool failed on purpose/);
+
+  await assert.rejects(
+    registry.call('stub', 'missing', {}),
+    (error: unknown) => {
+      assert.ok(error instanceof McpError);
+      assert.match(error.message, /unknown tool/);
+      assert.equal(error.safeToDisplay, true);
+      return true;
+    },
+  );
+});
+
+test('mcp: the child sees ordinary inherited variables but not secret-shaped ones', async () => {
+  const previousSecret = process.env.LOOMA_TEST_SECRET;
+  const previousAllowed = process.env.LOOMA_STUB_ALLOWED;
+  process.env.LOOMA_TEST_SECRET = 'inherited-secret';
+  process.env.LOOMA_STUB_ALLOWED = 'inherited-allowed';
+  try {
+    const registry = new McpRegistry();
+    registry.install(stubManifest('normal'));
+    const result = await registry.call('stub', 'env', {});
+    const seen = JSON.parse(result.text) as { secret: string | null; allowed: string | null; hasPath: boolean };
+    assert.equal(seen.secret, null, 'secret-shaped inherited variable is filtered');
+    assert.equal(seen.allowed, 'inherited-allowed');
+    assert.equal(seen.hasPath, true);
+  } finally {
+    if (previousSecret === undefined) delete process.env.LOOMA_TEST_SECRET;
+    else process.env.LOOMA_TEST_SECRET = previousSecret;
+    if (previousAllowed === undefined) delete process.env.LOOMA_STUB_ALLOWED;
+    else process.env.LOOMA_STUB_ALLOWED = previousAllowed;
+  }
+});
+
+test('mcp: a server may be given an explicit environment through its manifest', async () => {
+  const registry = new McpRegistry();
+  registry.install(stubManifest('normal', { env: { LOOMA_TEST_SECRET: 'declared-on-purpose' } }));
+  const result = await registry.call('stub', 'env', {});
+  const seen = JSON.parse(result.text) as { secret: string | null };
+  assert.equal(seen.secret, 'declared-on-purpose', 'an explicit manifest value is passed through');
+});
+
+test('mcp: protocol noise fails with a displayable error instead of hanging or leaking', async () => {
+  const cases: { mode: string; pattern: RegExp; timeoutMs?: number }[] = [
+    { mode: 'badline', pattern: /not JSON/i },
+    { mode: 'die', pattern: /exited|closed|crashed|stopped|ended/i },
+    { mode: 'error', pattern: /listing failed on purpose/ },
+    { mode: 'slow', pattern: /timed out|timeout|did not answer/i, timeoutMs: 1_000 },
+  ];
+  for (const item of cases) {
+    const registry = new McpRegistry();
+    registry.install(stubManifest(item.mode, item.timeoutMs ? { timeoutMs: item.timeoutMs } : {}));
+    await assert.rejects(
+      registry.tools('stub'),
+      (error: unknown) => {
+        assert.ok(error instanceof McpError, `${item.mode} should raise McpError`);
+        assert.equal(error.safeToDisplay, true, `${item.mode} error is safe to display`);
+        assert.match(error.message, item.pattern, `${item.mode}: ${error.message}`);
+        return true;
+      },
+    );
+  }
+});
+
+test('mcp: restore revalidates stored records and treats missing enabled as off', () => {
+  const registry = new McpRegistry();
+  const restored = registry.restore([
+    { ...stubManifest('normal'), enabled: true, installedAt: 10, updatedAt: 20 },
+    { ...stubManifest('normal', { id: 'off-by-default' }) },
+    { id: 'bad-path', command: 'relative-command', enabled: true },
+    'not an object',
+  ]);
+  assert.equal(restored, 2, 'invalid rows are dropped');
+  assert.equal(registry.get('stub')?.enabled, true);
+  assert.equal(registry.get('off-by-default')?.enabled, false);
+  assert.equal(registry.get('bad-path'), undefined);
+  assert.equal(registry.list().length, 2);
+});
+
+// --- host wiring, persistence and HTTP error surface --------------------------
+
+test('mcp: host channels install, enable, list tools, call, persist across restart and remove', async () => {
+  const dir = tempDir();
+  const dbPath = join(dir, 'state.sqlite');
+  const host = new AppHost({ dbPath });
+  try {
+    await assert.rejects(
+      host.dispatch(IPC_CHANNELS.mcpInstall, { document: '{not json' }),
+      (error: unknown) => {
+        assert.ok(error instanceof McpError);
+        assert.match(error.message, /not valid JSON/);
+        assert.equal(error.safeToDisplay, true);
+        return true;
+      },
+    );
+
+    const record = await host.dispatch(IPC_CHANNELS.mcpInstall, {
+      document: JSON.stringify(stubManifest('normal')),
+    }) as { serverId: string; enabled: boolean };
+    assert.equal(record.serverId, 'stub');
+    assert.equal(record.enabled, true);
+    assert.equal((await host.dispatch(IPC_CHANNELS.mcpList, undefined) as unknown[]).length, 1);
+
+    await host.dispatch(IPC_CHANNELS.mcpEnable, { serverId: 'stub', enabled: false });
+    await assert.rejects(host.dispatch(IPC_CHANNELS.mcpTools, { serverId: 'stub' }), /disabled/);
+    await host.dispatch(IPC_CHANNELS.mcpEnable, { serverId: 'stub', enabled: true });
+
+    const tools = await host.dispatch(IPC_CHANNELS.mcpTools, { serverId: 'stub' }) as { name: string }[];
+    assert.deepEqual(tools.map((tool) => tool.name), ['echo', 'fail', 'env']);
+
+    const called = await host.dispatch(IPC_CHANNELS.mcpCall, {
+      serverId: 'stub', tool: 'echo', args: { text: 'from host' },
+    }) as { text: string; isError: boolean };
+    assert.equal(called.text, 'echo:from host');
+    assert.equal(called.isError, false);
+
+    await assert.rejects(
+      host.dispatch(IPC_CHANNELS.mcpCall, { serverId: 'stub', tool: 'echo', args: ['not', 'an', 'object'] }),
+      /JSON object/,
+    );
+  } finally {
+    host.close();
+  }
+
+  const reopened = new AppHost({ dbPath });
+  try {
+    assert.ok(reopened.restore() > 0);
+    const servers = reopened.mcp.list();
+    assert.equal(servers.length, 1, 'installed server persists across restart');
+    assert.equal(servers[0]?.serverId, 'stub');
+    assert.equal(servers[0]?.enabled, true);
+    const removed = await reopened.dispatch(IPC_CHANNELS.mcpRemove, { serverId: 'stub' }) as { removed: boolean };
+    assert.equal(removed.removed, true);
+    assert.equal(reopened.mcp.list().length, 0);
+    const again = await reopened.dispatch(IPC_CHANNELS.mcpRemove, { serverId: 'stub' }) as { removed: boolean };
+    assert.equal(again.removed, false);
+  } finally {
+    reopened.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mcp: the local HTTP API shows a configuration error verbatim, not request failed', async () => {
+  const dir = tempDir();
+  const staticDir = join(dir, 'renderer');
+  mkdirSync(staticDir, { recursive: true });
+  writeFileSync(join(staticDir, 'index.html'), '<!doctype html><html><body>x</body></html>');
+  const host = new AppHost({ dbPath: ':memory:' });
+  const token = 'MCP-TEST-TOKEN';
+  const server = new WebServer(host, { staticDir, port: 0, localToken: token });
+  try {
+    const addr = await server.start();
+    const res = await fetch(`http://127.0.0.1:${addr.port}/api/invoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-looma-local-token': token },
+      body: JSON.stringify({ channel: IPC_CHANNELS.mcpInstall, payload: { document: '{not json' } }),
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json() as { error?: string };
+    assert.match(body.error ?? '', /not valid JSON/);
+  } finally {
+    await server.stop();
+    host.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

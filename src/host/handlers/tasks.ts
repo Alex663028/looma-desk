@@ -111,4 +111,11 @@ export const tasksHandlers: HandlerTable = {
     requireTask(h, p.taskId);
     return h.tasks.unblock(p.taskId);
   },
+
+  [IPC_CHANNELS.taskDispatches]: (host, payload) => {
+    const h = host as AppHost;
+    const p = payload as { taskId: Identifier };
+    requireTask(h, p.taskId);
+    return h.tasks.listDispatches(p.taskId);
+  },
 };

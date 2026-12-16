@@ -8,6 +8,8 @@ import type {
   Message,
   Skill,
   MemoryRecord,
+  MemoryScope,
+  InjectionLog,
   UsageEntry,
   AuditRecord,
   AgentWorktree,
@@ -20,6 +22,9 @@ import type {
   WorkTask,
   PluginRecord,
   PluginBinding,
+  McpServerRecord,
+  McpToolInfo,
+  McpCallResult,
   RateWindow,
 } from './domain.ts';
 
@@ -51,6 +56,10 @@ export const IPC_CHANNELS = {
   memoryList: 'looma:memory.list',
   memoryWrite: 'looma:memory.write',
   memoryForget: 'looma:memory.forget',
+  memoryEdit: 'looma:memory.edit',
+  memoryClear: 'looma:memory.clear',
+  memoryExport: 'looma:memory.export',
+  memoryInjections: 'looma:memory.injections',
   usageSummary: 'looma:usage.summary',
   remoteStatus: 'looma:remote.status',
   remotePair: 'looma:remote.pair',
@@ -98,6 +107,8 @@ export const IPC_CHANNELS = {
   taskComplete: 'looma:task.complete',
   taskBlock: 'looma:task.block',
   taskUnblock: 'looma:task.unblock',
+  // The attempts recorded against one task, oldest first. Read-only history.
+  taskDispatches: 'looma:task.dispatches',
   // Entry points that start a round without a person typing: a schedule, or a caller
   // holding a webhook secret. Listing is read-only; the rest change what will run.
   triggerList: 'looma:trigger.list',
@@ -124,6 +135,14 @@ export const IPC_CHANNELS = {
   // Points one agent at one plugin (or at nothing). A route, not an agent property:
   // the agent keeps its model binding and falls back to it when the plugin is off.
   pluginBind: 'looma:plugin.bind',
+  // External tool servers over the Model Context Protocol. Listing is read-only;
+  // install/enable/remove change what can be launched; tools/call runs one tool.
+  mcpList: 'looma:mcp.list',
+  mcpInstall: 'looma:mcp.install',
+  mcpEnable: 'looma:mcp.enable',
+  mcpRemove: 'looma:mcp.remove',
+  mcpTools: 'looma:mcp.tools',
+  mcpCall: 'looma:mcp.call',
   // The catalog of installable agent CLIs.
   agentCatalogList: 'looma:catalog.list',
   agentCatalogInstall: 'looma:catalog.install',
@@ -216,6 +235,16 @@ export interface IpcRequestMap {
   'looma:memory.list': undefined;
   'looma:memory.write': { text: string; scope: string };
   'looma:memory.forget': { recordId: Identifier };
+  'looma:memory.edit': {
+    recordId: Identifier;
+    text?: string;
+    keywords?: string[];
+    importance?: number;
+    expiresAt?: number | null;
+  };
+  'looma:memory.clear': { scope?: MemoryScope; ownerId?: Identifier; groupId?: Identifier } | undefined;
+  'looma:memory.export': undefined;
+  'looma:memory.injections': { limit?: number } | undefined;
   'looma:usage.summary': undefined;
   'looma:remote.status': undefined;
   'looma:remote.pair': { code: string; label: string; publicKey: string };
@@ -273,6 +302,7 @@ export interface IpcRequestMap {
   'looma:task.complete': { taskId: Identifier; dispatchId: Identifier; note?: string };
   'looma:task.block': { taskId: Identifier; reason: string };
   'looma:task.unblock': { taskId: Identifier };
+  'looma:task.dispatches': { taskId: Identifier };
   'looma:trigger.list': { groupId?: Identifier } | undefined;
   'looma:trigger.create': {
     groupId: Identifier;
@@ -302,6 +332,13 @@ export interface IpcRequestMap {
   'looma:plugin.enable': { pluginId: Identifier; enabled: boolean };
   'looma:plugin.remove': { pluginId: Identifier };
   'looma:plugin.bind': { agentId: Identifier; pluginId: Identifier | null };
+  // The server manifest as JSON text; the host parses and validates it.
+  'looma:mcp.list': undefined;
+  'looma:mcp.install': { document: string };
+  'looma:mcp.enable': { serverId: Identifier; enabled: boolean };
+  'looma:mcp.remove': { serverId: Identifier };
+  'looma:mcp.tools': { serverId: Identifier };
+  'looma:mcp.call': { serverId: Identifier; tool: string; args?: Record<string, unknown> };
   'looma:catalog.list': undefined;
   'looma:catalog.install': { id: string };
   'looma:catalog.update': { id: string };
@@ -345,6 +382,16 @@ export interface IpcResponseMap {
   'looma:memory.list': MemoryRecord[];
   'looma:memory.write': MemoryRecord;
   'looma:memory.forget': { removed: boolean };
+  'looma:memory.edit': MemoryRecord;
+  'looma:memory.clear': { removed: number };
+  'looma:memory.export': {
+    kind: 'looma-desk-memory';
+    version: 1;
+    exportedAt: number;
+    records: MemoryRecord[];
+    injections: InjectionLog[];
+  };
+  'looma:memory.injections': InjectionLog[];
   'looma:usage.summary': UsageSummary;
   'looma:remote.status': { enabled: boolean; devices: number };
   'looma:remote.pair': { deviceId: Identifier };
@@ -413,6 +460,7 @@ export interface IpcResponseMap {
   'looma:task.complete': WorkTask;
   'looma:task.block': WorkTask;
   'looma:task.unblock': WorkTask;
+  'looma:task.dispatches': TaskDispatch[];
   'looma:trigger.list': Trigger[];
   // `secret` is the webhook secret, in the clear, and only ever in this reply: the
   // host keeps a digest, so this answer cannot be repeated and cannot be recovered.
@@ -439,6 +487,12 @@ export interface IpcResponseMap {
   /** `unbound` counts the agents that were pointing at it and no longer are. */
   'looma:plugin.remove': { removed: boolean; unbound: number };
   'looma:plugin.bind': { agentId: Identifier; pluginId: Identifier | null };
+  'looma:mcp.list': McpServerRecord[];
+  'looma:mcp.install': McpServerRecord;
+  'looma:mcp.enable': McpServerRecord;
+  'looma:mcp.remove': { removed: boolean };
+  'looma:mcp.tools': McpToolInfo[];
+  'looma:mcp.call': McpCallResult;
   'looma:catalog.list': {
     entries: {
       id: string; name: string; publisher: string; description: string;

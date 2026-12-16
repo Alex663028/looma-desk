@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  formatCost, formatTokens, formatRelativeTime, formatAgentState, toneForAgentState,
+  formatCost, formatTokens, formatRelativeTime, formatUntil, formatAgentState, toneForAgentState,
   formatStopReason, truncate,
 } from '../src/renderer/view-model/format.ts';
 import {
@@ -66,6 +66,17 @@ test('format: relative time has a stable vocabulary', () => {
   assert.equal(formatRelativeTime(now - 2 * 86400_000, now), '2d ago');
   // Clock skew must not produce negative ages.
   assert.equal(formatRelativeTime(now + 5000, now), 'just now');
+});
+
+test('format: a future instant reads as a wait, not as just now', () => {
+  const now = 1_000_000;
+  // A scheduled trigger's next run is ahead of `now`; the past-tense helper clamped it
+  // to "just now", which is what the trigger list used to show for every schedule.
+  assert.equal(formatUntil(now + 25_000, now), 'in 25s');
+  assert.equal(formatUntil(now + 5 * 60_000, now), 'in 5m');
+  assert.equal(formatUntil(now + 3 * 3600_000, now), 'in 3h');
+  assert.equal(formatUntil(now, now), 'right now');
+  assert.equal(formatUntil(now - 5000, now), 'right now');
 });
 
 test('format: one status vocabulary across the UI', () => {
@@ -292,6 +303,9 @@ test('format and projections: Chinese is selected explicitly and unknowns stay r
   assert.equal(formatRelativeTime(700_000, 1_000_000), '5 分钟前');
   assert.equal(formatRelativeTime(280_000, 1_000_000), '12 分钟前');
   assert.equal(formatRelativeTime(-171_800_000, 1_000_000), '2 天前');
+  assert.equal(formatUntil(1_025_000, 1_000_000), '25 秒后');
+  assert.equal(formatUntil(1_300_000, 1_000_000), '5 分钟后');
+  assert.equal(formatUntil(1_000_000, 1_000_000), '就是现在');
   assert.equal(formatAgentState('awaiting-input'), '等待输入');
   assert.equal(formatAgentState('future-state'), 'future-state');
   assert.equal(formatStopReason('budget'), '已达到预算上限');
