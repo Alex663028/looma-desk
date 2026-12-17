@@ -71,6 +71,13 @@ export class TaskBoard {
   dispatches = new Map<Identifier, TaskDispatch>();
   /** Failed-dispatch counts per task, kept in sync with `dispatches`. */
   private failedByTask = new Map<Identifier, number>();
+  /**
+   * Dispatch ids per task, in insertion order, kept in sync with `dispatches`.
+   *
+   * Without it every `activeDispatch`/`listDispatches`/`remove` scanned the entire
+   * dispatch table, which turns a board with many tasks and retries quadratic.
+   */
+  private dispatchIdsByTask = new Map<Identifier, Identifier[]>();
   private clock: () => number;
   private idFactory: (prefix: string) => string;
   private maxAttempts: number;
@@ -172,23 +179,43 @@ export class TaskBoard {
     }
     this.tasks.delete(id);
     this.failedByTask.delete(id);
-    for (const [dispatchId, dispatch] of this.dispatches) {
-      if (dispatch.taskId === id) this.dispatches.delete(dispatchId);
+    for (const dispatchId of this.dispatchIdsByTask.get(id) ?? []) {
+      this.dispatches.delete(dispatchId);
     }
+    this.dispatchIdsByTask.delete(id);
     return true;
+  }
+
+  /** Records a dispatch and, for new rows, indexes it under its task. */
+  private putDispatch(dispatch: TaskDispatch): void {
+    this.dispatches.set(dispatch.id, dispatch);
+    const ids = this.dispatchIdsByTask.get(dispatch.taskId);
+    if (!ids) {
+      this.dispatchIdsByTask.set(dispatch.taskId, [dispatch.id]);
+    } else if (!ids.includes(dispatch.id)) {
+      ids.push(dispatch.id);
+    }
+  }
+
+  private dispatchesOf(taskId: Identifier): TaskDispatch[] {
+    const out: TaskDispatch[] = [];
+    for (const id of this.dispatchIdsByTask.get(taskId) ?? []) {
+      const dispatch = this.dispatches.get(id);
+      if (dispatch) out.push(dispatch);
+    }
+    return out;
   }
 
   /** The dispatch currently allowed to finish this task, if any. */
   activeDispatch(taskId: Identifier): TaskDispatch | null {
-    const running = [...this.dispatches.values()]
-      .filter((d) => d.taskId === taskId && d.status === 'running')
+    const running = this.dispatchesOf(taskId)
+      .filter((d) => d.status === 'running')
       .sort((a, b) => b.startedAt - a.startedAt);
     return running[0] ?? null;
   }
 
   listDispatches(taskId: Identifier): TaskDispatch[] {
-    return [...this.dispatches.values()]
-      .filter((d) => d.taskId === taskId)
+    return this.dispatchesOf(taskId)
       .sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
   }
 
@@ -222,7 +249,7 @@ export class TaskBoard {
       endedAt: null,
       note: null,
     };
-    this.dispatches.set(dispatch.id, dispatch);
+    this.putDispatch(dispatch);
     this.tasks.set(taskId, { ...task, status: 'dispatched', ownerAgentId: owner, updatedAt: dispatch.startedAt });
     return { ...dispatch };
   }
@@ -245,7 +272,7 @@ export class TaskBoard {
     if (task.status === 'completed') throw new TaskError('This task is already complete');
     const ts = this.clock();
     const note = clean(input.note, MAX_NOTE, 'A result note') || null;
-    this.dispatches.set(dispatch.id, { ...dispatch, status: 'completed', endedAt: ts, note });
+    this.putDispatch({ ...dispatch, status: 'completed', endedAt: ts, note });
     const next: WorkTask = {
       ...task,
       status: 'completed',
@@ -274,7 +301,7 @@ export class TaskBoard {
     if (!active || active.id !== dispatch.id) throw new TaskError('That dispatch is no longer the active one');
     const ts = this.clock();
     const reason = clean(input.reason, MAX_NOTE, 'A failure reason') || 'the attempt failed';
-    this.dispatches.set(dispatch.id, { ...dispatch, status: 'failed', endedAt: ts, note: reason });
+    this.putDispatch({ ...dispatch, status: 'failed', endedAt: ts, note: reason });
     // O(1): counting failures by rescanning and sorting every dispatch on each
     // failed attempt made a busy board quadratic.
     const attempts = (this.failedByTask.get(taskId) ?? 0) + 1;
@@ -297,7 +324,7 @@ export class TaskBoard {
     const ts = this.clock();
     const active = this.activeDispatch(taskId);
     if (active) {
-      this.dispatches.set(active.id, { ...active, status: 'abandoned', endedAt: ts, note: clean(reason, MAX_NOTE, 'A block reason') || null });
+      this.putDispatch({ ...active, status: 'abandoned', endedAt: ts, note: clean(reason, MAX_NOTE, 'A block reason') || null });
     }
     const next: WorkTask = {
       ...task,
@@ -361,6 +388,7 @@ export class TaskBoard {
     this.tasks.clear();
     this.dispatches.clear();
     this.failedByTask.clear();
+    this.dispatchIdsByTask.clear();
     let restored = 0;
     for (const row of snapshot.tasks) {
       if (!row || typeof row.id !== 'string' || !row.id || typeof row.groupId !== 'string' || !row.groupId) continue;
@@ -381,7 +409,7 @@ export class TaskBoard {
       if (!Number.isInteger(row.attempt) || row.attempt < 1) continue;
       if (!DISPATCH_STATUSES.includes(row.status)) continue;
       if (typeof row.startedAt !== 'number' || !Number.isFinite(row.startedAt)) continue;
-      this.dispatches.set(row.id, {
+      this.putDispatch({
         ...row,
         endedAt: typeof row.endedAt === 'number' && Number.isFinite(row.endedAt) ? row.endedAt : null,
         note: typeof row.note === 'string' ? row.note : null,
@@ -397,11 +425,11 @@ export class TaskBoard {
     const ts = this.clock();
     for (const [id, dispatch] of this.dispatches) {
       if (dispatch.status !== 'running') continue;
-      this.dispatches.set(id, { ...dispatch, status: 'abandoned', endedAt: ts, note: dispatch.note ?? 'interrupted by a restart' });
+      this.putDispatch({ ...dispatch, status: 'abandoned', endedAt: ts, note: dispatch.note ?? 'interrupted by a restart' });
     }
     for (const [id, task] of this.tasks) {
       if (task.status !== 'dispatched') continue;
-      const running = [...this.dispatches.values()].find((d) => d.taskId === id && d.status === 'running');
+      const running = this.dispatchesOf(id).some((d) => d.status === 'running');
       if (!running) this.tasks.set(id, { ...task, status: 'ready', updatedAt: ts });
     }
     // A stored `ready`/`pending` pair can disagree with the dependency graph after a

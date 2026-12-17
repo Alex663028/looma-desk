@@ -471,6 +471,26 @@ test('pairing: codes are 8 symbols from a confusion-free alphabet', async () => 
   }
 });
 
+test('pairing: issuing a new code prunes the replaced and consumed ones', async () => {
+  const { PairingService } = await import('../src/core/remote/pairing.ts');
+  let now = 1_000;
+  const svc = new PairingService({ clock: () => now, ttlMs: 100 });
+  const first = svc.start();
+  assert.equal(svc.challenges.size, 1);
+  const second = svc.start();
+  assert.deepEqual([...svc.challenges.keys()], [second.id], 'the superseded active code is dropped');
+  const check = svc.verify(second.code);
+  assert.equal(check.ok, true);
+  svc.consume(check.challenge as NonNullable<typeof check.challenge>);
+  assert.equal(svc.challenges.size, 1, 'the consumed code stays marked until the next code is issued');
+  const third = svc.start();
+  assert.deepEqual([...svc.challenges.keys()], [third.id], 'a consumed code is not retained');
+  now += 101;
+  const fourth = svc.start();
+  assert.deepEqual([...svc.challenges.keys()], [fourth.id], `expired ${third.id} must not accumulate`);
+  assert.notEqual(first.id, fourth.id);
+});
+
 // The dispatch-table tests live in `tests/dispatch-table.test.ts`: they defend the
 // handler split, not the HTTP boundary, and keeping them here mixed two subjects
 // that fail for unrelated reasons.

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ChatClient } from '../src/core/models/chat-client.ts';
+import { ChatClient, MAX_HTTP_ERROR_BODY_BYTES } from '../src/core/models/chat-client.ts';
 import { MemoryCredentialStore } from '../src/core/models/credentials.ts';
 import { ModelError, type ProviderConfig } from '../src/core/models/types.ts';
 import { GroupEngine } from '../src/core/conversation/group-engine.ts';
@@ -176,6 +176,39 @@ test('chat cancellation: a stalled error body is cancelled rather than reported 
     (error: unknown) => error instanceof ModelError && error.code === 'cancelled' && error.retryable === false,
   );
   assert.equal(requestSignal?.aborted, true);
+});
+
+test('chat errors: an oversized provider error body is read bounded and cancelled', async () => {
+  let pulled = 0;
+  let cancelled = false;
+  const chunk = new Uint8Array(1024).fill(65);
+  const fetchImpl = (async (): Promise<Response> => {
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled > 4 * 1024 * 1024) {
+          controller.close();
+          return;
+        }
+        pulled += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+      cancel() { cancelled = true; },
+    });
+    return new Response(body, { status: 500 });
+  }) as typeof fetch;
+  const client = new ChatClient({ credentials: new MemoryCredentialStore(), fetchImpl });
+
+  await assert.rejects(
+    () => client.chat(provider, request, { maxRetries: 0 }),
+    (error: unknown) => {
+      assert.ok(error instanceof ModelError);
+      assert.equal(error.code, 'network');
+      assert.ok(error.message.length < 500, 'the diagnostic excerpt stays short');
+      return true;
+    },
+  );
+  assert.ok(pulled <= MAX_HTTP_ERROR_BODY_BYTES + 8 * 1024, `pulled ${pulled} bytes from an unbounded error stream`);
+  assert.equal(cancelled, true, 'the unread rest of the error stream is released');
 });
 
 test('group timeout: a stalled turn is cancelled and the round ends as timeout', async () => {

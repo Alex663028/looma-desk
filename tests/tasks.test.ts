@@ -125,6 +125,32 @@ test('task: repeated failures escalate to a person instead of retrying forever',
   assert.equal(b.dispatch(t.id, 'a1').attempt, 3, 'the attempt count keeps growing across releases');
 });
 
+test('task: dispatch history and removal stay isolated per task', () => {
+  const b = board(5);
+  const first = b.create({ groupId: 'g', title: 'First' });
+  const second = b.create({ groupId: 'g', title: 'Second' });
+  const a1 = b.dispatch(first.id, 'a1');
+  const other = b.dispatch(second.id, 'a2');
+  b.fail(first.id, { dispatchId: a1.id, reason: 'try again' });
+  const a2 = b.dispatch(first.id, 'a1');
+  assert.deepEqual(b.listDispatches(first.id).map((d) => d.id), [a1.id, a2.id]);
+  assert.deepEqual(b.listDispatches(second.id).map((d) => d.id), [other.id]);
+  assert.equal(b.activeDispatch(first.id)?.id, a2.id);
+  assert.equal(b.activeDispatch(second.id)?.id, other.id);
+
+  assert.equal(b.remove(second.id), true);
+  assert.deepEqual(b.listDispatches(second.id), [], 'removing a task drops only its own dispatches');
+  assert.equal(b.dispatches.has(other.id), false);
+  assert.deepEqual(b.listDispatches(first.id).map((d) => d.id), [a1.id, a2.id]);
+
+  const snapshot = b.export();
+  const reopened = board(5);
+  reopened.restore(snapshot);
+  assert.equal(reopened.activeDispatch(first.id), null, 'a restored crash leftover is abandoned');
+  assert.deepEqual(reopened.listDispatches(first.id).map((d) => d.id), [a1.id, a2.id]);
+  assert.equal(reopened.get(first.id)?.status, 'ready');
+});
+
 test('task: a task another task depends on cannot be deleted', () => {
   const b = board();
   const first = b.create({ groupId: 'g', title: 'Base' });

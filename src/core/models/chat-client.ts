@@ -36,6 +36,50 @@ export const MAX_RESPONSE_CHARS = 2_000_000;
 /** Upper bound on an SSE event waiting for its blank-line terminator. */
 const MAX_STREAM_BUFFER_CHARS = MAX_RESPONSE_CHARS * 2;
 
+/**
+ * Upper bound on how much of an HTTP error body is read for diagnostics.
+ *
+ * The excerpt kept is only 300 characters; without a byte cap a provider that streams
+ * an endless error page could pin memory and keep the request alive past its deadline.
+ * Eight kilobytes is far more than a 300-character excerpt needs (even at four bytes
+ * per code point) while still bounding the work done on a hostile response.
+ */
+export const MAX_HTTP_ERROR_BODY_BYTES = 8 * 1024;
+
+async function readBoundedErrorBody(res: Response, maxBytes: number): Promise<string> {
+  const body = res.body;
+  if (!body) return '';
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      const room = maxBytes - total;
+      const slice = value.byteLength > room ? value.subarray(0, room) : value;
+      chunks.push(slice);
+      total += slice.byteLength;
+      if (slice.byteLength < value.byteLength) break;
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // The stream may already be closed, aborted or errored; nothing to release.
+    }
+  }
+  if (chunks.length === 0) return '';
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(combined);
+}
+
 /** A 429 that named a time. Reported so the host can remember and show it. */
 export interface RateLimitEvent {
   provider: ProviderConfig;
@@ -533,7 +577,7 @@ export class ChatClient {
   ): Promise<ModelErrorClass> {
     let detail = '';
     try {
-      const text = await res.text();
+      const text = await readBoundedErrorBody(res, MAX_HTTP_ERROR_BODY_BYTES);
       // Provider error bodies sometimes echo the request back — including the key
       // that was just sent. Scrub before truncating so a secret straddling the cut
       // is not preserved in halves, then keep a short diagnostic excerpt.

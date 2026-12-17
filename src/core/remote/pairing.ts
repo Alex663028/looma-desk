@@ -39,6 +39,13 @@ export class PairingService {
 
   start(): PairingChallenge {
     const ts = this.clock();
+    // Each start replaces the one active code. Without pruning, the map kept every
+    // code ever issued (used, expired or superseded) for the life of the process.
+    for (const [id, existing] of this.challenges) {
+      if (existing.used || ts > existing.expiresAt || existing.id === this.active?.id) {
+        this.challenges.delete(id);
+      }
+    }
     const challenge: PairingChallenge = {
       id: newId('pair'),
       code: this.codeFactory(),
