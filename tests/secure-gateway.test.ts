@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { request as httpsRequest } from 'node:https';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AppHost } from '../src/host/app-host.ts';
@@ -148,6 +148,45 @@ test('tls: generates a certificate covering the requested names and caches it', 
     const third = await loadOrCreateTls({ dir, extraNames: ['192.168.1.99'] });
     assert.notEqual(third.cert, first.cert, 'a newly required name forces regeneration');
     assert.ok(third.altNames.includes('192.168.1.99'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('tls: cached material records its lifetime, renews before expiry and recovers from a corrupt cache', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'looma-tls-life-'));
+  const day = 24 * 3600 * 1000;
+  const base = Date.UTC(2026, 0, 1);
+  try {
+    const first = await loadOrCreateTls({ dir, extraNames: ['192.168.1.50'], clock: () => base });
+    assert.equal(first.createdAt, base);
+    assert.equal(first.expiresAt, base + 825 * day);
+    assert.equal(readFileSync(join(dir, 'gateway.json'), 'utf8').includes(`"expiresAt": ${base + 825 * day}`), true);
+
+    const reused = await loadOrCreateTls({ dir, extraNames: ['192.168.1.50'], clock: () => base + 1000 });
+    assert.equal(reused.fingerprint, first.fingerprint, 'a fresh certificate is reused');
+    assert.equal(reused.createdAt, base, 'the cached creation time is reported, not zero');
+    assert.equal(reused.expiresAt, first.expiresAt, 'the cached expiry is reported');
+
+    const nearExpiry = first.expiresAt - day;
+    const renewed = await loadOrCreateTls({ dir, extraNames: ['192.168.1.50'], clock: () => nearExpiry });
+    assert.notEqual(renewed.fingerprint, first.fingerprint, 'a certificate inside the renewal window is replaced');
+    assert.equal(renewed.createdAt, nearExpiry);
+    assert.equal(renewed.expiresAt, nearExpiry + 825 * day);
+
+    const forced = await loadOrCreateTls({
+      dir, extraNames: ['192.168.1.50'], force: true, clock: () => nearExpiry + 1000,
+    });
+    assert.notEqual(forced.fingerprint, renewed.fingerprint, 'force replaces a still-valid certificate');
+
+    writeFileSync(join(dir, 'gateway.json'), '{not json');
+    const recovered = await loadOrCreateTls({ dir, extraNames: ['192.168.1.50'], clock: () => nearExpiry + 2000 });
+    assert.notEqual(recovered.fingerprint, forced.fingerprint, 'a corrupt metadata file causes regeneration');
+    assert.ok(recovered.altNames.includes('192.168.1.50'));
+
+    rmSync(join(dir, 'gateway.crt'));
+    const missingCert = await loadOrCreateTls({ dir, extraNames: ['192.168.1.50'], clock: () => nearExpiry + 3000 });
+    assert.notEqual(missingCert.fingerprint, recovered.fingerprint, 'a missing certificate is regenerated');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

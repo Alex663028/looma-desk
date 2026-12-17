@@ -13,7 +13,10 @@ import type {
 } from '../contracts/domain.ts';
 import type { ProviderConfig, ModelInfo } from '../core/models/types.ts';
 
-export const BACKUP_SCHEMA = 'looma-desk/backup@1';
+export const BACKUP_SCHEMA_VERSION = 1;
+export const BACKUP_SCHEMA = `looma-desk/backup@${BACKUP_SCHEMA_VERSION}`;
+
+export class BackupError extends Error {}
 
 export interface BackupInput {
   appName: string;
@@ -202,4 +205,42 @@ export function isEmptyBackup(archive: BackupArchive): boolean {
     && archive.counts['memories'] === 0
     && archive.counts['skills'] === 0
     && archive.counts['providers'] === 0;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Validates an archive before anything tries to restore it.
+ *
+ * The schema carries its version so a file from a newer build is refused by name
+ * rather than half-read: missing collections would silently restore as empty. Older
+ * schemas belong here as explicit migrations; there is only version 1 today.
+ */
+export function parseBackupArchive(raw: unknown): BackupArchive {
+  if (!isRecord(raw)) throw new BackupError('backup must be a JSON object');
+  const schema = raw['schema'];
+  if (typeof schema !== 'string') throw new BackupError('backup has no schema');
+  const match = /^looma-desk\/backup@(\d+)$/.exec(schema);
+  if (!match) throw new BackupError(`unsupported backup schema ${JSON.stringify(schema)}`);
+  const version = Number(match[1]);
+  if (version > BACKUP_SCHEMA_VERSION) {
+    throw new BackupError(`backup schema ${schema} is newer than this app supports (${BACKUP_SCHEMA})`);
+  }
+  if (version !== BACKUP_SCHEMA_VERSION) {
+    throw new BackupError(`backup schema ${schema} is not supported`);
+  }
+  const data = raw['data'];
+  if (!isRecord(data)) throw new BackupError('backup has no data object');
+  for (const key of ['agents', 'groups', 'skills', 'memories', 'injections', 'audits', 'devices', 'providers', 'models']) {
+    if (!Array.isArray(data[key])) throw new BackupError(`backup data.${key} must be an array`);
+  }
+  for (const key of ['messages', 'usage', 'bindings']) {
+    if (!isRecord(data[key])) throw new BackupError(`backup data.${key} must be an object`);
+  }
+  if (!Array.isArray(data['ledgerHardStops'])) throw new BackupError('backup data.ledgerHardStops must be an array');
+  if (!Array.isArray(raw['redactions'])) throw new BackupError('backup redactions must be an array');
+  if (!isRecord(raw['counts'])) throw new BackupError('backup counts must be an object');
+  return raw as unknown as BackupArchive;
 }

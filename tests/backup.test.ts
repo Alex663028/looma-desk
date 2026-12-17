@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   buildBackup, backupFilename, isEmptyBackup, redactUrl, backupProvider, BACKUP_SCHEMA,
-  uniqueBackupName, type BackupInput,
+  BACKUP_SCHEMA_VERSION, BackupError, parseBackupArchive, uniqueBackupName, type BackupInput,
 } from '../src/host/backup.ts';
 import { AppHost } from '../src/host/app-host.ts';
 import { IPC_CHANNELS } from '../src/contracts/ipc.ts';
@@ -52,6 +52,30 @@ function provider(over: Partial<ProviderConfig> = {}): ProviderConfig {
     ...over,
   };
 }
+
+test('backup: archives are versioned and a newer schema is refused instead of half-read', () => {
+  const archive = buildBackup({ ...emptyInput(), agents: [{ id: 'a' } as never] });
+  assert.equal(BACKUP_SCHEMA, `looma-desk/backup@${BACKUP_SCHEMA_VERSION}`);
+  const parsed = parseBackupArchive(JSON.parse(JSON.stringify(archive)));
+  assert.equal(parsed.schema, BACKUP_SCHEMA);
+  assert.deepEqual(parsed.data.agents, archive.data.agents);
+
+  const newer = { ...archive, schema: `looma-desk/backup@${BACKUP_SCHEMA_VERSION + 1}` };
+  assert.throws(() => parseBackupArchive(newer), (error: unknown) => {
+    assert.ok(error instanceof BackupError);
+    assert.match(error.message, /newer than this app supports/);
+    return true;
+  });
+  assert.throws(() => parseBackupArchive({ ...archive, schema: 'something-else@1' }), /unsupported backup schema/);
+  assert.throws(() => parseBackupArchive({ ...archive, schema: 1 }), /has no schema/);
+  assert.throws(() => parseBackupArchive({ ...archive, data: { ...archive.data, agents: undefined } }), /data\.agents must be an array/);
+  assert.throws(() => parseBackupArchive({ ...archive, data: { ...archive.data, messages: [] } }), /data\.messages must be an object/);
+  assert.throws(() => parseBackupArchive(null), /must be a JSON object/);
+});
+
+// ---------------------------------------------------------------------------
+// Redaction and file naming
+// ---------------------------------------------------------------------------
 
 test('backup: a provider header map is never exported', () => {
   // The registry documents header values as "secret refs or literals". A literal is a

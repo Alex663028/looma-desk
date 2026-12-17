@@ -154,6 +154,32 @@ test('plugins: a plugin that exits without answering reports why', async () => {
   await assert.rejects(() => silent.invoke(invocation()), /exited without answering/);
 });
 
+test('plugins: a crash mid-stream clears the turn and the next turn starts clean', async () => {
+  const adapter = new PluginAgentAdapter({ record: record({ args: [FIXTURE, 'flaky'] }) });
+  const deltas: string[] = [];
+  await assert.rejects(
+    () => adapter.invoke(invocation({ prompt: 'please crash', onDelta: (d) => deltas.push(d) })),
+    (error: unknown) => {
+      assert.ok(error instanceof PluginError);
+      assert.equal(error.code, 'bad-response');
+      assert.match(error.message, /exited with code 4: backend died mid-stream/);
+      return true;
+    },
+  );
+  assert.deepEqual(deltas, ['partial'], 'deltas already emitted are not replayed or hidden');
+  assert.equal(adapter.activeFor('agent-1'), 0, 'the crashed turn is no longer in flight');
+
+  const reply = await adapter.invoke(invocation({ prompt: 'answer now' }));
+  assert.equal(reply.body, 'recovered:answer now', 'a fresh process answers the next turn');
+  assert.equal(adapter.activeFor('agent-1'), 0, 'the recovered turn also cleans up');
+
+  await assert.rejects(
+    () => adapter.invoke(invocation({ prompt: 'crash again' }), createCancelToken()),
+    /exited with code 4/,
+  );
+  assert.equal(adapter.activeFor('agent-1'), 0, 'a token-bearing crashed turn is cleaned up too');
+});
+
 test('plugins: an unknown message kind is a protocol violation, not something to skip', async () => {
   const adapter = new PluginAgentAdapter({ record: record({ args: [FIXTURE, 'badkind'] }) });
   await assert.rejects(

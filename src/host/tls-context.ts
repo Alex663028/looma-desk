@@ -1,7 +1,7 @@
 // Local TLS material. A self-signed certificate is generated on first use and
 // reused afterwards, so the phone can pin it after pairing. The private key stays
 // on this machine and is written with owner-only permissions where supported.
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { hostname } from 'node:os';
@@ -15,6 +15,8 @@ export interface TlsMaterial {
   /** names and addresses the certificate is valid for */
   altNames: string[];
   createdAt: number;
+  /** expiry stamped into the certificate; 0 for a legacy cache without metadata */
+  expiresAt: number;
 }
 
 export interface TlsOptions {
@@ -29,6 +31,22 @@ export interface TlsOptions {
 export class TlsError extends Error {}
 
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
+const VALIDITY_MS = 825 * 24 * 3600 * 1000;
+/** Regenerate before the certificate actually expires, not on the failing handshake. */
+const RENEW_BEFORE_MS = 30 * 24 * 3600 * 1000;
+
+function writePrivateFile(path: string, content: string): void {
+  const temp = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temp, content, { encoding: 'utf8', mode: 0o600 });
+    try { chmodSync(temp, 0o600); } catch { /* Windows ignores POSIX modes */ }
+    renameSync(temp, path);
+    try { chmodSync(path, 0o600); } catch { /* Windows ignores POSIX modes */ }
+  } catch (error) {
+    try { if (existsSync(temp)) unlinkSync(temp); } catch { /* best effort */ }
+    throw error;
+  }
+}
 
 /** SHA-256 over the certificate DER body, formatted as colon-separated hex pairs. */
 export function fingerprintOfPem(pem: string): string {
@@ -78,13 +96,26 @@ export async function loadOrCreateTls(options: TlsOptions): Promise<TlsMaterial>
 
   if (!options.force && existsSync(certPath) && existsSync(keyPath) && existsSync(metaPath)) {
     try {
-      const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as { altNames?: string[] };
+      const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as {
+        altNames?: string[]; createdAt?: number; expiresAt?: number;
+      };
       const cert = readFileSync(certPath, 'utf8');
       const key = readFileSync(keyPath, 'utf8');
       const cachedNames = meta.altNames ?? [];
-      // Reuse only if the cached certificate already covers every name we need.
-      if (cachedNames.length > 0 && altNames.every((n) => cachedNames.includes(n))) {
-        return { cert, key, fingerprint: fingerprintOfPem(cert), altNames: cachedNames, createdAt: 0 };
+      // A cache written before expiresAt existed is treated as valid: regenerating it
+      // would silently change the fingerprint a paired phone has pinned.
+      const expiring = typeof meta.expiresAt === 'number' && meta.expiresAt > 0
+        && clock() >= meta.expiresAt - RENEW_BEFORE_MS;
+      // Reuse only if the cached certificate still covers every name we need.
+      if (!expiring && cachedNames.length > 0 && altNames.every((n) => cachedNames.includes(n))) {
+        return {
+          cert,
+          key,
+          fingerprint: fingerprintOfPem(cert),
+          altNames: cachedNames,
+          createdAt: typeof meta.createdAt === 'number' ? meta.createdAt : 0,
+          expiresAt: typeof meta.expiresAt === 'number' ? meta.expiresAt : 0,
+        };
       }
     } catch {
       // Corrupt cache: fall through and regenerate rather than fail to start.
@@ -93,7 +124,7 @@ export async function loadOrCreateTls(options: TlsOptions): Promise<TlsMaterial>
 
   // selfsigned v5 is async and uses absolute dates rather than a day count.
   const notBeforeDate = new Date(clock());
-  const notAfterDate = new Date(notBeforeDate.getTime() + 825 * 24 * 3600 * 1000);
+  const notAfterDate = new Date(notBeforeDate.getTime() + VALIDITY_MS);
   const pems = await selfsigned.generate(
     [{ name: 'commonName', value: altNames[0] ?? 'localhost' }],
     {
@@ -125,20 +156,20 @@ export async function loadOrCreateTls(options: TlsOptions): Promise<TlsMaterial>
     fingerprint: fingerprintOfPem(pems.cert),
     altNames,
     createdAt: clock(),
+    expiresAt: notAfterDate.getTime(),
   };
 
   mkdirSync(dirname(certPath), { recursive: true });
-  writeFileSync(certPath, material.cert, { encoding: 'utf8', mode: 0o600 });
-  writeFileSync(keyPath, material.key, { encoding: 'utf8', mode: 0o600 });
-  writeFileSync(
+  writePrivateFile(certPath, material.cert);
+  writePrivateFile(keyPath, material.key);
+  writePrivateFile(
     metaPath,
-    JSON.stringify({ fingerprint: material.fingerprint, altNames, createdAt: material.createdAt }, null, 2),
-    'utf8',
+    JSON.stringify({
+      fingerprint: material.fingerprint,
+      altNames,
+      createdAt: material.createdAt,
+      expiresAt: material.expiresAt,
+    }, null, 2),
   );
-  try {
-    chmodSync(keyPath, 0o600);
-  } catch {
-    // Windows may refuse POSIX modes; the file inherits the user profile ACL.
-  }
   return material;
 }

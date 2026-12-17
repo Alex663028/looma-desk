@@ -69,6 +69,17 @@ process.stdin.on('end', () => {
       });
       break;
 
+    case 'flaky':
+      // A turn that dies after streaming a partial answer, then recovers on the next
+      // turn: proves a crash clears its in-flight entry instead of poisoning the adapter.
+      if (String(request.prompt).includes('crash')) {
+        send({ kind: 'delta', text: 'partial' });
+        process.stderr.write('backend died mid-stream\n', () => process.exit(4));
+        break;
+      }
+      send({ kind: 'reply', body: `recovered:${request.prompt}` });
+      break;
+
     case 'noreply':
       break;
 
