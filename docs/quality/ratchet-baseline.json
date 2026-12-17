@@ -32,9 +32,6 @@
     "src/renderer/view-model/diagnostics.ts": {
       "long-line": 2
     },
-    "src/renderer/view-model/i18n.ts": {
-      "long-line": 17
-    },
     "src/shell/sandbox-policy.ts": {
       "long-line": 1
     },
