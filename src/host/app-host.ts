@@ -18,12 +18,11 @@ import type { IpcChannel, ToolchainStatus } from '../contracts/ipc.ts';
 import { IPC_CHANNELS } from '../contracts/ipc.ts';
 import { PersistenceError } from './persistence-error.ts';
 import { AgentRoster } from '../core/roster/agent-roster.ts';
-import { GroupEngine, MAX_SEEN_EVENT_IDS_PER_GROUP, type RoundEndedSummary } from '../core/conversation/group-engine.ts';
+import { GroupEngine, type RoundEndedSummary } from '../core/conversation/group-engine.ts';
 import { SkillRegistry } from '../core/capabilities/skill-registry.ts';
 import { MemoryService } from '../core/recall/memory-service.ts';
 import { BudgetLedger } from '../core/ledger/budget-ledger.ts';
 import { RemoteAccess } from '../core/remote/remote-access.ts';
-import { MAX_AUDIT_RECORDS } from '../core/remote/audit-log.ts';
 import { AuditArchive } from '../core/remote/audit-archive.ts';
 import type { PairingChallenge } from '../core/remote/pairing.ts';
 import { MOCK_PRICE, MockAgentAdapter, type AgentAdapter } from '../core/adapters/agent-adapter.ts';
@@ -31,6 +30,7 @@ import { RoutingAgentAdapter } from '../core/adapters/routing-adapter.ts';
 import { CollectingEventSink } from '../core/events.ts';
 import { LocalDatabase } from '../core/storage/database.ts';
 import { IncrementalWriter } from './persistence.ts';
+import { HostPersistence } from './host-persistence.ts';
 import { channelHandlers } from './handlers/index.ts';
 import { AgentInstaller, type CommandRunner } from '../core/agents/agent-installer.ts';
 import { RuntimeManager } from '../core/agents/runtime-manager.ts';
@@ -41,14 +41,14 @@ import { MAX_PAYLOAD, TriggerStore } from '../core/triggers/trigger-store.ts';
 import { PluginRegistry } from '../core/plugins/plugin-registry.ts';
 import { McpRegistry } from '../core/mcp/registry.ts';
 import type {
-  AgentSessionRef, AgentStatusLine, McpServerRecord, PluginBinding, PluginRecord, RateWindow, TaskDispatch, Trigger, WorkTask,
+  AgentStatusLine, TaskDispatch, Trigger, WorkTask,
 } from '../contracts/domain.ts';
 import { nodeInstallCandidates, resolveCommand } from '../core/agents/binary-locator.ts';
 import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, chmodSync } from 'node:fs';
 import { newId, now } from '../core/util.ts';
 import { buildBackup, backupFilename, isEmptyBackup, uniqueBackupName } from './backup.ts';
 import { ChatClient, type RateLimitEvent } from '../core/models/chat-client.ts';
-import { RateWindowStore, rateWindowKey } from '../core/models/rate-windows.ts';
+import { RateWindowStore } from '../core/models/rate-windows.ts';
 import {
   MemoryCredentialStore, credentialsFileStore, plaintextCodec, type CredentialsFile, type SecretsCodec,
 } from '../core/models/credentials.ts';
@@ -248,6 +248,8 @@ export class AppHost {
   dbPath: string;
   /** JSONL archive for audit rows rotated out of the live table, or null for :memory: */
   auditArchive: AuditArchive | null;
+  /** save/restore coordinator; kept separate to hold the cross-service table mapping */
+  persistence: HostPersistence;
   bindings = new Map<Identifier, AgentModelBinding>();
   /**
    * In-flight adapter calls per agent, refcounted rather than a set.
@@ -416,6 +418,7 @@ export class AppHost {
         },
       },
     });
+    this.persistence = new HostPersistence(this);
     this.startedAt = this.clock();
   }
 
@@ -715,150 +718,9 @@ export class AppHost {
 
   // ---- persistence -------------------------------------------------------
 
-  /**
-   * Persists the current state incrementally: only rows whose content changed are
-   * written, and rows that disappeared are removed. Cheap enough to run after every
-   * mutation, which is what makes a force-kill lose nothing.
-   */
+  /** Persists changed rows incrementally; see HostPersistence. */
   save(): number {
-    // Expired records are already hidden from recall; sweeping them here means any
-    // save also removes them from memory and from SQLite, so they cannot pile up.
-    // This runs before the writer computes its diff, so the deletion is persisted in
-    // the same cycle as whatever mutation triggered this save.
-    this.memory.pruneExpired();
-    // IncrementalWriter owns the transaction and swaps in the new snapshot only after
-    // COMMIT. A rolled-back put/delete therefore remains pending for the next attempt
-    // instead of being marked as already durable.
-    return this.writer.save(() => this.writeAll(this.writer)).written;
-  }
-
-  private writeAll(w: IncrementalWriter): void {
-
-    w.write('agents', this.roster.export().map((a) => ({ id: a.id, data: a })), () => ({ kind: 'agent' }));
-
-    w.write(
-      'groups',
-      [...this.engine.groups.values()].map((g) => ({ id: g.id, data: g })),
-      () => ({ kind: 'group' }),
-    );
-
-    // Messages are the only large table; unchanged rows are skipped by the writer.
-    const messages: { id: string; data: unknown }[] = [];
-    for (const [groupId, list] of this.engine.timelines) {
-      for (const m of list) {
-        messages.push({ id: m.id, data: m });
-        void groupId;
-      }
-    }
-    w.write('messages', messages, (data) => ({ kind: (data as { groupId: string }).groupId }));
-
-    w.write('skills', this.skills.list().map((s) => ({ id: s.id, data: s })), () => ({ kind: 'skill' }));
-    w.write(
-      'memory_records',
-      this.memory.list().map((r) => ({ id: r.id, data: r })),
-      (data) => ({ kind: (data as { scope: string }).scope }),
-    );
-    w.write(
-      'injection_logs',
-      this.memory.injections.map((i) => ({ id: i.id, data: i })),
-      () => ({ kind: 'injection' }),
-    );
-    w.write(
-      'audit_records',
-      this.remote.auditRecords().map((r) => ({ id: r.id, data: r })),
-      () => ({ kind: 'audit' }),
-    );
-    w.write(
-      'paired_devices',
-      this.remote.trustedDevices().map((d) => ({ id: d.id, data: d })),
-      () => ({ kind: 'device' }),
-    );
-    w.write(
-      'usage_entries',
-      [...this.ledger.usage].map(([key, usage]) => ({ id: key, data: { key, usage } })),
-      () => ({ kind: 'usage' }),
-    );
-    w.write(
-      'ledger_hard_stops',
-      [...this.ledger.hardStopped].map((key) => ({ id: key, data: { key } })),
-      () => ({ kind: 'budget-hard-stop' }),
-    );
-    w.write(
-      'providers',
-      this.registry.listProviders().map((p) => ({ id: p.id, data: p })),
-      () => ({ kind: 'provider' }),
-    );
-    w.write(
-      'models',
-      this.registry.listModels().map((m) => ({ id: `${m.providerId}::${m.model}`, data: m })),
-      () => ({ kind: 'model' }),
-    );
-    w.write(
-      'model_bindings',
-      [...this.bindings].map(([agentId, b]) => ({ id: agentId, data: b })),
-      () => ({ kind: 'binding' }),
-    );
-    w.write(
-      'worktrees',
-      this.worktrees.export().map((record) => ({ id: record.id, data: record })),
-      () => ({ kind: 'worktree' }),
-    );
-    // The row id is the (group, agent) pair, so one agent can resume a different
-    // session in each conversation it takes part in.
-    w.write(
-      'agent_sessions',
-      this.sessionRefs.export().map((record) => ({ id: `${record.groupId}::${record.agentId}`, data: record })),
-      () => ({ kind: 'agent-session' }),
-    );
-    w.write(
-      'agent_status',
-      [...this.statusLines.values()].map((line) => ({ id: line.agentId, data: line })),
-      () => ({ kind: 'agent-status' }),
-    );
-    w.write(
-      'tasks',
-      this.tasks.list().map((task) => ({ id: task.id, data: task })),
-      (data) => ({ kind: (data as WorkTask).groupId }),
-    );
-    w.write(
-      'task_dispatches',
-      [...this.tasks.dispatches.values()].map((dispatch) => ({ id: dispatch.id, data: dispatch })),
-      (data) => ({ kind: (data as TaskDispatch).taskId }),
-    );
-    // The row holds a digest, never the webhook secret: an export or a backup of this
-    // table cannot be replayed against the endpoint.
-    w.write(
-      'triggers',
-      this.triggers.list().map((trigger) => ({ id: trigger.id, data: trigger })),
-      (data) => ({ kind: (data as Trigger).groupId }),
-    );
-    w.write(
-      'plugins',
-      this.plugins.exportRecords().map((record) => ({ id: record.pluginId, data: record })),
-      () => ({ kind: 'plugin' }),
-    );
-    // The row id is the agent id: one agent is answered by at most one plugin.
-    w.write(
-      'plugin_bindings',
-      this.plugins.exportBindings().map((binding) => ({ id: binding.agentId, data: binding })),
-      () => ({ kind: 'plugin-binding' }),
-    );
-    w.write(
-      'mcp_servers',
-      this.mcp.exportRecords().map((record) => ({ id: record.serverId, data: record })),
-      () => ({ kind: 'mcp-server' }),
-    );
-    // Pruned in the save cycle rather than on read: the deletion has to be committed too,
-    // or the table grows with windows about the past that nothing will ever consult.
-    this.rateWindows.prune(this.clock());
-    w.write(
-      'provider_rate_limits',
-      this.rateWindows.export().map((window) => ({
-        id: rateWindowKey(window.providerId, window.model),
-        data: window,
-      })),
-      (data) => ({ kind: (data as RateWindow).providerId }),
-    );
+    return this.persistence.save();
   }
 
   /** Statistics of the last save, for diagnostics. */
@@ -1137,176 +999,9 @@ export class AppHost {
     }
   }
 
+  /** Restores persisted state into the live services; see HostPersistence. */
   restore(): number {
-    let n = 0;
-    // The in-memory snapshot no longer matches the file; force a full rewrite.
-    this.writer.reset();
-    const agents = this.db.list<Agent>('agents');
-    this.roster.import(agents, true); n += agents.length;
-    for (const g of this.db.list<Group>('groups')) {
-      this.engine.groups.set(g.id, g);
-      this.engine.ledger.setLimit(g.id, {
-        maxTokens: g.budget.maxTokens, maxCost: g.budget.maxCost, maxTurns: g.budget.maxTurns,
-      });
-      n += 1;
-    }
-    const msgs = this.db.list<Message>('messages');
-    for (const m of msgs) {
-      const list = this.engine.timelines.get(m.groupId) ?? [];
-      list.push(m);
-      this.engine.timelines.set(m.groupId, list);
-      n += 1;
-    }
-    for (const [groupId, list] of this.engine.timelines) {
-      list.sort((a, b) => a.createdAt - b.createdAt);
-      // Mirror the live engine's bounded replay memory: only the most recent events
-      // per group stay in seenEventIds, so a long transcript cannot make startup
-      // allocate an ever-growing map. The timeline itself is untouched.
-      for (const m of list.slice(-MAX_SEEN_EVENT_IDS_PER_GROUP)) {
-        this.engine.seenEventIds.set(`${groupId}::${m.eventId}`, m);
-      }
-    }
-    for (const s of this.db.list<Skill>('skills')) { this.skills.skills.set(s.id, s); n += 1; }
-    const memoryRows = this.db.entries<MemoryRecord>('memory_records');
-    const injectionRows = this.db.entries<ReturnType<MemoryService['export']>['injections'][number]>('injection_logs');
-    const dropped = this.memory.restore({
-      records: memoryRows.map((row) => row.data),
-      injections: injectionRows.map((row) => row.data),
-    });
-    // Everything on disk is adopted as "live", so the first save deletes exactly the
-    // rows retention and expiry dropped. Without this the trimmed entries stayed on
-    // disk forever: the writer only removes ids it saw itself write, which never
-    // includes rows from a previous process. Kept after restore rather than in
-    // memory.restore(), because only the host knows what the store currently holds.
-    this.writer.adopt('injection_logs', injectionRows.map((row) => row.id));
-    this.writer.adopt('memory_records', memoryRows.map((row) => row.id));
-    if (dropped > 0) this.log('injection log pruned', `${dropped} entries past retention`);
-    const expired = this.memory.pruneExpired();
-    if (expired > 0) this.log('expired memories pruned', `${expired} records past expiry`);
-    n += this.memory.list().length;
-    // Only the newest records survive AuditLog.restore(), so decode just that tail
-    // instead of parsing an oversized legacy table in full. Every on-disk id is still
-    // adopted (ids-only query) so the next save deletes exactly what was trimmed.
-    const auditRows = this.db.tailEntries<AuditRecord>('audit_records', MAX_AUDIT_RECORDS);
-    this.remote.audit.restore(auditRows.map((row) => row.data));
-    this.writer.adopt('audit_records', this.db.ids('audit_records'));
-    const deviceRows = this.db.entries<ReturnType<RemoteAccess['trustedDevices']>[number]>('paired_devices');
-    const discardedDevices = this.remote.devices.restore(deviceRows.map((row) => row.data));
-    // Keep the on-disk ids, including invalid, duplicate and legacy revoked rows. The
-    // first save will delete exactly those the validated registry no longer exposes.
-    this.writer.adopt('paired_devices', deviceRows.map((row) => row.id));
-    if (discardedDevices > 0) this.log('paired devices pruned', `${discardedDevices} invalid or duplicate rows`);
-    for (const entry of this.db.list<{ key: string; usage: UsageEntry }>('usage_entries')) {
-      this.ledger.usage.set(entry.key, entry.usage); n += 1;
-    }
-    const hardStops = this.db.list<{ key: string }>('ledger_hard_stops');
-    for (const entry of hardStops) this.ledger.hardStopped.add(entry.key);
-    this.writer.adopt('ledger_hard_stops', hardStops.map((entry) => entry.key));
-    n += hardStops.length;
-    this.registry.restore({
-      providers: this.db.list<ProviderConfig>('providers'),
-      models: this.db.list<ReturnType<ModelRegistry['listModels']>[number]>('models'),
-    });
-    this.bindings.clear();
-    for (const entry of this.db.entries<AgentModelBinding>('model_bindings')) {
-      // The row id is the agent id; the binding itself holds the model target.
-      if (!this.registry.findModel(entry.data.providerId, entry.data.model)) continue;
-      const fallback = entry.data.fallback;
-      const usable = fallback
-        && this.registry.findModel(fallback.providerId, fallback.model) !== null
-        && !(fallback.providerId === entry.data.providerId && fallback.model === entry.data.model)
-        ? fallback
-        : null;
-      // A fallback whose model was removed while this file was closed is dropped
-      // rather than kept as a promise that every turn would fail to keep.
-      this.bindings.set(entry.id, {
-        providerId: entry.data.providerId,
-        model: entry.data.model,
-        ...(usable ? { fallback: usable } : {}),
-      });
-    }
-    // Plugins are revalidated on the way in: a stored manifest that today's rules would
-    // refuse must not start a process just because an older build wrote the row.
-    // Bindings to a dropped plugin, or to an agent that no longer exists, go with it.
-    const pluginRows = this.db.entries<PluginRecord>('plugins');
-    const pluginBindingRows = this.db.entries<PluginBinding>('plugin_bindings');
-    const restoredPlugins = this.plugins.restore(
-      pluginRows.map((row) => row.data),
-      pluginBindingRows.map((row) => row.data),
-      { agentExists: (agentId) => this.roster.get(agentId) !== undefined },
-    );
-    // Adopt every on-disk id, including the rows validation dropped, so the next save
-    // deletes exactly what is no longer live instead of resurrecting it.
-    this.writer.adopt('plugins', pluginRows.map((row) => row.id));
-    this.writer.adopt('plugin_bindings', pluginBindingRows.map((row) => row.id));
-    if (restoredPlugins.records < pluginRows.length || restoredPlugins.bindings < pluginBindingRows.length) {
-      this.log(
-        'plugins pruned',
-        `${pluginRows.length - restoredPlugins.records} invalid plugins, ${pluginBindingRows.length - restoredPlugins.bindings} orphan bindings`,
-      );
-    }
-    n += restoredPlugins.records;
-    // MCP servers are revalidated on the way in for the same reason plugins are: a
-    // stored row must not be able to launch a command that an install would refuse.
-    const mcpRows = this.db.entries<McpServerRecord>('mcp_servers');
-    const restoredMcp = this.mcp.restore(mcpRows.map((row) => row.data));
-    this.writer.adopt('mcp_servers', mcpRows.map((row) => row.id));
-    if (restoredMcp < mcpRows.length) {
-      this.log('mcp servers pruned', `${mcpRows.length - restoredMcp} invalid rows`);
-    }
-    n += restoredMcp;
-    // Worktree rows are adopted even when stale on disk: the record is still the
-    // only way the person can see and remove it from the interface.
-    const worktreeRows = this.db.entries<ReturnType<WorktreeManager['export']>[number]>('worktrees');
-    const restoredWorktrees = this.worktrees.restore(worktreeRows.map((row) => row.data));
-    this.writer.adopt('worktrees', worktreeRows.map((row) => row.id));
-    if (restoredWorktrees < worktreeRows.length) {
-      this.log('worktrees pruned', `${worktreeRows.length - restoredWorktrees} invalid rows`);
-    }
-    n += restoredWorktrees;
-    const sessionRows = this.db.entries<AgentSessionRef>('agent_sessions');
-    this.sessionRefs.restore(sessionRows.map((row) => row.data));
-    // Adopt the on-disk ids so a handle dropped by validation is deleted on the next
-    // save instead of surviving as a promise the next turn would try to resume.
-    this.writer.adopt('agent_sessions', sessionRows.map((row) => row.id));
-    n += this.sessionRefs.list().length;
-    const statusRows = this.db.entries<AgentStatusLine>('agent_status');
-    this.statusLines.clear();
-    for (const row of statusRows) this.statusLines.set(row.id, row.data);
-    this.writer.adopt('agent_status', statusRows.map((row) => row.id));
-    n += statusRows.length;
-    const taskRows = this.db.entries<WorkTask>('tasks');
-    const dispatchRows = this.db.entries<TaskDispatch>('task_dispatches');
-    const restoredTasks = this.tasks.restore({
-      tasks: taskRows.map((row) => row.data),
-      dispatches: dispatchRows.map((row) => row.data),
-    });
-    // Adopt every on-disk id, including rows validation dropped, so the next save
-    // removes exactly what is no longer live.
-    this.writer.adopt('tasks', taskRows.map((row) => row.id));
-    this.writer.adopt('task_dispatches', dispatchRows.map((row) => row.id));
-    n += restoredTasks;
-    // Triggers are revalidated under today's rules, and a schedule whose slot passed
-    // while the app was closed moves to its next future window instead of firing for
-    // a window nobody waited for.
-    const triggerRows = this.db.entries<Trigger>('triggers');
-    const restoredTriggers = this.triggers.restore(triggerRows.map((row) => row.data));
-    this.writer.adopt('triggers', triggerRows.map((row) => row.id));
-    if (restoredTriggers < triggerRows.length) {
-      this.log('triggers pruned', `${triggerRows.length - restoredTriggers} invalid rows`);
-    }
-    n += restoredTriggers;
-    // Rate windows are revalidated under today's rules: an unreadable end, an unknown
-    // source, or one that has already passed is dropped rather than trusted. A window
-    // years in the future would otherwise disable a target that works.
-    const rateWindowRows = this.db.entries<RateWindow>('provider_rate_limits');
-    const restoredWindows = this.rateWindows.restore(rateWindowRows.map((row) => row.data));
-    this.writer.adopt('provider_rate_limits', rateWindowRows.map((row) => row.id));
-    if (restoredWindows < rateWindowRows.length) {
-      this.log('rate windows pruned', `${rateWindowRows.length - restoredWindows} expired or invalid rows`);
-    }
-    n += restoredWindows;
-    return n;
+    return this.persistence.restore();
   }
 
   close(): void {
