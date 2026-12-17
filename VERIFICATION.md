@@ -166,7 +166,11 @@ the credential is redacted.
 The new `scripts/smoke-model-real.mjs` reads `LOOMA_LIVE_API_KEY`,
 `LOOMA_LIVE_BASE_URL` and `LOOMA_LIVE_MODEL` from the environment. It stores the
 key only in the host's in-memory credential store and scrubs it from errors and
-from the JSON report; there is deliberately no default key and no fixture file.
+from the JSON report; there is deliberately no default key and no committed
+fixture file. For deterministic re-runs it can record one pass with
+`LOOMA_LIVE_RECORD=<file>` and replay it without network or a real key with
+`LOOMA_LIVE_REPLAY=<file>`; the two variables are mutually exclusive, and the
+cassette stores response bodies only, never request headers or the key.
 `pnpm run verify:live` stays offline and keyless, so the two remain separate: the
 fake-endpoint smoke checks cost arithmetic deterministically, and the real smoke
 checks that the same path works against a live provider.
