@@ -7,23 +7,39 @@ import { makeEventId } from '../../view-model/composer.ts';
 import { describeExport, type ExportView } from '../../view-model/export-view.ts';
 import { t } from '../../view-model/i18n.ts';
 import type { BudgetUpdateResult } from '../../view-model/budget.ts';
+import { ActivityPoller, StreamPoller } from '../polling.ts';
 
-/**
- * How often the UI asks the host who is mid-turn while a round runs.
- *
- * A round can take minutes, so a single read at start would never show the
- * second and third agent working. 750 ms is short enough to feel live and long
- * enough that the loopback read is negligible next to an inference call.
- */
-const ACTIVITY_POLL_MS = 750;
+async function pollActivity(store: AppStore, isCurrent: () => boolean): Promise<void> {
+  try {
+    const r = (await store.invoke(IPC_CHANNELS.agentActivity, undefined)) as { active?: Identifier[] } | undefined;
+    if (!isCurrent()) return;
+    store.set({ activeAgentIds: r?.active ?? [] });
+  } catch {
+    // ignored by design
+  }
+}
 
-/**
- * How often the UI asks for the answer text being streamed.
- *
- * Short enough for a model's tokens to appear as they arrive, long enough that the
- * loopback read is negligible next to the provider call it is observing.
- */
-const STREAM_POLL_MS = 250;
+async function pollStream(store: AppStore, groupId: Identifier, isCurrent: () => boolean): Promise<void> {
+  try {
+    const r = (await store.invoke(IPC_CHANNELS.groupStream, { groupId })) as
+      { agentId: Identifier; text: string } | null;
+    if (!isCurrent()) return;
+    const current = store.state.liveByGroup[groupId];
+    const next = r && r.text ? r : null;
+    // The poll runs every 250 ms while a round is open. When the text has not
+    // changed there is nothing to show, so skip the notification instead of
+    // re-rendering every subscriber four times a second.
+    if (next === null ? current === undefined : current?.agentId === next.agentId && current?.text === next.text) {
+      return;
+    }
+    const liveByGroup = { ...store.state.liveByGroup };
+    if (next) liveByGroup[groupId] = next;
+    else delete liveByGroup[groupId];
+    store.set({ liveByGroup });
+  } catch {
+    // ignored by design
+  }
+}
 
 export interface ConversationActions {
   /**
@@ -81,33 +97,11 @@ export interface ConversationActions {
 
 export const conversationActions = {
   async refreshActivity(this: AppStore): Promise<void> {
-    try {
-      const r = (await this.invoke(IPC_CHANNELS.agentActivity, undefined)) as { active?: Identifier[] } | undefined;
-      this.set({ activeAgentIds: r?.active ?? [] });
-    } catch {
-      // ignored by design
-    }
+    await pollActivity(this, () => true);
   },
 
   async refreshStream(this: AppStore, groupId: Identifier): Promise<void> {
-    try {
-      const r = (await this.invoke(IPC_CHANNELS.groupStream, { groupId })) as
-        { agentId: Identifier; text: string } | null;
-      const current = this.state.liveByGroup[groupId];
-      const next = r && r.text ? r : null;
-      // The poll runs every 250 ms while a round is open. When the text has not
-      // changed there is nothing to show, so skip the notification instead of
-      // re-rendering every subscriber four times a second.
-      if (next === null ? current === undefined : current?.agentId === next.agentId && current?.text === next.text) {
-        return;
-      }
-      const liveByGroup = { ...this.state.liveByGroup };
-      if (next) liveByGroup[groupId] = next;
-      else delete liveByGroup[groupId];
-      this.set({ liveByGroup });
-    } catch {
-      // ignored by design
-    }
+    await pollStream(this, groupId, () => true);
   },
 
   async selectGroup(this: AppStore, groupId: Identifier): Promise<void> {
@@ -136,9 +130,10 @@ export const conversationActions = {
     // `busy` is conversation-wide and stays true across turns, between speakers
     // and while a stop unwinds. Only the host knows which agent is mid-call, so
     // poll that view for the duration of the round.
-    const timer = setInterval(() => { void this.refreshActivity(); }, ACTIVITY_POLL_MS);
-    const streamTimer = setInterval(() => { void this.refreshStream(groupId); }, STREAM_POLL_MS);
-    void this.refreshActivity();
+    const activityPoller = new ActivityPoller((isCurrent) => pollActivity(this, isCurrent));
+    const streamPoller = new StreamPoller((isCurrent) => pollStream(this, groupId, isCurrent));
+    activityPoller.start();
+    streamPoller.start();
     try {
       const r = (await this.invoke(IPC_CHANNELS.groupRunRound, { groupId, eventId, body })) as {
         reason: string; detail?: string | null;
@@ -164,8 +159,8 @@ export const conversationActions = {
       this.set({ error: msg });
       throw e;
     } finally {
-      clearInterval(timer);
-      clearInterval(streamTimer);
+      activityPoller.stop();
+      streamPoller.stop();
       // The committed reply carries the same text the preview showed; keeping the
       // preview would render that answer twice.
       const liveByGroup = { ...this.state.liveByGroup };
