@@ -211,8 +211,26 @@ export const plaintextCodec: SecretsCodec = {
  * authenticated, so a corrupted file reports the secret as absent instead of
  * returning garbage that would be sent to a provider as an API key.
  */
-export function deriveCodec(key: Buffer): SecretsCodec {
+export function deriveCodec(key: Buffer, previousKeys: Buffer[] = []): SecretsCodec {
   if (key.length !== 32) throw new CredentialError('credential key must be 32 bytes');
+  for (const old of previousKeys) {
+    if (old.length !== 32) throw new CredentialError('credential key must be 32 bytes');
+  }
+  const openWith = (candidate: Buffer, sealed: string): string | null => {
+    try {
+      const [version, ivB64, tagB64, bodyB64] = sealed.split('.');
+      if (version !== 'v1' || !ivB64 || !tagB64 || bodyB64 === undefined) return null;
+      const decipher = createDecipheriv('aes-256-gcm', candidate, Buffer.from(ivB64, 'base64url'));
+      decipher.setAuthTag(Buffer.from(tagB64, 'base64url'));
+      return Buffer.concat([
+        decipher.update(Buffer.from(bodyB64, 'base64url')),
+        decipher.final(),
+      ]).toString('utf8');
+    } catch {
+      // Wrong key, truncated file or tampered value: treat as "no credential".
+      return null;
+    }
+  };
   return {
     seal(plain: string): string {
       const iv = randomBytes(12);
@@ -222,19 +240,13 @@ export function deriveCodec(key: Buffer): SecretsCodec {
       return `v1.${iv.toString('base64url')}.${tag.toString('base64url')}.${body.toString('base64url')}`;
     },
     open(sealed: string): string | null {
-      try {
-        const [version, ivB64, tagB64, bodyB64] = sealed.split('.');
-        if (version !== 'v1' || !ivB64 || !tagB64 || bodyB64 === undefined) return null;
-        const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64, 'base64url'));
-        decipher.setAuthTag(Buffer.from(tagB64, 'base64url'));
-        return Buffer.concat([
-          decipher.update(Buffer.from(bodyB64, 'base64url')),
-          decipher.final(),
-        ]).toString('utf8');
-      } catch {
-        // Wrong key, truncated file or tampered value: treat as "no credential".
-        return null;
+      const current = openWith(key, sealed);
+      if (current !== null) return current;
+      for (const old of previousKeys) {
+        const opened = openWith(old, sealed);
+        if (opened !== null) return opened;
       }
+      return null;
     },
   };
 }

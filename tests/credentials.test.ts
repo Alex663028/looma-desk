@@ -1,13 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   MemoryCredentialStore, deriveCodec, credentialsFileStore, plaintextCodec,
   type CredentialsFile, type SecretsCodec, redactSecrets,
 } from '../src/core/models/credentials.ts';
+import {
+  credentialKeysFromEnv, loadOrCreateKeyFile, parseCredentialKey, rotateCredentialsFile,
+} from '../src/host/credentials-key.ts';
 import { AppHost } from '../src/host/app-host.ts';
 import { IPC_CHANNELS } from '../src/contracts/ipc.ts';
 
@@ -320,5 +323,88 @@ test('credentials: redactSecrets never keeps fragments of a secret', () => {
   assert.match(out, /\[redacted\]/);
   assert.equal(redactSecrets(''), '');
   assert.equal(redactSecrets('plain text', ['plain']), '[redacted] text');
+});
+
+test('credentials: a key parses from hex or base64url and errors never echo it', () => {
+  const key = randomBytes(32);
+  assert.deepEqual(parseCredentialKey(key.toString('hex')), key);
+  assert.deepEqual(parseCredentialKey(key.toString('base64url')), key);
+  assert.deepEqual(parseCredentialKey(`  ${key.toString('base64url')}  `), key);
+  const bad = 'not-a-key-but-sensitive-value';
+  assert.throws(() => parseCredentialKey(bad, 'LOOMA_CREDENTIAL_KEY'), (error: Error) => {
+    assert.match(error.message, /LOOMA_CREDENTIAL_KEY/);
+    assert.ok(!error.message.includes(bad), 'the rejected value must not be echoed');
+    return true;
+  });
+  assert.throws(() => parseCredentialKey(key.subarray(0, 31).toString('hex'), 'LOOMA_CREDENTIAL_KEY_PREVIOUS'));
+  assert.throws(() => parseCredentialKey('', 'LOOMA_CREDENTIAL_KEY'));
+});
+
+test('credentials: key environment variables read the current and previous keys', () => {
+  assert.equal(credentialKeysFromEnv({}), null);
+  assert.equal(credentialKeysFromEnv({ LOOMA_CREDENTIAL_KEY: '   ' }), null);
+  const current = randomBytes(32);
+  const older = randomBytes(32);
+  const older2 = randomBytes(32);
+  const parsed = credentialKeysFromEnv({
+    LOOMA_CREDENTIAL_KEY: current.toString('hex'),
+    LOOMA_CREDENTIAL_KEY_PREVIOUS: `${older.toString('base64url')}, ${older2.toString('hex')}`,
+  });
+  assert.ok(parsed);
+  assert.deepEqual(parsed.current, current);
+  assert.deepEqual(parsed.previous, [older, older2]);
+  assert.throws(
+    () => credentialKeysFromEnv({
+      LOOMA_CREDENTIAL_KEY: current.toString('hex'),
+      LOOMA_CREDENTIAL_KEY_PREVIOUS: 'short',
+    }),
+    /LOOMA_CREDENTIAL_KEY_PREVIOUS\[0\]/,
+  );
+});
+
+test('credentials: the key file is created once with 32 bytes and never clobbered', () => {
+  const { dir, cleanup } = tempDir();
+  const path = join(dir, 'keys', 'credentials.key');
+  const created = loadOrCreateKeyFile(path);
+  assert.equal(created.length, 32);
+  assert.deepEqual(readFileSync(path), created);
+  assert.equal(existsSync(`${path}.${process.pid}.tmp`), false, 'no temporary file is left behind');
+  assert.deepEqual(loadOrCreateKeyFile(path), created, 'an existing key is reused');
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+  }
+  const wrongPath = join(dir, 'wrong.key');
+  writeFileSync(wrongPath, Buffer.alloc(16, 7));
+  assert.throws(() => loadOrCreateKeyFile(wrongPath), /expected 32/);
+  assert.equal(readFileSync(wrongPath).length, 16, 'a wrong-length key file is left untouched');
+  cleanup();
+});
+
+test('credentials: previous keys open old blobs and a rotation re-seals them under the current key', () => {
+  const { dir, cleanup } = tempDir();
+  const file = join(dir, 'credentials.json');
+  const oldKey = randomBytes(32);
+  const newKey = randomBytes(32);
+  const oldCodec = deriveCodec(oldKey);
+  const before = { version: 1 as const, entries: {
+    default: oldCodec.seal('sk-old-secret'),
+    unreadable: 'v1.bogus.bogus.bogus',
+  } };
+  writeFileSync(file, JSON.stringify(before));
+
+  const withoutPrevious = deriveCodec(newKey);
+  assert.equal(withoutPrevious.open(before.entries.default!), null);
+  const rotating = deriveCodec(newKey, [oldKey]);
+  assert.equal(rotating.open(before.entries.default!), 'sk-old-secret');
+
+  const result = rotateCredentialsFile(file, rotating);
+  assert.deepEqual(result, { rotated: 1, skipped: 1 });
+  const after = JSON.parse(readFileSync(file, 'utf8')) as CredentialsFile;
+  assert.notEqual(after.entries['default'], before.entries.default);
+  assert.equal(after.entries['unreadable'], 'v1.bogus.bogus.bogus', 'unreadable entries stay in place');
+  assert.equal(deriveCodec(newKey).open(after.entries['default']!), 'sk-old-secret');
+  assert.equal(deriveCodec(newKey).open(after.entries['unreadable']!), null);
+  assert.equal(rotateCredentialsFile(join(dir, 'missing.json'), rotating), null);
+  cleanup();
 });
 

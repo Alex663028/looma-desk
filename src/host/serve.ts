@@ -18,10 +18,10 @@ import { loadOrCreateTls } from './tls-context.ts';
 import { pairingQrSvg } from './qr.ts';
 import { generateIdentity, serializeIdentity, deserializeIdentity } from '../core/remote/device-identity.ts';
 import { generateLocalToken, TOKEN_FRAGMENT_KEY } from './local-auth.ts';
-import { deriveCodec } from '../core/models/credentials.ts';
+import { deriveCodec, type SecretsCodec } from '../core/models/credentials.ts';
+import { credentialKeysFromEnv, loadOrCreateKeyFile, rotateCredentialsFile } from './credentials-key.ts';
 import { acquireInstanceLock, InstanceLockError, type InstanceLock } from './instance-lock.ts';
 import { readFileSync, writeFileSync, mkdirSync, unlinkSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -59,26 +59,41 @@ try {
 process.on('exit', () => instanceLock.release());
 
 /**
- * Reads the 32-byte key that seals the credential file, creating it on first run.
+ * Chooses the credential codec for a headless run.
  *
- * Written 0o600 and never included in an export. This key sits beside the data it
- * protects, so it stops an eye or a grep, not an attacker who already reads this
- * user's files — that level needs the OS keystore, which only the desktop shell can
- * offer.
+ * `LOOMA_CREDENTIAL_KEY` (hex or base64url) keeps the key out of the data directory;
+ * `--credential-key <path>` does the same with a file. Without either, the key file
+ * still lives beside the database for compatibility. Pass `--no-persist-keys` to go
+ * back to memory-only.
  */
-function loadOrCreateKeyFile(path: string): Buffer {
-  try {
-    const existing = readFileSync(path);
-    if (existing.length === 32) return existing;
-    // Something else is at this path. Do not overwrite it: a wrong key would make
-    // every stored credential unreadable, which looks like data loss.
-    throw new Error(`credential key at ${path} is ${existing.length} bytes, expected 32`);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+function buildCredentialSetup(): { credentialsPath: string; codec: SecretsCodec; detail: string } | null {
+  if (hasFlag('--no-persist-keys')) return null;
+  const credentialsPath = join(dirname(dbPath), 'credentials.json');
+  const envKeys = credentialKeysFromEnv(process.env);
+  if (envKeys) {
+    const codec = deriveCodec(envKeys.current, envKeys.previous);
+    let detail = 'key from environment';
+    if (envKeys.previous.length > 0) {
+      try {
+        const rotated = rotateCredentialsFile(credentialsPath, codec);
+        detail += `; previous keys: ${envKeys.previous.length}`;
+        if (rotated) detail += `; re-sealed ${rotated.rotated}, kept ${rotated.skipped}`;
+        if (rotated && rotated.skipped > 0) {
+          console.error(`Warning: ${rotated.skipped} credential(s) could not be opened and were kept unchanged`);
+        }
+      } catch (error) {
+        console.error('Credential rotation failed:', error instanceof Error ? error.message : String(error));
+      }
+    }
+    return { credentialsPath, codec, detail };
   }
-  const key = randomBytes(32);
-  writeFileSync(path, key, { mode: 0o600 });
-  return key;
+  const keyPath = arg('--credential-key') ?? join(dirname(dbPath), 'credentials.key');
+  return { credentialsPath, codec: deriveCodec(loadOrCreateKeyFile(keyPath)), detail: `key file ${keyPath}` };
+}
+
+const credentialSetup = buildCredentialSetup();
+if (credentialSetup) {
+  console.log(`Credentials: ${credentialSetup.credentialsPath} sealed (${credentialSetup.detail})`);
 }
 
 const host = new AppHost({
@@ -87,12 +102,10 @@ const host = new AppHost({
   // A private runtime beside the database, matching the desktop shell.
   runtimeDir: join(dirname(dbPath), 'runtime'),
   catalogPath: join(dirname(dbPath), 'agent-catalog.json'),
-  // A headless run keeps keys across restarts too, sealed with a key file beside
-  // them. Pass --no-persist-keys to go back to memory-only.
-  ...(hasFlag('--no-persist-keys') ? {} : {
-    credentialsPath: join(dirname(dbPath), 'credentials.json'),
-    secretsCodec: deriveCodec(loadOrCreateKeyFile(join(dirname(dbPath), 'credentials.key'))),
-  }),
+  ...(credentialSetup ? {
+    credentialsPath: credentialSetup.credentialsPath,
+    secretsCodec: credentialSetup.codec,
+  } : {}),
   log: (step, detail) => console.log(`[catalog] ${step}${detail ? ` ${detail}` : ''}`),
 });
 host.restore();

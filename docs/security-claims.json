@@ -123,12 +123,16 @@
       "section": "Secrets",
       "sources": [
         "src/core/models/credentials.ts",
+        "src/host/credentials-key.ts",
         "src/host/app-host.ts"
       ],
       "tests": [
         { "file": "tests/credentials.test.ts", "pattern": "credentials: sealed values round-trip and never contain the secret" },
         { "file": "tests/credentials.test.ts", "pattern": "credentials: the file is written with an owner-only mode where the OS honours it" },
-        { "file": "tests/credentials.test.ts", "pattern": "credentials: redactSecrets never keeps fragments of a secret" }
+        { "file": "tests/credentials.test.ts", "pattern": "credentials: redactSecrets never keeps fragments of a secret" },
+        { "file": "tests/credentials.test.ts", "pattern": "credentials: a key parses from hex or base64url and errors never echo it" },
+        { "file": "tests/credentials.test.ts", "pattern": "credentials: the key file is created once with 32 bytes and never clobbered" },
+        { "file": "tests/credentials.test.ts", "pattern": "credentials: previous keys open old blobs and a rotation re-seals them under the current key" }
       ]
     },
     {

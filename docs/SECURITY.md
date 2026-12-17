@@ -261,9 +261,11 @@ buried in a commit message.
 - API keys never enter the database, the renderer, a log line or an export. The
   desktop shell seals each one with the OS keystore (`safeStorage`: DPAPI on Windows,
   Keychain on macOS) and writes only the sealed blob to `credentials.json`; the
-  headless server seals with AES-256-GCM under `credentials.key`. When no keystore is
-  available the key stays in memory for the session and the credential card says
-  "this session only" rather than promising a restart that will not happen.
+  headless server seals with AES-256-GCM under `credentials.key`, or under a key kept
+  outside the data directory via `LOOMA_CREDENTIAL_KEY` / `--credential-key <path>`.
+  When no keystore is available the key stays in memory for the session and the
+  credential card says "this session only" rather than promising a restart that will
+  not happen.
 - Device private keys never leave the host. The pairing identity is written owner-only
   (`mode 0o600` on POSIX); on Windows the profile ACL is the boundary, and the file is
   deliberately never part of a backup.
@@ -308,9 +310,9 @@ around instead of crashing Chromium's singleton lock.
 
 | Gap | Why it stands |
 |---|---|
-| Credentials at rest are optimistic | The desktop shell seals keys with Electron `safeStorage` (DPAPI / Keychain) and headless `serve.ts` with an AES-256-GCM key file beside the database — but that key file sits next to its ciphertext. It stops another reader of `credentials.json` and casual copies, not code already running as the same user. A real keystore for the headless case is still open |
+| Credentials at rest are optimistic | The desktop shell seals keys with Electron `safeStorage` (DPAPI / Keychain) and headless `serve.ts` with an AES-256-GCM key file. By default that file sits beside the database, which stops another reader of `credentials.json` and casual copies, not code already running as the same user. `LOOMA_CREDENTIAL_KEY` or `--credential-key <path>` moves it out of the data directory, and `LOOMA_CREDENTIAL_KEY_PREVIOUS` lets a new key open and re-seal existing entries on startup; a real keystore for the headless case is still open |
 | A keystore that appears mid-session is not used retroactively | When `safeStorage` reports unavailable (a Linux session with no keyring), the codec refuses to seal instead of writing an unopenable blob: the key stays in memory, the credential card says "this session only", and previously sealed entries are left untouched. That is the honest failure mode, but a user who later gets a keyring has to re-enter the key — nothing re-seals it automatically |
-| Credential lifetime follows the provider | Removing the last provider that references a key now deletes that key from the persistent store (`AppHost.releaseCredentialIfUnused`, tested). A key is still only collected when its provider goes away; there is no separate expiry or rotation schedule |
+| Credential lifetime follows the provider | Removing the last provider that references a key now deletes that key from the persistent store (`AppHost.releaseCredentialIfUnused`, tested). A key is still only collected when its provider goes away; there is no separate expiry schedule, and headless rotation is an operator action (`LOOMA_CREDENTIAL_KEY_PREVIOUS` re-seals on startup) rather than periodic |
 | No TLS certificate pinning on the *local* API | It is loopback with a bearer token; pinning adds nothing there |
 | Browser phone identity is session-only | The WebCrypto key and session live in memory, so refreshing the tab requires re-pairing. Persisting a signing key in IndexedDB is possible but adds an XSS-lifetime decision; memory-only stays the safer default until that is designed explicitly |
 | Rate limit is per address, not per account | There are no accounts; a device is the identity. Peers behind one proxy or NAT share a bucket, which fails in the safe direction |
