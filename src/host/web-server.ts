@@ -22,10 +22,10 @@ import { extname, join, normalize } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { IpcChannel } from '../contracts/ipc.ts';
 import { IPC_CHANNELS } from '../contracts/ipc.ts';
-import type { AppHost } from './app-host.ts';
-import { PersistenceError } from './persistence-error.ts';
+import { HostError, type AppHost } from './app-host.ts';
+import { ERROR_CODES, classifyError, errorBody, errorCodeForStatus } from './error-format.ts';
 import { authorizeLocalRequest, PairRateLimiter, TOKEN_HEADER } from './local-auth.ts';
-import { BodyTooLargeError, displayableError, isInsideDir, readJsonBody } from './http-util.ts';
+import { BodyTooLargeError, isInsideDir, readJsonBody } from './http-util.ts';
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -378,7 +378,7 @@ export class WebServer {
     const source = (req.socket.remoteAddress ?? 'unknown').replace(/^::ffff:/, '');
     const verdict = this.hookLimiter.check(source);
     if (!verdict.allowed) {
-      this.send(res, 429, { error: verdict.reason, retryAfterMs: verdict.retryAfterMs });
+      this.send(res, 429, errorBody(ERROR_CODES.RATE_LIMITED, verdict.reason, { retryAfterMs: verdict.retryAfterMs }));
       return;
     }
     // Counted before the secret is checked, so wrong guesses consume the allowance
@@ -387,7 +387,7 @@ export class WebServer {
 
     const auth = this.host.triggers.verifyWebhook(triggerId, hookSecret(req));
     if (!auth.ok) {
-      this.send(res, auth.status, { error: auth.reason });
+      this.send(res, auth.status, errorBody(errorCodeForStatus(auth.status), auth.reason));
       return;
     }
     let body: Record<string, unknown> = {};
@@ -395,7 +395,7 @@ export class WebServer {
       body = await this.readJson(req, HOOK_BODY_LIMIT);
     } catch (e) {
       if (e instanceof BodyTooLargeError) throw e;
-      this.send(res, 400, { error: 'the body is not a JSON object' });
+      this.send(res, 400, errorBody(ERROR_CODES.BAD_REQUEST, 'the body is not a JSON object'));
       return;
     }
     const text = typeof body['text'] === 'string' ? body['text'] : '';
@@ -410,7 +410,7 @@ export class WebServer {
       // The detail goes to the log, not to the caller: it can name a provider, a key or
       // a path, and this response is readable by whoever holds the secret.
       console.error(`[web-server] webhook round did not complete for ${triggerId}: ${result.detail ?? result.reason}`);
-      this.send(res, 502, { ok: false, ran: true, error: 'the round did not complete' });
+      this.send(res, 502, errorBody(ERROR_CODES.UPSTREAM_FAILED, 'the round did not complete', { ok: false, ran: true }));
       return;
     }
     this.send(res, 200, { ok: true, ran: true });
@@ -462,7 +462,7 @@ export class WebServer {
       // secret — but it still has to come from this machine, or a rebinding page
       // could use it to fingerprint the app.
       if (req.method === 'GET' && url === '/api/health') {
-        if (!this.isSameOrigin(req).ok) { this.send(res, 403, { error: 'forbidden' }); return; }
+        if (!this.isSameOrigin(req).ok) { this.send(res, 403, errorBody(ERROR_CODES.FORBIDDEN, 'forbidden')); return; }
         this.send(res, 200, { ok: true });
         return;
       }
@@ -480,7 +480,10 @@ export class WebServer {
 
       if (req.method === 'POST' && url === '/api/invoke') {
         const origin = this.isSameOrigin(req);
-        if (!origin.ok) { this.send(res, 403, { error: `request rejected: ${origin.reason}` }); return; }
+        if (!origin.ok) {
+          this.send(res, 403, errorBody(ERROR_CODES.FORBIDDEN, `request rejected: ${origin.reason}`));
+          return;
+        }
         const decision = authorizeLocalRequest(
           this.localToken,
           req.headers[TOKEN_HEADER] as string | undefined,
@@ -488,14 +491,14 @@ export class WebServer {
           ['/api/health'],
         );
         if (!decision.allowed) {
-          this.send(res, decision.status, { error: decision.reason });
+          this.send(res, decision.status, errorBody(errorCodeForStatus(decision.status), decision.reason));
           return;
         }
         const body = (await this.readJson(req)) as { channel?: string; payload?: unknown };
         const channel = String(body.channel ?? '');
         if (!LOCAL_API_CHANNELS.has(channel)) {
           // Not "unknown": the channel may exist and simply is not exposed here.
-          this.send(res, 404, { error: 'channel is not available on the local API' });
+          this.send(res, 404, errorBody(ERROR_CODES.NOT_FOUND, 'channel is not available on the local API'));
           return;
         }
         const result = await this.host.dispatch(channel as IpcChannel, body.payload);
@@ -512,7 +515,13 @@ export class WebServer {
       // not disagree with it about what an API path is.
       if (url === '/api' || url.startsWith('/api/')) {
         const known = url === '/api/health' || url === '/api/invoke' || hookTarget(url) !== null;
-        this.send(res, known ? 405 : 404, { error: known ? 'method not allowed' : 'not found' });
+        this.send(
+          res,
+          known ? 405 : 404,
+          known
+            ? errorBody(ERROR_CODES.METHOD_NOT_ALLOWED, 'method not allowed')
+            : errorBody(ERROR_CODES.NOT_FOUND, 'not found'),
+        );
         return;
       }
 
@@ -521,35 +530,28 @@ export class WebServer {
         return;
       }
 
-      this.send(res, 404, { error: 'not found' });
+      this.send(res, 404, errorBody(ERROR_CODES.NOT_FOUND, 'not found'));
     } catch (e) {
-      if (e instanceof BodyTooLargeError) {
+      const classified = classifyError(e, {
+        // HostError and JSON parse errors are expected caller mistakes whose own
+        // message stays in the log; known domain validation errors take the same path.
+        isRequestError: (error) => error instanceof HostError || error instanceof SyntaxError,
+      });
+      if (classified.code === ERROR_CODES.PAYLOAD_TOO_LARGE) {
         // Answer first, then drop the socket: leaving it open lets the client keep
         // sending into a request the server has already refused.
         res.on('finish', () => req.destroy());
-        this.send(res, 413, { error: 'request body too large' });
-        return;
-      }
-      if (e instanceof PersistenceError) {
+      } else if (classified.code === ERROR_CODES.PERSISTENCE_FAILED) {
         // The mutation reached memory but not the disk. 507 is the honest status: the
         // server could not store what it was asked to store. The fixed message is
         // safe to show; the SQLite detail is not.
-        console.error(`[web-server] persist failed after ${e.channel}: ${e.detail}`);
-        this.send(res, 507, { error: e.message });
-        return;
+        console.error(`[web-server] persist failed after ${classified.logDetail}`);
+      } else if (classified.withheld) {
+        // The detail goes to the log, not to the caller: a message can name a file
+        // path or a SQL fragment, and this response may be read by any local client.
+        console.error('[web-server] request failed:', classified.logDetail);
       }
-      // A caller mistake that opted in to a precise, bounded message (for example an
-      // invalid skill document) is shown as-is: "request failed" gives the person
-      // nothing to act on.
-      const displayable = displayableError(e);
-      if (displayable !== null) {
-        this.send(res, 400, { error: displayable });
-        return;
-      }
-      // The detail goes to the log, not to the caller: a message can name a file
-      // path or a SQL fragment, and this response may be read by any local client.
-      console.error('[web-server] request failed:', e instanceof Error ? e.message : String(e));
-      this.send(res, 400, { error: 'request failed' });
+      this.send(res, classified.status, errorBody(classified.code, classified.message));
     }
   }
 
@@ -595,7 +597,7 @@ export class WebServer {
     // Reject traversal: resolved path must stay inside the static root.
     const target = normalize(join(this.staticDir, rel));
     const root = normalize(this.staticDir);
-    if (!isInsideDir(root, target)) { this.send(res, 403, { error: 'forbidden' }); return; }
+    if (!isInsideDir(root, target)) { this.send(res, 403, errorBody(ERROR_CODES.FORBIDDEN, 'forbidden')); return; }
 
     let filePath = target;
     let data: Buffer;
@@ -607,7 +609,7 @@ export class WebServer {
       try {
         data = await readFile(filePath);
       } catch {
-        this.send(res, 404, { error: 'not built yet: run `pnpm run build:ui`' });
+        this.send(res, 404, errorBody(ERROR_CODES.NOT_FOUND, 'not built yet: run `pnpm run build:ui`'));
         return;
       }
     }

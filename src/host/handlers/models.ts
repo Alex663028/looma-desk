@@ -6,7 +6,7 @@ import { probeProvider } from '../../core/models/chat-client.ts';
 import { discoverModels, normaliseBaseUrl, type DiscoveryProtocol } from '../../core/models/discovery.ts';
 import { PROVIDER_PRESETS, isLoopback } from '../../core/models/registry.ts';
 import type { ProviderConfig } from '../../core/models/types.ts';
-import type { AppHost } from '../app-host.ts';
+import { HostError, type AppHost } from '../app-host.ts';
 import type { HandlerTable } from './registry.ts';
 
 /**
@@ -264,13 +264,13 @@ export const modelHandlers: HandlerTable = {
     const p = payload as { agentId: Identifier; providerId: Identifier | null; model: string | null };
     const current = h.bindings.get(p.agentId);
     // A fallback without a primary has nothing to fall back from.
-    if (!current) throw new Error('bind a primary model before choosing a fallback');
+    if (!current) throw new HostError('bind a primary model before choosing a fallback');
     if (p.providerId === null || p.model === null) {
       h.bindings.set(p.agentId, { providerId: current.providerId, model: current.model });
     } else {
       h.registry.getModel(p.providerId, p.model);
       if (p.providerId === current.providerId && p.model === current.model) {
-        throw new Error('the fallback must be a different model from the primary');
+        throw new HostError('the fallback must be a different model from the primary');
       }
       h.bindings.set(p.agentId, {
         providerId: current.providerId,

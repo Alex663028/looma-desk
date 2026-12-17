@@ -15,15 +15,15 @@ import type { AddressInfo } from 'node:net';
 import { createHash } from 'node:crypto';
 import type { AuditCapability, AuditRecord, RemoteCapability, Identifier } from '../contracts/domain.ts';
 import { IPC_CHANNELS, type IpcChannel } from '../contracts/ipc.ts';
-import type { AppHost } from './app-host.ts';
-import { PersistenceError } from './persistence-error.ts';
+import { HostError, type AppHost } from './app-host.ts';
+import { ERROR_CODES, classifyError, errorBody } from './error-format.ts';
 import type { RemoteAccess } from '../core/remote/remote-access.ts';
 import { ServerHandshake, HandshakeError } from '../core/remote/handshake.ts';
 import { RequestVerifier, SignatureError, type SignedRequest } from '../core/remote/signed-request.ts';
 import { randomToken } from '../core/remote/device-identity.ts';
 import type { PrivateIdentity, PublicIdentity } from '../core/remote/device-identity.ts';
 import { PairRateLimiter } from './local-auth.ts';
-import { BodyTooLargeError, displayableError, isInsideDir, readJsonBody } from './http-util.ts';
+import { BodyTooLargeError, isInsideDir, readJsonBody } from './http-util.ts';
 
 export class SecureGatewayError extends Error {}
 
@@ -248,14 +248,17 @@ export class SecureGateway {
       target: 'session',
     } : null;
     try {
-      if (!this.remote.enabled) { this.send(res, 503, { error: 'remote disabled' }); return; }
+      if (!this.remote.enabled) {
+        this.send(res, 503, errorBody(ERROR_CODES.SERVICE_UNAVAILABLE, 'remote disabled'));
+        return;
+      }
       this.pruneSessions();
       this.pruneRateLimits();
       let url = (req.url ?? '/').split('?')[0] ?? '/';
       try {
         url = decodeURIComponent(url);
       } catch {
-        this.send(res, 400, { error: 'invalid URL encoding' });
+        this.send(res, 400, errorBody(ERROR_CODES.BAD_REQUEST, 'invalid URL encoding'));
         return;
       }
       if (req.method === 'POST' && url === '/invoke') {
@@ -287,7 +290,7 @@ export class SecureGateway {
         const verdict = this.pairLimiter.check(clientKey);
         if (!verdict.allowed) {
           this.audit(context, 'denied', verdict.reason);
-          this.send(res, 429, { error: verdict.reason, retryAfterMs: verdict.retryAfterMs });
+          this.send(res, 429, errorBody(ERROR_CODES.RATE_LIMITED, verdict.reason, { retryAfterMs: verdict.retryAfterMs }));
           return;
         }
         let result: ReturnType<RemoteAccess['completePairing']>;
@@ -311,7 +314,7 @@ export class SecureGateway {
           // denied action, but failures here were only counted in memory.
           this.pairLimiter.recordFailure(clientKey);
           this.audit(context, 'denied', result.reason);
-          this.send(res, 403, { error: result.reason });
+          this.send(res, 403, errorBody(ERROR_CODES.PAIRING_REJECTED, result.reason));
           return;
         }
         this.pairLimiter.recordSuccess(clientKey);
@@ -331,7 +334,7 @@ export class SecureGateway {
         const verdict = this.handshakeLimiter.check(clientKey);
         if (!verdict.allowed) {
           this.audit(context, 'denied', verdict.reason);
-          this.send(res, 429, { error: verdict.reason, retryAfterMs: verdict.retryAfterMs });
+          this.send(res, 429, errorBody(ERROR_CODES.RATE_LIMITED, verdict.reason, { retryAfterMs: verdict.retryAfterMs }));
           return;
         }
         this.handshakeLimiter.recordAttempt(clientKey);
@@ -362,7 +365,7 @@ export class SecureGateway {
         const verdict = this.handshakeLimiter.check(clientKey);
         if (!verdict.allowed) {
           this.audit(context, 'denied', verdict.reason);
-          this.send(res, 429, { error: verdict.reason, retryAfterMs: verdict.retryAfterMs });
+          this.send(res, 429, errorBody(ERROR_CODES.RATE_LIMITED, verdict.reason, { retryAfterMs: verdict.retryAfterMs }));
           return;
         }
         this.handshakeLimiter.recordAttempt(clientKey);
@@ -382,7 +385,7 @@ export class SecureGateway {
         if (!device || device.revoked) {
           const deviceContext: AuditContext = { ...context, deviceId: device?.id ?? 'unpaired' };
           this.audit(deviceContext, 'denied', device ? 'device was revoked' : 'device is not paired');
-          this.send(res, 403, { error: device ? 'device was revoked' : 'device is not paired' });
+          this.send(res, 403, errorBody(ERROR_CODES.FORBIDDEN, device ? 'device was revoked' : 'device is not paired'));
           return;
         }
         const token = randomToken(32);
@@ -427,13 +430,13 @@ export class SecureGateway {
         };
         if (!session) {
           this.audit(sessionContext, 'denied', 'missing or invalid session');
-          this.send(res, 401, { error: 'no valid session; complete the handshake first' });
+          this.send(res, 401, errorBody(ERROR_CODES.UNAUTHORIZED, 'no valid session; complete the handshake first'));
           return;
         }
         if (!this.remote.devices.isTrusted(session.deviceId)) {
           this.sessions.delete(token);
           this.audit(sessionContext, 'denied', 'device was revoked');
-          this.send(res, 401, { error: 'device was revoked' });
+          this.send(res, 401, errorBody(ERROR_CODES.UNAUTHORIZED, 'device was revoked'));
           return;
         }
 
@@ -453,7 +456,7 @@ export class SecureGateway {
             'denied',
             'request is not signed',
           );
-          this.send(res, 401, { error: 'request is not signed' });
+          this.send(res, 401, errorBody(ERROR_CODES.UNAUTHORIZED, 'request is not signed'));
           return;
         }
 
@@ -466,7 +469,7 @@ export class SecureGateway {
             'denied',
             'channel is not remotely exposed',
           );
-          this.send(res, 400, { error: 'channel not remotely exposed' });
+          this.send(res, 400, errorBody(ERROR_CODES.BAD_REQUEST, 'channel not remotely exposed'));
           return;
         }
 
@@ -476,7 +479,7 @@ export class SecureGateway {
         // must not be able to borrow it merely by signing its own requests.
         if ((signature as SignedRequest).deviceId !== session.deviceId) {
           this.audit(requestContext, 'denied', 'request signer does not match session device');
-          this.send(res, 401, { error: 'request signer does not match session device' });
+          this.send(res, 401, errorBody(ERROR_CODES.UNAUTHORIZED, 'request signer does not match session device'));
           return;
         }
 
@@ -489,17 +492,15 @@ export class SecureGateway {
         } catch (e) {
           const reason = e instanceof SignatureError ? e.message : 'signature verification failed';
           this.audit(requestContext, 'denied', reason);
-          this.send(res, 401, { error: reason });
+          this.send(res, 401, errorBody(ERROR_CODES.UNAUTHORIZED, reason));
           return;
         }
 
         const gate = this.remote.authorize(session.deviceId, capability, channel);
         if (!gate.decision.allowed) {
-          this.send(res, 403, {
-            error: gate.decision.reason,
-            code: 'capability-not-granted',
+          this.send(res, 403, errorBody(ERROR_CODES.CAPABILITY_NOT_GRANTED, gate.decision.reason, {
             auditId: gate.audit.id,
-          });
+          }));
           return;
         }
 
@@ -519,9 +520,17 @@ export class SecureGateway {
         return;
       }
 
-      this.send(res, 404, { error: 'not found' });
+      this.send(res, 404, errorBody(ERROR_CODES.NOT_FOUND, 'not found'));
     } catch (e) {
-      if (e instanceof BodyTooLargeError) {
+      const classified = classifyError(e, {
+        // JSON syntax, handshake and gateway parse errors are caller mistakes whose
+        // message was already composed for the caller. HostError stays generic.
+        isCallerError: (error) => error instanceof HandshakeError
+          || error instanceof SecureGatewayError
+          || error instanceof SyntaxError,
+        isRequestError: (error) => error instanceof HostError,
+      });
+      if (classified.code === ERROR_CODES.PAYLOAD_TOO_LARGE) {
         this.audit(
           lastAuditContext ?? { deviceId: 'unpaired', capability: 'session.handshake', target: 'request' },
           'denied',
@@ -530,28 +539,15 @@ export class SecureGateway {
         // Answer first, then drop the socket: an oversized client must not keep
         // trickling bytes into a request the gateway has already refused.
         res.on('finish', () => req.socket.end(() => req.destroy()));
-        this.send(res, 413, { error: 'request body too large' });
-        return;
-      }
-      if (e instanceof PersistenceError) {
+      } else if (classified.code === ERROR_CODES.PERSISTENCE_FAILED) {
         // The remote device is told the truth in fixed words, not with a SQL error.
-        console.error(`[secure-gateway] persist failed after ${e.channel}: ${e.detail}`);
-        this.send(res, 507, { error: e.message });
-        return;
+        console.error(`[secure-gateway] persist failed after ${classified.logDetail}`);
+      } else if (classified.withheld) {
+        // The detail stays in the log. A message can name a file path or a SQL
+        // fragment, and a remote caller has no business seeing either.
+        console.error('[secure-gateway] request failed:', classified.logDetail);
       }
-      // JSON syntax and handshake errors are caller mistakes; a host/registry
-      // failure is not. SecureGatewayError retains its established 400 mapping.
-      const displayable = displayableError(e);
-      const isCaller = e instanceof HandshakeError || e instanceof SecureGatewayError || e instanceof SyntaxError;
-      // The detail stays in the log. A message can name a file path or a SQL
-      // fragment, and a remote caller has no business seeing either.
-      if (!isCaller && displayable === null) {
-        console.error('[secure-gateway] request failed:', e instanceof Error ? e.message : String(e));
-      }
-      const callerMessage = displayable ?? (e instanceof Error ? e.message : String(e));
-      this.send(res, isCaller || displayable !== null ? 400 : 500, {
-        error: isCaller || displayable !== null ? callerMessage : 'request failed',
-      });
+      this.send(res, classified.status, errorBody(classified.code, classified.message));
     }
   }
 
@@ -581,7 +577,7 @@ export class SecureGateway {
     const requested = url.replace(/^\/+/, '');
     const target = normalize(join(root, requested));
     if (!isInsideDir(root, target)) {
-      this.send(res, 403, { error: 'forbidden' });
+      this.send(res, 403, errorBody(ERROR_CODES.FORBIDDEN, 'forbidden'));
       return true;
     }
 
@@ -595,7 +591,7 @@ export class SecureGateway {
     try {
       data = await readFile(filePath);
     } catch {
-      this.send(res, 404, { error: 'not found' });
+      this.send(res, 404, errorBody(ERROR_CODES.NOT_FOUND, 'not found'));
       return true;
     }
     res.writeHead(200, {

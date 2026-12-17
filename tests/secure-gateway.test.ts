@@ -719,6 +719,7 @@ test('gateway: rejects oversized bodies with 413 and closes the connection', asy
     const declared = await rawPost(`${h.url()}/pair`, '', false, 300 * 1024);
     assert.equal(declared.status, 413);
     assert.match(declared.body, /request body too large/);
+    assert.equal((JSON.parse(declared.body) as { code?: string }).code, 'payload-too-large');
     assert.equal(declared.socketClosed, true, 'the refused connection is destroyed');
 
     // A chunked body without Content-Length must also be bounded and closed.
@@ -732,10 +733,17 @@ test('gateway: rejects oversized bodies with 413 and closes the connection', asy
     // Ordinary request bodies still reach the pairing handler.
     const normal = await rawPost(`${h.url()}/pair`, JSON.stringify({ code: 'WRONG', publicKey: 'x' }));
     assert.equal(normal.status, 403);
+    assert.equal((JSON.parse(normal.body) as { code?: string }).code, 'pairing-rejected');
 
     // Malformed JSON is a client error, not an internal host failure.
     const malformed = await rawPost(`${h.url()}/pair`, '{');
     assert.equal(malformed.status, 400);
+    assert.equal((JSON.parse(malformed.body) as { code?: string }).code, 'bad-request');
+
+    // An invoke without a session answers the catalog's unauthorized envelope.
+    const noSession = await rawPost(`${h.url()}/invoke`, '{}');
+    assert.equal(noSession.status, 401);
+    assert.equal((JSON.parse(noSession.body) as { code?: string }).code, 'unauthorized');
   } finally {
     await h.done();
   }

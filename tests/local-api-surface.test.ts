@@ -409,6 +409,10 @@ test('web: a failing dispatch does not echo internal detail to the caller', asyn
     });
     const body = await res.text();
     if (res.status >= 400) {
+      assert.equal(res.status, 400);
+      const parsed = JSON.parse(body) as { error?: string; code?: string };
+      assert.equal(parsed.code, 'bad-request');
+      assert.equal(parsed.error, 'request failed');
       assert.doesNotMatch(body, /sqlite|SELECT |\.ts:\d+|at Object\./, 'no internals in the error body');
     }
   } finally { await s.close(); }
@@ -426,9 +430,10 @@ test('web: an invalid skill document reports the precise reason, not a generic f
       }),
     });
     assert.equal(res.status, 400);
-    const body = (await res.json()) as { error?: string };
+    const body = (await res.json()) as { error?: string; code?: string };
     // The parser's reason is fixed text the person can act on; a generic
     // "request failed" told them nothing about what was wrong with the document.
+    assert.equal(body.code, 'bad-request');
     assert.match(body.error ?? '', /Invalid skill document: document must start with a "---" frontmatter delimiter/);
     assert.doesNotMatch(body.error ?? '', /sqlite|SELECT |\.ts:\d+|at Object\./);
   } finally { await s.close(); }
@@ -450,6 +455,7 @@ test('web: a failed save answers 507 with fixed text, not a generic 400', async 
     assert.equal(res.status, 507, 'a mutation that did not reach disk must not look like success');
     const body = await res.text();
     assert.match(body, /could not be saved to disk/);
+    assert.equal((JSON.parse(body) as { code?: string }).code, 'persistence-failed');
     // The fixed message is for the caller; the storage detail stays in the log.
     assert.doesNotMatch(body, /disk full|secret|state\.sqlite/);
   } finally { await s.close(); }

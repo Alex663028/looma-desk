@@ -4,7 +4,7 @@
 // request, delegate to the manager, and let the domain error message surface.
 import { IPC_CHANNELS } from '../../contracts/ipc.ts';
 import type { Identifier } from '../../contracts/domain.ts';
-import type { AppHost } from '../app-host.ts';
+import { HostError, type AppHost } from '../app-host.ts';
 import type { HandlerTable } from './registry.ts';
 
 export const worktreesHandlers: HandlerTable = {
@@ -17,9 +17,9 @@ export const worktreesHandlers: HandlerTable = {
   [IPC_CHANNELS.worktreeCreate]: async (host, payload) => {
     const h = host as AppHost;
     const request = payload as { agentId: Identifier; repoPath: string; baseRef?: string };
-    if (!request?.agentId || !h.roster.get(request.agentId)) throw new Error('Unknown agent');
+    if (!request?.agentId || !h.roster.get(request.agentId)) throw new HostError('Unknown agent');
     if (typeof request.repoPath !== 'string' || !request.repoPath.trim()) {
-      throw new Error('A repository path is required');
+      throw new HostError('A repository path is required');
     }
     return h.worktrees.create({
       agentId: request.agentId,
@@ -32,7 +32,7 @@ export const worktreesHandlers: HandlerTable = {
     const h = host as AppHost;
     const request = payload as { worktreeId: Identifier };
     if (typeof request?.worktreeId !== 'string' || !request.worktreeId) {
-      throw new Error('A worktree id is required');
+      throw new HostError('A worktree id is required');
     }
     return { removed: await h.worktrees.remove(request.worktreeId) };
   },
@@ -43,7 +43,7 @@ export const worktreesHandlers: HandlerTable = {
     const h = host as AppHost;
     const request = payload as { worktreeId: Identifier };
     if (typeof request?.worktreeId !== 'string' || !request.worktreeId) {
-      throw new Error('A worktree id is required');
+      throw new HostError('A worktree id is required');
     }
     return h.worktrees.status(request.worktreeId);
   },
@@ -52,7 +52,7 @@ export const worktreesHandlers: HandlerTable = {
     const h = host as AppHost;
     const request = payload as { worktreeId: Identifier; file?: string | null; staged?: boolean };
     if (typeof request?.worktreeId !== 'string' || !request.worktreeId) {
-      throw new Error('A worktree id is required');
+      throw new HostError('A worktree id is required');
     }
     return h.worktrees.diff(request.worktreeId, {
       ...(request.file === undefined ? {} : { file: request.file }),
