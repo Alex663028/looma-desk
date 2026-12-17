@@ -1,5 +1,6 @@
 import React from 'react';
 import type { AppState } from '../state/app-store.ts';
+import { selectActiveAgentCount } from '../state/selectors.ts';
 import { Badge, Button, Card, EmptyState } from '../components/primitives.tsx';
 import { formatCost, formatTokens } from '../view-model/format.ts';
 import { t } from '../view-model/i18n.ts';
@@ -36,7 +37,7 @@ export function SettingsPanel({
   const [copying, setCopying] = React.useState(false);
   const [lastExport, setLastExport] = React.useState<ExportView | null>(null);
   const bound = Object.keys(state.bindings).length;
-  const agents = state.agents.filter((a) => a.state !== 'archived').length;
+  const agents = selectActiveAgentCount(state);
   const providers = state.providers.length;
   const models = state.models.length;
   const devices = state.devices.length;

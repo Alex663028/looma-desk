@@ -1,6 +1,7 @@
 import React from 'react';
 import { useSyncExternalStore } from 'react';
 import { AppStore } from './state/app-store.ts';
+import { selectActiveAgentCount, selectSelectedLive } from './state/selectors.ts';
 import { resolveInvoker } from './bridge/http-invoker.ts';
 import { RosterPanel } from './panels/RosterPanel.tsx';
 import { AgentsStorePanel } from './panels/AgentsStorePanel.tsx';
@@ -312,7 +313,7 @@ export function App(): React.ReactElement {
 
   const currentPane = PANES.find((p) => p.id === pane);
   const currentLabel = currentPane ? paneLabel(currentPane.id) : '';
-  const agentCount = state.agents.filter((a) => a.state !== 'archived').length;
+  const agentCount = selectActiveAgentCount(state);
 
   return (
     <div className={`app${railCollapsed ? ' app--rail' : ''}${inspectorOpen ? ' app--inspector' : ''}`}>
@@ -452,7 +453,7 @@ export function App(): React.ReactElement {
               now={now}
               busy={state.busy}
               activeAgentIds={state.activeAgentIds}
-              live={state.selectedGroupId ? state.liveByGroup[state.selectedGroupId] ?? null : null}
+              live={selectSelectedLive(state)}
               onSelect={(id) => { void store.selectGroup(id); }}
               onRunRound={(gid, eid, body) => store.runRound(gid, eid, body)}
               onStopRound={(gid) => store.stopRound(gid)}

@@ -6,6 +6,7 @@ import { archiveUrl } from '../view-model/export-view.ts';
 import { Badge, Button, Card, EmptyState, ErrorBanner, Field } from '../components/primitives.tsx';
 import { formatRelativeTime, formatUntil, truncate } from '../view-model/format.ts';
 import { t } from '../view-model/i18n.ts';
+import { isMemoryExpired, selectMemoryScopeCounts, selectVisibleMemories } from '../state/selectors.ts';
 
 const SCOPES: MemoryScope[] = ['session', 'long-term', 'persona', 'shared'];
 
@@ -116,19 +117,11 @@ export function MemoryPanel({
   });
 
   function isExpired(record: MemoryRecord): boolean {
-    return record.expiresAt !== null && record.expiresAt <= now;
+    return isMemoryExpired(record, now);
   }
 
-  const needle = query.trim().toLowerCase();
-  const visible = memories.filter((record) => {
-    if (filter !== 'all' && record.scope !== filter) return false;
-    const expired = isExpired(record);
-    if (stateFilter === 'active' && expired) return false;
-    if (stateFilter === 'expired' && !expired) return false;
-    if (!needle) return true;
-    return record.text.toLowerCase().includes(needle)
-      || record.keywords.some((keyword) => keyword.toLowerCase().includes(needle));
-  });
+  const visible = selectVisibleMemories(memories, { scope: filter, stateFilter, query, now });
+  const scopeCounts = selectMemoryScopeCounts(memories);
 
   const errorText = localError ?? error;
 
@@ -253,7 +246,7 @@ export function MemoryPanel({
             {t('common.all')} ({memories.length})
           </button>
           {SCOPES.map((s) => {
-            const n = memories.filter((m) => m.scope === s).length;
+            const n = scopeCounts[s];
             return (
               <button
                 key={s}

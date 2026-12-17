@@ -1,5 +1,6 @@
 import React from 'react';
 import type { AppState } from '../state/app-store.ts';
+import { selectActiveAgentCount } from '../state/selectors.ts';
 import { Badge, Button } from './primitives.tsx';
 import { UsageChart } from './UsageChart.tsx';
 import { formatCost, formatTokens } from '../view-model/format.ts';
@@ -93,7 +94,7 @@ export function Inspector({
           </div>
           <div className="inspector__kv">
             <span className="inspector__k">{t('inspector.agents')}</span>
-            <span className="inspector__v">{state.agents.filter((a) => a.state !== 'archived').length}</span>
+            <span className="inspector__v">{selectActiveAgentCount(state)}</span>
           </div>
           <div className="inspector__kv">
             <span className="inspector__k">{t('inspector.providers')}</span>

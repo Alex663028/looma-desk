@@ -5,6 +5,7 @@ import { t } from '../view-model/i18n.ts';
 import { describeKeyStorage } from '../view-model/credential-view.ts';
 import { failureDetail, performAction, type ActionResult } from '../view-model/action-feedback.ts';
 import { formatUntil } from '../view-model/format.ts';
+import { selectModelsForProvider } from '../state/selectors.ts';
 
 export interface ProviderRow {
   id: string;
@@ -416,7 +417,7 @@ export function ModelsPanel({
         ) : (
           <ul className="rows">
             {providers.map((p) => {
-              const providerModels = models.filter((m) => m.providerId === p.id);
+              const providerModels = selectModelsForProvider(models, p.id);
               const fetchState = providerFetches[p.id];
               // A ref that resolves means the key is there; one that does not is
               // recoverable only by typing it again, which discovery cannot do.

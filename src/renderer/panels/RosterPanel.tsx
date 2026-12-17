@@ -1,6 +1,7 @@
 import React from 'react';
 import type { Agent, AgentWorktree, Identifier, PluginBinding, PluginRecord } from '../../contracts/domain.ts';
 import type { WorktreePeek } from '../state/app-store.ts';
+import { filterActiveAgents } from '../state/selectors.ts';
 import { Badge, Button, Card, EmptyState, ErrorBanner, Field, Toolbar } from '../components/primitives.tsx';
 import { formatAgentState, toneForAgentState, formatRelativeTime } from '../view-model/format.ts';
 import { t } from '../view-model/i18n.ts';
@@ -62,7 +63,7 @@ export function RosterPanel({
   const [worktreeAgent, setWorktreeAgent] = React.useState('');
   const [repoPath, setRepoPath] = React.useState('');
   const [manifest, setManifest] = React.useState('');
-  const active = agents.filter((a) => a.state !== 'archived');
+  const active = filterActiveAgents(agents);
 
   function submit(e: React.FormEvent): void {
     e.preventDefault();
