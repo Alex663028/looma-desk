@@ -1,4 +1,6 @@
 import React from 'react';
+import '../styles.css';
+import './mobile.css';
 import type { Agent, Group, Message, Identifier, AuditRecord } from '../../contracts/domain.ts';
 import { t } from '../view-model/i18n.ts';
 import { changeLocale, useLocale } from '../view-model/use-locale.ts';

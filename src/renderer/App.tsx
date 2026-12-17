@@ -1,5 +1,6 @@
 import React from 'react';
 import { useSyncExternalStore } from 'react';
+import './styles.css';
 import { AppStore } from './state/app-store.ts';
 import { selectActiveAgentCount, selectSelectedLive } from './state/selectors.ts';
 import { resolveInvoker } from './bridge/http-invoker.ts';

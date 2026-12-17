@@ -1,9 +1,5 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { App } from './App.tsx';
-import { MobileApp } from './mobile/MobileApp.tsx';
-import './styles.css';
-import './mobile/mobile.css';
 import { initializeLocale } from './view-model/use-locale.ts';
 import { browserStorage } from './view-model/browser-storage.ts';
 
@@ -12,16 +8,24 @@ initializeLocale(browserStorage());
 const container = document.getElementById('root');
 if (!container) throw new Error('Root container missing');
 
-// One bundle serves both surfaces. The phone build is selected by the `/m` path or
-// an explicit `?mobile=1`, so a phone can open the same origin it paired with.
+// One build serves both surfaces. The phone build is selected by the `/m` path or
+// an explicit `?mobile=1`, so a phone can open the same origin it paired with. Each
+// surface is loaded as its own chunk so a phone does not download the desktop panels
+// and a desktop window does not download the pairing client.
 const params = new URLSearchParams(window.location.search);
 const wantsMobile =
   window.location.pathname.startsWith('/m') ||
   params.get('mobile') === '1' ||
   params.get('m') === '1';
 
+const Surface = wantsMobile
+  ? React.lazy(() => import('./mobile/MobileApp.tsx').then((module) => ({ default: module.MobileApp })))
+  : React.lazy(() => import('./App.tsx').then((module) => ({ default: module.App })));
+
 createRoot(container).render(
   <React.StrictMode>
-    {wantsMobile ? <MobileApp /> : <App />}
+    <React.Suspense fallback={null}>
+      <Surface />
+    </React.Suspense>
   </React.StrictMode>,
 );

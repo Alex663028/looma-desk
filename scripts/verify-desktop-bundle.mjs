@@ -66,8 +66,12 @@ if (existsSync(rendererIndex)) {
   check('renderer references a bundle', !!asset);
   if (asset) {
     const bundlePath = join(root, 'dist', 'renderer', asset[1].replace(/^\.\//, ''));
-    const size = existsSync(bundlePath) ? statSync(bundlePath).size : 0;
-    check('renderer bundle is substantial', size > 50_000, size ? `${Math.round(size / 1024)} KB` : 'missing');
+    const assetsDir = join(root, 'dist', 'renderer', 'assets');
+    const jsFiles = existsSync(assetsDir) ? readdirSync(assetsDir).filter((f) => f.endsWith('.js')) : [];
+    const total = jsFiles.reduce((sum, f) => sum + statSync(join(assetsDir, f)).size, 0);
+    check('renderer entry bundle exists', existsSync(bundlePath), asset[1]);
+    check('renderer bundle is substantial', total > 50_000,
+      total ? `${jsFiles.length} chunks, ${Math.round(total / 1024)} KB` : 'missing');
   }
 }
 
