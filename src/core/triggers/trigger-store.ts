@@ -228,11 +228,14 @@ export class TriggerStore {
   /**
    * Checks a caller's secret against a webhook trigger.
    *
-   * Returns a status with the verdict so the HTTP layer does not have to invent one:
-   * `404` for an id that is not a webhook, `401` for a wrong or missing secret, `403`
-   * for a trigger that exists but is switched off. The three are deliberately distinct
-   * — a person wiring up a sender needs to know which of the three is wrong, and the
-   * id is unguessable, so the distinction is not an enumeration oracle.
+   * Every failure that does not prove knowledge of the secret answers identically:
+   * an unknown id, a non-webhook trigger, a missing secret and a wrong secret all
+   * return the same `401` reason. Distinct status codes are an enumeration oracle —
+   * with predictable ids (or even without them) they tell an attacker which hooks
+   * exist and which secret guesses landed. The digest is computed even for an
+   * unknown id and an absent header, so the work done does not reveal which branch
+   * was taken either. Only a caller who already presented the right secret learns
+   * that the trigger is switched off (`403`).
    */
   verifyWebhook(id: Identifier, presented: string | null | undefined): {
     ok: boolean;
@@ -241,17 +244,16 @@ export class TriggerStore {
     trigger: Trigger | null;
   } {
     const trigger = this.triggers.get(id);
-    if (!trigger || trigger.kind !== 'webhook') {
-      return { ok: false, reason: 'unknown webhook', status: 404, trigger: null };
-    }
-    if (!trigger.secretHash) {
-      return { ok: false, reason: 'this webhook has no secret', status: 403, trigger: null };
-    }
-    if (typeof presented !== 'string' || presented.length === 0) {
-      return { ok: false, reason: 'missing secret', status: 401, trigger: null };
-    }
-    if (!constantTimeEqual(trigger.secretHash, digestSecret(presented))) {
-      return { ok: false, reason: 'invalid secret', status: 401, trigger: null };
+    const raw = typeof presented === 'string' && presented.length > 0 ? presented : '';
+    const presentedHash = digestSecret(raw);
+    const denied = trigger === undefined
+      || trigger.kind !== 'webhook'
+      || typeof trigger.secretHash !== 'string'
+      || trigger.secretHash.length === 0
+      || raw.length === 0
+      || !constantTimeEqual(trigger.secretHash, presentedHash);
+    if (denied) {
+      return { ok: false, reason: 'invalid webhook or secret', status: 401, trigger: null };
     }
     if (!trigger.enabled) {
       return { ok: false, reason: 'this trigger is switched off', status: 403, trigger: null };

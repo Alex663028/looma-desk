@@ -18,11 +18,12 @@ import type { IpcChannel, ToolchainStatus } from '../contracts/ipc.ts';
 import { IPC_CHANNELS } from '../contracts/ipc.ts';
 import { PersistenceError } from './persistence-error.ts';
 import { AgentRoster } from '../core/roster/agent-roster.ts';
-import { GroupEngine, type RoundEndedSummary } from '../core/conversation/group-engine.ts';
+import { GroupEngine, MAX_SEEN_EVENT_IDS_PER_GROUP, type RoundEndedSummary } from '../core/conversation/group-engine.ts';
 import { SkillRegistry } from '../core/capabilities/skill-registry.ts';
 import { MemoryService } from '../core/recall/memory-service.ts';
 import { BudgetLedger } from '../core/ledger/budget-ledger.ts';
 import { RemoteAccess } from '../core/remote/remote-access.ts';
+import { MAX_AUDIT_RECORDS } from '../core/remote/audit-log.ts';
 import type { PairingChallenge } from '../core/remote/pairing.ts';
 import { MOCK_PRICE, MockAgentAdapter, type AgentAdapter } from '../core/adapters/agent-adapter.ts';
 import { RoutingAgentAdapter } from '../core/adapters/routing-adapter.ts';
@@ -182,6 +183,9 @@ const MUTATING_CHANNELS = new Set<string>([
   IPC_CHANNELS.mcpRemove,
 ]);
 
+/** Oldest entries are dropped beyond this many host-level errors. */
+export const MAX_HOST_ERRORS = 200;
+
 export class AppHost {
   db: LocalDatabase;
   /** The fetch implementation for outbound provider calls (injectable in tests). */
@@ -254,6 +258,14 @@ export class AppHost {
   appVersion: string;
   startedAt: number;
   errors: string[] = [];
+
+  /** Records a host-level error, keeping the diagnostic list bounded. */
+  private recordError(message: string): void {
+    this.errors.push(message);
+    if (this.errors.length > MAX_HOST_ERRORS) {
+      this.errors.splice(0, this.errors.length - MAX_HOST_ERRORS);
+    }
+  }
 
   constructor(config: HostConfig = {}) {
     this.clock = config.clock ?? now;
@@ -368,7 +380,7 @@ export class AppHost {
         try {
           this.save();
         } catch (e) {
-          this.errors.push(`persist during round failed: ${e instanceof Error ? e.message : String(e)}`);
+          this.recordError(`persist during round failed: ${e instanceof Error ? e.message : String(e)}`);
         }
       },
     });
@@ -545,7 +557,7 @@ export class AppHost {
     if (this.triggerTimer) return;
     const timer = setInterval(() => {
       this.tickTriggers().catch((e: unknown) => {
-        this.errors.push(`trigger tick failed: ${e instanceof Error ? e.message : String(e)}`);
+        this.recordError(`trigger tick failed: ${e instanceof Error ? e.message : String(e)}`);
       });
     }, Math.max(1_000, everyMs));
     timer.unref?.();
@@ -569,7 +581,7 @@ export class AppHost {
     try {
       this.save();
     } catch (e) {
-      this.errors.push(`persist after trigger failed: ${e instanceof Error ? e.message : String(e)}`);
+      this.recordError(`persist after trigger failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
@@ -593,7 +605,7 @@ export class AppHost {
       });
       this.save();
     } catch (e) {
-      this.errors.push(`persist after rate limit failed: ${e instanceof Error ? e.message : String(e)}`);
+      this.recordError(`persist after rate limit failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
@@ -1118,10 +1130,17 @@ export class AppHost {
       const list = this.engine.timelines.get(m.groupId) ?? [];
       list.push(m);
       this.engine.timelines.set(m.groupId, list);
-      this.engine.seenEventIds.set(`${m.groupId}::${m.eventId}`, m);
       n += 1;
     }
-    for (const list of this.engine.timelines.values()) list.sort((a, b) => a.createdAt - b.createdAt);
+    for (const [groupId, list] of this.engine.timelines) {
+      list.sort((a, b) => a.createdAt - b.createdAt);
+      // Mirror the live engine's bounded replay memory: only the most recent events
+      // per group stay in seenEventIds, so a long transcript cannot make startup
+      // allocate an ever-growing map. The timeline itself is untouched.
+      for (const m of list.slice(-MAX_SEEN_EVENT_IDS_PER_GROUP)) {
+        this.engine.seenEventIds.set(`${groupId}::${m.eventId}`, m);
+      }
+    }
     for (const s of this.db.list<Skill>('skills')) { this.skills.skills.set(s.id, s); n += 1; }
     const memoryRows = this.db.entries<MemoryRecord>('memory_records');
     const injectionRows = this.db.entries<ReturnType<MemoryService['export']>['injections'][number]>('injection_logs');
@@ -1140,7 +1159,12 @@ export class AppHost {
     const expired = this.memory.pruneExpired();
     if (expired > 0) this.log('expired memories pruned', `${expired} records past expiry`);
     n += this.memory.list().length;
-    this.remote.audit.restore(this.db.list<AuditRecord>('audit_records'));
+    // Only the newest records survive AuditLog.restore(), so decode just that tail
+    // instead of parsing an oversized legacy table in full. Every on-disk id is still
+    // adopted (ids-only query) so the next save deletes exactly what was trimmed.
+    const auditRows = this.db.tailEntries<AuditRecord>('audit_records', MAX_AUDIT_RECORDS);
+    this.remote.audit.restore(auditRows.map((row) => row.data));
+    this.writer.adopt('audit_records', this.db.ids('audit_records'));
     const deviceRows = this.db.entries<ReturnType<RemoteAccess['trustedDevices']>[number]>('paired_devices');
     const discardedDevices = this.remote.devices.restore(deviceRows.map((row) => row.data));
     // Keep the on-disk ids, including invalid, duplicate and legacy revoked rows. The
@@ -1299,7 +1323,7 @@ export class AppHost {
         this.save();
       } catch (e) {
         const detail = e instanceof Error ? e.message : String(e);
-        this.errors.push(`persist failed after ${channel}: ${detail}`);
+        this.recordError(`persist failed after ${channel}: ${detail}`);
         // IncrementalWriter.save() discarded its staged snapshot when the transaction
         // failed. reset() would additionally forget the live row ids and make deleted
         // rows invisible to the next save, resurrecting them after a restart. Keep the

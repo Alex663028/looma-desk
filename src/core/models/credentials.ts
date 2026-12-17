@@ -6,8 +6,6 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 
 export class CredentialError extends Error {}
 
-const SECRET_PATTERN = /^(sk-|sk_|xai-|gsk_|ak_|Bearer\s)/i;
-
 /** In-memory store. The default: nothing is written to disk. */
 export class MemoryCredentialStore implements CredentialStore {
   secrets = new Map<string, string>();
@@ -241,13 +239,39 @@ export function deriveCodec(key: Buffer): SecretsCodec {
   };
 }
 
-/** Redacts anything that looks like a secret, for safe logging. */
-export function redact(value: string): string {
+const SECRET_PATTERNS: RegExp[] = [
+  /\bsk[-_][A-Za-z0-9_-]{4,}\b/g,
+  /\bxai-[A-Za-z0-9_-]{4,}\b/g,
+  /\bgsk_[A-Za-z0-9_-]{4,}\b/g,
+  /\bak_[A-Za-z0-9_-]{4,}\b/g,
+  /\bAIza[0-9A-Za-z_-]{16,}\b/g,
+  /\bgh[pousr]_[A-Za-z0-9]{16,}\b/g,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi,
+];
+
+const SECRET_ASSIGNMENT =
+  /(["']?(?:api[_-]?key|apikey|access[_-]?token|secret|token|authorization|password)["']?\s*[:=]\s*["']?)([^"'\s,;}]+)/gi;
+
+/**
+ * Removes secrets from text that is about to be shown or logged.
+ *
+ * Unlike the old `redact()` this never preserves a prefix or suffix of the value:
+ * four characters of a live key are still a fragment an attacker can correlate, and
+ * two characters at the end narrow a brute-force search. Known secrets are replaced
+ * first (case-sensitive, any shape), then common provider token formats and
+ * `key: value` assignments are scrubbed generically.
+ */
+export function redactSecrets(value: string, known: (string | null | undefined)[] = []): string {
   if (!value) return value;
-  if (SECRET_PATTERN.test(value) || value.length > 20) {
-    return `${value.slice(0, 4)}…${value.slice(-2)} (redacted)`;
+  let out = value;
+  for (const secret of known) {
+    if (typeof secret === 'string' && secret.length >= 3) out = out.split(secret).join('[redacted]');
   }
-  return '***';
+  for (const pattern of SECRET_PATTERNS) {
+    out = out.replace(pattern, (match) => (match.toLowerCase().startsWith('bearer ') ? 'Bearer [redacted]' : '[redacted]'));
+  }
+  out = out.replace(SECRET_ASSIGNMENT, (_match: string, prefix: string) => `${prefix}[redacted]`);
+  return out;
 }
 
 /** Strips credentials from an object graph before it crosses a boundary. */

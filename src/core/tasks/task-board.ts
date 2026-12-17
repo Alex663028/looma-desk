@@ -69,6 +69,8 @@ function optionalId(value: unknown, label: string): Identifier | null | undefine
 export class TaskBoard {
   tasks = new Map<Identifier, WorkTask>();
   dispatches = new Map<Identifier, TaskDispatch>();
+  /** Failed-dispatch counts per task, kept in sync with `dispatches`. */
+  private failedByTask = new Map<Identifier, number>();
   private clock: () => number;
   private idFactory: (prefix: string) => string;
   private maxAttempts: number;
@@ -169,6 +171,7 @@ export class TaskBoard {
       }
     }
     this.tasks.delete(id);
+    this.failedByTask.delete(id);
     for (const [dispatchId, dispatch] of this.dispatches) {
       if (dispatch.taskId === id) this.dispatches.delete(dispatchId);
     }
@@ -272,7 +275,10 @@ export class TaskBoard {
     const ts = this.clock();
     const reason = clean(input.reason, MAX_NOTE, 'A failure reason') || 'the attempt failed';
     this.dispatches.set(dispatch.id, { ...dispatch, status: 'failed', endedAt: ts, note: reason });
-    const attempts = this.listDispatches(taskId).filter((d) => d.status === 'failed').length;
+    // O(1): counting failures by rescanning and sorting every dispatch on each
+    // failed attempt made a busy board quadratic.
+    const attempts = (this.failedByTask.get(taskId) ?? 0) + 1;
+    this.failedByTask.set(taskId, attempts);
     const exhausted = attempts >= this.maxAttempts;
     const next: WorkTask = {
       ...task,
@@ -354,6 +360,7 @@ export class TaskBoard {
   restore(snapshot: { tasks: WorkTask[]; dispatches: TaskDispatch[] }): number {
     this.tasks.clear();
     this.dispatches.clear();
+    this.failedByTask.clear();
     let restored = 0;
     for (const row of snapshot.tasks) {
       if (!row || typeof row.id !== 'string' || !row.id || typeof row.groupId !== 'string' || !row.groupId) continue;
@@ -379,6 +386,9 @@ export class TaskBoard {
         endedAt: typeof row.endedAt === 'number' && Number.isFinite(row.endedAt) ? row.endedAt : null,
         note: typeof row.note === 'string' ? row.note : null,
       });
+      if (row.status === 'failed') {
+        this.failedByTask.set(row.taskId, (this.failedByTask.get(row.taskId) ?? 0) + 1);
+      }
     }
     // Nothing is in flight before a restore finishes, so an attempt still marked
     // `running` on disk is a crash leftover. Abandoning it — rather than trusting the

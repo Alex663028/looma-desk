@@ -24,10 +24,13 @@ export class IncrementalWriter {
   store: SnapshotStore;
   /** `${table}::${id}` -> the JSON last committed to the store */
   seen = new Map<string, string>();
+  /** `${table}::${id}` -> the row object last committed, for the identity fast path */
+  private seenData = new Map<string, unknown>();
   /** per-table set of committed live row ids, used to notice deletions */
   live = new Map<string, Set<string>>();
   /** staged copies of the committed snapshot; swapped in only after success */
   private nextSeen = new Map<string, string>();
+  private nextData = new Map<string, unknown>();
   private nextLive = new Map<string, Set<string>>();
   private transactionActive = false;
   /** counters for the most recent save() */
@@ -40,6 +43,7 @@ export class IncrementalWriter {
   /** Clones the committed snapshot so a failed cycle cannot advance it. */
   private stage(): void {
     this.nextSeen = new Map(this.seen);
+    this.nextData = new Map(this.seenData);
     this.nextLive = new Map([...this.live].map(([name, ids]) => [name, new Set(ids)]));
   }
 
@@ -54,23 +58,36 @@ export class IncrementalWriter {
     for (const row of rows) {
       current.add(row.id);
       const key = `${table}::${row.id}`;
+      // Rows are treated as immutable snapshots by callers: updated records are
+      // replaced with a new object. A row handed back unchanged therefore needs no
+      // serialisation or deep comparison at all — previously save() still ran
+      // JSON.stringify over every message on every save.
+      if (this.nextData.has(key) && this.nextData.get(key) === row.data) {
+        this.last.skipped += 1;
+        continue;
+      }
       const json = JSON.stringify(row.data);
       if (this.nextSeen.get(key) === json) {
+        this.nextData.set(key, row.data);
         this.last.skipped += 1;
         continue;
       }
       this.store.put(table, row.id, row.data, extra ? extra(row.data) : {});
       this.nextSeen.set(key, json);
+      this.nextData.set(key, row.data);
       written += 1;
     }
 
-    // A row that is no longer present must not linger in the database.
+    // A row that is no longer present must not linger in the database or in the
+    // writer's own snapshot maps. Cleanup runs even when the store cannot delete,
+    // so `seen`/`seenData` stay proportional to live rows.
     const previous = this.nextLive.get(table);
-    if (previous && this.store.delete) {
+    if (previous) {
       for (const id of previous) {
         if (current.has(id)) continue;
-        this.store.delete(table, id);
+        if (this.store.delete) this.store.delete(table, id);
         this.nextSeen.delete(`${table}::${id}`);
+        this.nextData.delete(`${table}::${id}`);
       }
     }
     this.nextLive.set(table, current);
@@ -118,14 +135,17 @@ export class IncrementalWriter {
    */
   commit(): void {
     this.seen = this.nextSeen;
+    this.seenData = this.nextData;
     this.live = this.nextLive;
     this.nextSeen = new Map();
+    this.nextData = new Map();
     this.nextLive = new Map();
   }
 
   /** Discards staged changes after a failed store transaction. */
   rollback(): void {
     this.nextSeen = new Map();
+    this.nextData = new Map();
     this.nextLive = new Map();
     this.last = { written: 0, skipped: 0 };
   }
@@ -175,8 +195,10 @@ export class IncrementalWriter {
   /** Forgets the committed snapshot, e.g. after the database was replaced. */
   reset(): void {
     this.seen.clear();
+    this.seenData.clear();
     this.live.clear();
     this.nextSeen.clear();
+    this.nextData.clear();
     this.nextLive.clear();
     this.last = { written: 0, skipped: 0 };
   }

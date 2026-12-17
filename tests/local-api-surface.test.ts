@@ -223,6 +223,49 @@ test('web: an API call from a foreign Origin is refused despite a valid token', 
   } finally { await s.close(); }
 });
 
+test('N1: remote-control channels stay behind the fragment token and same-origin checks', async () => {
+  // These three channels can bring up a 0.0.0.0 listener and mint a pairing code.
+  // Exposing them on the local HTTP API is only safe while the token stays unavailable
+  // to unauthenticated callers (fragment delivery only) and Origin/Host are enforced.
+  const token = 'SECRET-TOKEN-remote-control-987';
+  const s = await serve({ token });
+  try {
+    const channels = [IPC_CHANNELS.remoteStart, IPC_CHANNELS.remotePairingQr, IPC_CHANNELS.remoteStop];
+    for (const channel of channels) {
+      const invoke = (headers: Record<string, string>) => fetch(`${s.base}/api/invoke`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify({ channel, payload: null }),
+      });
+
+      const unauth = await invoke({ origin: s.base });
+      assert.equal(unauth.status, 401, `${channel} must require the token`);
+      const unauthText = await unauth.text();
+      assert.equal(unauthText.includes(token), false, '401 body never echoes the token');
+
+      const foreign = await invoke({ 'x-looma-local-token': token, origin: 'http://evil.example.com' });
+      assert.equal(foreign.status, 403, `${channel} must refuse a foreign Origin despite the token`);
+      assert.equal((await foreign.text()).includes(token), false);
+
+      const ok = await invoke({ 'x-looma-local-token': token, origin: s.base });
+      assert.equal(ok.status, 200, `${channel} must work for the app itself`);
+      assert.equal(ok.headers.get('location'), null, 'no redirect that could carry a token');
+      const text = await ok.text();
+      assert.equal(text.includes(token), false, 'response never echoes the token');
+      const parsed = JSON.parse(text) as { result?: unknown };
+      assert.ok(parsed.result !== undefined, `${channel} returned a result`);
+    }
+
+    // The token exists only in the URL fragment printed/handed to the desktop; an
+    // unauthenticated shell fetch cannot recover it, so passing the checks above
+    // proves possession.
+    const shell = await fetch(`${s.base}/`);
+    const html = await shell.text();
+    assert.equal(html.includes(token), false, 'shell never inlines the token');
+    assert.equal(shell.headers.get('location'), null);
+  } finally { await s.close(); }
+});
+
 test('web: a sandboxed document sending Origin: null is refused, not waved through', async () => {
   // `Origin: null` is the header a sandboxed iframe or a `file://` page sends. It is a
   // present-but-mismatched value, not a missing header, so it must be rejected rather

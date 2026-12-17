@@ -25,6 +25,18 @@ export interface AuditQuery {
  */
 export const MAX_AUDIT_RECORDS = 5_000;
 
+/**
+ * Strips control characters from free-form audit text while keeping it readable.
+ * Labels and reasons may originate from remote devices; a newline or terminal
+ * escape in a detail field could otherwise forge or corrupt a log line.
+ */
+function cleanDetail(value: string): string {
+  return String(value)
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .slice(0, 512);
+}
+
 export class AuditLog {
   records: AuditRecord[] = [];
   clock: () => number;
@@ -41,7 +53,7 @@ export class AuditLog {
       capability: input.capability,
       target: input.target,
       outcome: input.outcome,
-      detail: input.detail,
+      detail: cleanDetail(input.detail),
     };
     this.records.push(record);
     if (this.records.length > MAX_AUDIT_RECORDS) {
@@ -66,10 +78,16 @@ export class AuditLog {
 
   /** Correct an authorization row when the authorized dispatch itself fails. */
   update(id: Identifier, changes: Partial<Pick<AuditRecord, 'outcome' | 'detail'>>): void {
-    const record = this.records.find((r) => r.id === id);
-    if (!record) return;
-    if (changes.outcome !== undefined) record.outcome = changes.outcome;
-    if (changes.detail !== undefined) record.detail = changes.detail;
+    const index = this.records.findIndex((r) => r.id === id);
+    if (index < 0) return;
+    const record = this.records[index]!;
+    // Replace rather than mutate in place: persistence uses object identity to
+    // skip re-serialising unchanged rows, so an in-place edit could be missed.
+    this.records[index] = {
+      ...record,
+      ...(changes.outcome !== undefined ? { outcome: changes.outcome } : {}),
+      ...(changes.detail !== undefined ? { detail: cleanDetail(changes.detail) } : {}),
+    };
   }
 
   restore(records: AuditRecord[]): void {

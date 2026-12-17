@@ -79,6 +79,7 @@ export function toneForAgentState(state: string): 'neutral' | 'active' | 'attent
 const STOP_REASON_KEYS: Record<string, string> = {
   'no-speaker': 'format.stop.no-speaker',
   'turn-limit': 'format.stop.turn-limit',
+  'hard-cap': 'format.stop.hard-cap',
   budget: 'format.stop.budget',
   timeout: 'format.stop.timeout',
   cancelled: 'format.stop.cancelled',

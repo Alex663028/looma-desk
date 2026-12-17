@@ -32,6 +32,7 @@ const REASON_TEXT: Record<StopReason, string> = {
   completed: 'the round finished',
   'no-speaker': 'nobody could take a turn',
   'turn-limit': 'the turn limit was reached',
+  'hard-cap': 'the hard turn ceiling was reached',
   budget: 'the budget limit was reached',
   timeout: 'the round timed out',
   cancelled: 'the round was stopped',

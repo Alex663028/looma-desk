@@ -26,6 +26,24 @@ import type { AgentStatusLine, AgentWorkState } from '../../contracts/domain.ts'
 export class GroupEngineError extends Error {}
 
 /**
+ * Absolute per-round turn ceiling, independent of the configured budget.
+ *
+ * A misconfigured policy or a missing maxTurns previously let a round loop
+ * forever, burning provider budget one turn at a time. The configured
+ * maxTurns/turn-policy limits still apply first; this is the last-resort stop.
+ */
+export const MAX_ROUND_TURNS = 200;
+
+/**
+ * How many event ids per group are retained for replay idempotency.
+ *
+ * The map previously grew with the whole conversation (including after restore),
+ * so a long-lived group accumulated every event key forever. Bounding it to a
+ * recent window keeps duplicate detection useful without unbounded memory.
+ */
+export const MAX_SEEN_EVENT_IDS_PER_GROUP = 1_000;
+
+/**
  * Turns an adapter failure into something the person can act on.
  *
  * Duck-typed on `code` rather than importing ModelError: the group engine is
@@ -410,9 +428,30 @@ export class GroupEngine {
       inert: input.inert ?? false,
     };
     this.timelines.get(group.id)?.push(message);
-    this.seenEventIds.set(key, message);
+    this.rememberEvent(groupId, input.eventId, message);
     this.sink.emit({ type: 'group.message', at: ts, groupId, messageId: message.id });
     return message;
+  }
+
+  /** Records an event id and trims this group's oldest ids beyond the cap. */
+  private rememberEvent(groupId: Identifier, eventId: Identifier, message: Message): void {
+    const key = `${groupId}::${eventId}`;
+    this.seenEventIds.delete(key);
+    this.seenEventIds.set(key, message);
+    const prefix = `${groupId}::`;
+    let count = 0;
+    for (const existing of this.seenEventIds.keys()) {
+      if (existing.startsWith(prefix)) count += 1;
+    }
+    let excess = count - MAX_SEEN_EVENT_IDS_PER_GROUP;
+    if (excess <= 0) return;
+    for (const existing of this.seenEventIds.keys()) {
+      if (excess <= 0) break;
+      if (existing.startsWith(prefix)) {
+        this.seenEventIds.delete(existing);
+        excess -= 1;
+      }
+    }
   }
 
   /**
@@ -635,6 +674,10 @@ export class GroupEngine {
         reason = 'turn-limit';
         break;
       }
+      if (turns >= MAX_ROUND_TURNS) {
+        reason = 'hard-cap';
+        break;
+      }
 
       const nextSpeaker: Identifier | null = speakers !== null
         ? (speakers[turnIndex] ?? null)
@@ -840,7 +883,12 @@ export class GroupEngine {
     const g = snapshot.group;
     this.groups.set(g.id, g);
     this.timelines.set(g.id, [...snapshot.messages]);
-    for (const m of snapshot.messages) this.seenEventIds.set(`${g.id}::${m.eventId}`, m);
+    const prefix = `${g.id}::`;
+    for (const key of [...this.seenEventIds.keys()]) {
+      if (key.startsWith(prefix)) this.seenEventIds.delete(key);
+    }
+    const retained = snapshot.messages.slice(-MAX_SEEN_EVENT_IDS_PER_GROUP);
+    for (const m of retained) this.seenEventIds.set(`${g.id}::${m.eventId}`, m);
     this.ledger.setLimit(g.id, {
       maxTokens: g.budget.maxTokens,
       maxCost: g.budget.maxCost,

@@ -127,6 +127,7 @@ export interface SubmitInput {
 export type StopReason =
   | 'no-speaker'
   | 'turn-limit'
+  | 'hard-cap'
   | 'budget'
   | 'timeout'
   | 'cancelled'

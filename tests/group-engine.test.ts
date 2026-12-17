@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GroupEngine, GroupEngineError } from '../src/core/conversation/group-engine.ts';
+import {
+  GroupEngine,
+  GroupEngineError,
+  MAX_ROUND_TURNS,
+  MAX_SEEN_EVENT_IDS_PER_GROUP,
+} from '../src/core/conversation/group-engine.ts';
 import { MockAgentAdapter, type AgentAdapter, type AgentInvocation, type AgentReply } from '../src/core/adapters/agent-adapter.ts';
 import { CollectingEventSink } from '../src/core/events.ts';
 import { selectNextSpeaker } from '../src/core/conversation/turn-policy.ts';
@@ -273,4 +278,45 @@ test('budget: invalid caps are rejected without changing the stored budget', () 
   assert.deepEqual(engine.require(group.id).budget, {
     maxTokens: null, maxCost: null, maxTurns: null, timeoutMs: null,
   });
+});
+
+test('M6: an unbounded round still ends at the absolute turn ceiling', async () => {
+  const adapter = new MockAgentAdapter();
+  const engine = new GroupEngine({ adapter });
+  const group = engine.createGroup({
+    title: 'runaway',
+    agentIds: agents,
+    turnPolicy: { kind: 'round-robin', maxTurnsPerRound: 10_000, maxRelayDepth: 10_000, hostAgentId: null },
+    budget: { maxTokens: null, maxCost: null, maxTurns: null, timeoutMs: null },
+  });
+  const result = await engine.runRound(group.id, human);
+  assert.equal(result.turns, MAX_ROUND_TURNS);
+  assert.equal(result.stopReason, 'hard-cap');
+  assert.equal(adapter.calls, MAX_ROUND_TURNS);
+  assert.equal(engine.history(group.id).length, MAX_ROUND_TURNS + 1);
+});
+
+test('L4: seen event ids stay bounded per group and keep recent replays idempotent', () => {
+  const engine = new GroupEngine({ adapter: new MockAgentAdapter() });
+  const group = engine.createGroup({ title: 'bounded', agentIds: agents });
+  const total = MAX_SEEN_EVENT_IDS_PER_GROUP + 50;
+  for (let i = 0; i < total; i += 1) {
+    engine.submit(group.id, { eventId: `e-${i}`, author: { kind: 'human' }, body: `m${i}` });
+  }
+  const prefix = `${group.id}::`;
+  const keys = [...engine.seenEventIds.keys()].filter((key) => key.startsWith(prefix));
+  assert.equal(keys.length, MAX_SEEN_EVENT_IDS_PER_GROUP);
+  assert.equal(engine.seenEventIds.has(`${prefix}e-0`), false);
+  assert.equal(engine.seenEventIds.has(`${prefix}e-${total - 1}`), true);
+  const replay = engine.submit(group.id, { eventId: `e-${total - 1}`, author: { kind: 'human' }, body: 'different' });
+  assert.equal(replay.body, `m${total - 1}`);
+  assert.equal(engine.history(group.id).length, total);
+
+  const snapshot = engine.export(group.id);
+  const restored = new GroupEngine({ adapter: new MockAgentAdapter() });
+  restored.restore(snapshot);
+  const restoredKeys = [...restored.seenEventIds.keys()].filter((key) => key.startsWith(prefix));
+  assert.equal(restoredKeys.length, MAX_SEEN_EVENT_IDS_PER_GROUP);
+  assert.equal(restored.seenEventIds.has(`${prefix}e-${total - 1}`), true);
+  assert.equal(restored.history(group.id).length, total, 'the timeline itself is not pruned');
 });

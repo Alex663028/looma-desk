@@ -1,10 +1,17 @@
+import { randomBytes } from 'node:crypto';
 import type { Identifier, UsageEntry } from '../contracts/domain.ts';
 
-let sequence = 0;
-
+/**
+ * A fresh identifier: `<prefix>-<time>-<random>`.
+ *
+ * The suffix comes from a cryptographic source, not a counter. A counter plus the
+ * clock is trivially predictable — an attacker who observes one id can enumerate the
+ * next ones — and that turns identifiers used as capability locators (webhook paths,
+ * pairing records, audit rows) into a directory of valid targets. 96 bits of entropy
+ * keeps collisions impossible while the readable prefix and time stay useful in logs.
+ */
 export function newId(prefix: string): Identifier {
-  sequence += 1;
-  return `${prefix}-${Date.now().toString(36)}-${sequence.toString(36)}`;
+  return `${prefix}-${Date.now().toString(36)}-${randomBytes(12).toString('base64url')}`;
 }
 
 export function now(): number {

@@ -101,7 +101,10 @@ export class RemoteAccess {
       capability: 'device.pair',
       target: 'pairing',
       outcome: 'allowed',
-      detail: `paired device "${device.label}"`,
+      // The label is attacker-influenced text from the pairing payload. Quote it as a
+      // JSON string so quotes, backslashes and control characters cannot forge an
+      // audit row or break out of the quoted field in an export/log viewer.
+      detail: `paired device ${JSON.stringify(device.label)}`,
     });
     return { ok: true, reason: 'paired', deviceId: device.id };
   }
@@ -156,11 +159,14 @@ export class RemoteAccess {
   }
 
   status(): RemoteStatus {
-    let activeGrants = 0;
-    for (const d of this.devices.list()) activeGrants += this.permissions.activeGrants(d.id).length;
+    const devices = this.devices.list();
+    const liveIds = new Set(devices.map((d) => d.id));
+    // One pass over devices and grants instead of asking the permission gate once
+    // per device; the gate also drops expired grants it encounters while counting.
+    const activeGrants = this.permissions.activeGrantCount(liveIds);
     return {
       enabled: this.enabled,
-      pairedDevices: this.devices.list().length,
+      pairedDevices: devices.length,
       activeGrants,
     };
   }

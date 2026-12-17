@@ -27,6 +27,38 @@ export const PROVIDER_PRESETS: { id: string; label: string; protocol: WireProtoc
 
 export class RegistryError extends Error {}
 
+/**
+ * Parses and canonicalises a provider base URL.
+ *
+ * The old check was a regex on the raw string and a pair of `.replace` calls. Two
+ * spellings of the same endpoint (`HTTPS://API.example.com:443/v1/` and
+ * `https://api.example.com/v1`) were stored as different providers, and the loopback
+ * exception was decided on the unparsed text. Going through `URL` fixes both, trims
+ * default ports, resolves `..` segments, rejects embedded credentials and refuses a
+ * query/fragment that would be silently lost when `/chat/completions` is appended.
+ */
+export function normalizeBaseUrl(raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new RegistryError('Provider baseUrl must be an http(s) URL');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new RegistryError('Provider baseUrl must be an http(s) URL');
+  }
+  if (url.username || url.password) {
+    throw new RegistryError('Provider baseUrl must not contain credentials; store a key instead');
+  }
+  if (url.search || url.hash) {
+    throw new RegistryError('Provider baseUrl must not contain a query or fragment');
+  }
+  if (!url.hostname) throw new RegistryError('Provider baseUrl must name a host');
+  let pathname = url.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+  if (pathname === '/') pathname = '';
+  return `${url.protocol}//${url.host}${pathname}`;
+}
+
 export class ModelRegistry {
   providers = new Map<Identifier, ProviderConfig>();
   models = new Map<Identifier, ModelInfo>();
@@ -45,10 +77,11 @@ export class ModelRegistry {
     if (input.protocol !== 'openai-chat' && input.protocol !== 'anthropic-messages') {
       throw new RegistryError(`Unsupported protocol: ${String(input.protocol)}`);
     }
-    if (!/^https?:\/\//.test(input.baseUrl)) throw new RegistryError('Provider baseUrl must be an http(s) URL');
+    const baseUrl = normalizeBaseUrl(input.baseUrl);
     // A bearer token over plain HTTP on a non-loopback host is readable by anything
     // on the path. Loopback is the documented exception (Ollama, LM Studio, vLLM).
-    if (!/^https:\/\//i.test(input.baseUrl) && !isLoopback(input.baseUrl)) {
+    const loopback = isLoopback(baseUrl);
+    if (!baseUrl.startsWith('https://') && !loopback) {
       throw new RegistryError('A remote provider must use https; http is only allowed for a loopback endpoint');
     }
     if (input.local === false && input.protocol === 'openai-chat' && !input.credentialRef) {
@@ -59,11 +92,11 @@ export class ModelRegistry {
       id: `prov-${this.clock().toString(36)}-${this.providerSeq}`,
       label,
       protocol: input.protocol,
-      baseUrl: input.baseUrl.replace(/\/+$/, ''),
+      baseUrl,
       credentialRef: input.credentialRef ?? null,
       headers: input.headers ?? {},
       timeoutMs: input.timeoutMs ?? 60_000,
-      local: input.local ?? isLoopback(input.baseUrl),
+      local: input.local ?? loopback,
       createdAt: this.clock(),
     };
     this.providers.set(provider.id, provider);

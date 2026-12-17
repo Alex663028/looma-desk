@@ -4,6 +4,7 @@
 // Both are plain JSON over HTTP, so local runtimes (Ollama, LM Studio, vLLM) and
 // hosted providers (OpenAI, DeepSeek, Moonshot, OpenRouter) work with one code path.
 import { costOf, type PriceEntry } from './pricing.ts';
+import { redactSecrets } from './credentials.ts';
 import { estimateTokens } from '../util.ts';
 import type { RateWindowSource } from '../../contracts/domain.ts';
 import { parseRateLimitWindow } from './rate-headers.ts';
@@ -21,6 +22,19 @@ import { ModelError as ModelErrorClass } from './types.ts';
  * two-second windows providers do use.
  */
 export const MAX_RETRY_WAIT_MS = 5_000;
+
+/**
+ * Upper bound on the answer text a single provider response may carry.
+ *
+ * `maxTokens` is a request, not a guarantee: a misbehaving or compromised endpoint can
+ * stream chunks forever, and the old code accumulated every one into memory (and into
+ * the UI's live view) until the process died. Two million characters is well beyond
+ * any real turn while keeping the worst case bounded.
+ */
+export const MAX_RESPONSE_CHARS = 2_000_000;
+
+/** Upper bound on an SSE event waiting for its blank-line terminator. */
+const MAX_STREAM_BUFFER_CHARS = MAX_RESPONSE_CHARS * 2;
 
 /** A 429 that named a time. Reported so the host can remember and show it. */
 export interface RateLimitEvent {
@@ -280,7 +294,10 @@ export class ChatClient {
           ?? new ModelErrorClass('network', `cannot reach ${provider.label}: ${describe(e)}`, true);
       }
 
-      if (!res.ok) throw await this.mapHttpError(res, provider, request, signal, () => timedOut);
+      if (!res.ok) {
+        const secret = apiKey ?? (provider.credentialRef ? this.credentials.get(provider.credentialRef) : null);
+        throw await this.mapHttpError(res, provider, request, signal, () => timedOut, secret);
+      }
 
       if (onDelta) {
         const type = (res.headers.get('content-type') ?? '').toLowerCase();
@@ -366,6 +383,18 @@ export class ChatClient {
     let reportedIn: number | undefined;
     let reportedOut: number | undefined;
 
+    const appendText = (delta: string): void => {
+      if (text.length + delta.length > MAX_RESPONSE_CHARS) {
+        throw new ModelErrorClass(
+          'bad-response',
+          `${provider.label} response exceeded ${MAX_RESPONSE_CHARS} characters`,
+          false,
+        );
+      }
+      text += delta;
+      this.emitDelta(onDelta, delta);
+    };
+
     const handleEvent = (raw: string): boolean => {
       let eventName = '';
       const data: string[] = [];
@@ -407,8 +436,7 @@ export class ChatClient {
           if (typeof j.message?.usage?.input_tokens === 'number') reportedIn = j.message.usage.input_tokens;
         } else if (type === 'content_block_delta') {
           if (j.delta?.type === 'text_delta' && typeof j.delta.text === 'string') {
-            text += j.delta.text;
-            this.emitDelta(onDelta, j.delta.text);
+            appendText(j.delta.text);
           }
         } else if (type === 'message_delta') {
           if (j.delta?.stop_reason) finishReason = j.delta.stop_reason;
@@ -423,10 +451,7 @@ export class ChatClient {
       if (j.model) model = j.model;
       const choice = j.choices?.[0];
       const delta = choice?.delta?.content;
-      if (typeof delta === 'string' && delta) {
-        text += delta;
-        this.emitDelta(onDelta, delta);
-      }
+      if (typeof delta === 'string' && delta) appendText(delta);
       if (choice?.finish_reason) finishReason = choice.finish_reason;
       if (typeof j.usage?.prompt_tokens === 'number') reportedIn = j.usage.prompt_tokens;
       if (typeof j.usage?.completion_tokens === 'number') reportedOut = j.usage.completion_tokens;
@@ -449,9 +474,15 @@ export class ChatClient {
           }
           split = pending.indexOf('\n\n');
         }
+        if (!ended && pending.length > MAX_STREAM_BUFFER_CHARS) {
+          throw new ModelErrorClass('bad-response', `${provider.label} sent an oversized stream event`, false);
+        }
       }
       if (!ended) {
         pending += decoder.decode();
+        if (pending.length > MAX_STREAM_BUFFER_CHARS) {
+          throw new ModelErrorClass('bad-response', `${provider.label} sent an oversized stream event`, false);
+        }
         if (pending.trim()) handleEvent(pending);
       }
     } catch (e) {
@@ -498,11 +529,15 @@ export class ChatClient {
     request: ChatRequest,
     signal: AbortSignal | undefined,
     timedOut: () => boolean,
+    secret: string | null = null,
   ): Promise<ModelErrorClass> {
     let detail = '';
     try {
       const text = await res.text();
-      detail = text.slice(0, 300);
+      // Provider error bodies sometimes echo the request back — including the key
+      // that was just sent. Scrub before truncating so a secret straddling the cut
+      // is not preserved in halves, then keep a short diagnostic excerpt.
+      detail = redactSecrets(text, secret ? [secret] : []).slice(0, 300);
     } catch (e) {
       // Reading an error body is part of the same deadline. Do not turn a stalled
       // error response into an auth/network error with a misleading status.
@@ -598,6 +633,13 @@ export class ChatClient {
     if (!choice) throw new ModelErrorClass('bad-response', `${provider.label} returned no choices`, false);
     const text = choice.message?.content ?? '';
     if (!text) throw new ModelErrorClass('bad-response', `${provider.label} returned an empty message`, false);
+    if (text.length > MAX_RESPONSE_CHARS) {
+      throw new ModelErrorClass(
+        'bad-response',
+        `${provider.label} response exceeded ${MAX_RESPONSE_CHARS} characters`,
+        false,
+      );
+    }
     return {
       text,
       usage: this.usageFrom(
@@ -628,6 +670,13 @@ export class ChatClient {
     const blocks = j?.content ?? [];
     const text = blocks.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('');
     if (!text) throw new ModelErrorClass('bad-response', `${provider.label} returned no text content`, false);
+    if (text.length > MAX_RESPONSE_CHARS) {
+      throw new ModelErrorClass(
+        'bad-response',
+        `${provider.label} response exceeded ${MAX_RESPONSE_CHARS} characters`,
+        false,
+      );
+    }
     return {
       text,
       usage: this.usageFrom(

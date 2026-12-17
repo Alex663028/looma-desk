@@ -275,6 +275,22 @@ export class WebServer {
    * far below what guessing a 256-bit secret would need.
    */
   hookLimiter: PairRateLimiter;
+  /** Last time expired limiter entries were swept; see pruneHookLimiter(). */
+  private hookLimiterPrunedAt = Number.NEGATIVE_INFINITY;
+
+  /**
+   * Drops stale rate-limit keys at most once a minute.
+   *
+   * `check()` only prunes the key it looks up, so an address that stops calling
+   * would otherwise stay in both maps forever. Sweeping inside the request path
+   * avoids a background timer whose lifetime would have to be tied to the server.
+   */
+  private pruneHookLimiter(): void {
+    const now = this.host.clock();
+    if (now - this.hookLimiterPrunedAt < 60_000) return;
+    this.hookLimiterPrunedAt = now;
+    this.hookLimiter.pruneAll();
+  }
 
   constructor(host: AppHost, config: WebServerConfig) {
     this.host = host;
@@ -353,14 +369,21 @@ export class WebServer {
    * returned: the caller learns whether the round ran, not what it said.
    */
   private async handleHook(req: IncomingMessage, res: ServerResponse, triggerId: string): Promise<void> {
-    const verdict = this.hookLimiter.check(triggerId);
+    this.pruneHookLimiter();
+    // Keyed by where the request came from, not by which hook it names. Per-trigger
+    // budgets let one caller probe every id with a fresh allowance, and let any
+    // stranger exhaust a legitimate sender's budget by hammering that trigger. One
+    // source address gets one shared budget across all hooks; a real git host or
+    // automation script sends far fewer than thirty requests a minute.
+    const source = (req.socket.remoteAddress ?? 'unknown').replace(/^::ffff:/, '');
+    const verdict = this.hookLimiter.check(source);
     if (!verdict.allowed) {
       this.send(res, 429, { error: verdict.reason, retryAfterMs: verdict.retryAfterMs });
       return;
     }
     // Counted before the secret is checked, so wrong guesses consume the allowance
     // too; counting only successes would make the limit decorative for an attacker.
-    this.hookLimiter.recordAttempt(triggerId);
+    this.hookLimiter.recordAttempt(source);
 
     const auth = this.host.triggers.verifyWebhook(triggerId, hookSecret(req));
     if (!auth.ok) {

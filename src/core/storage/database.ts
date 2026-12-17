@@ -25,15 +25,66 @@ function assertTable(table: string): void {
   if (!ALLOWED_TABLES.has(table)) throw new DatabaseError(`Unknown table: ${table}`);
 }
 
+/** How long a write waits for a concurrent connection's lock before failing. */
+export const SQLITE_BUSY_TIMEOUT_MS = 5_000;
+
 export class LocalDatabase {
   db: DatabaseSync;
   path: string;
   clock: () => number;
+  private columns = new Map<string, Set<string>>();
 
   constructor(path = ':memory:', clock: () => number = () => Date.now()) {
     this.path = path;
     this.clock = clock;
     this.db = new DatabaseSync(path);
+    // Two processes briefly touching the same database (a backup, a second launch)
+    // must wait rather than fail at once with SQLITE_BUSY. WAL lets readers continue
+    // while the app is writing, which keeps the UI's reads from blocking a save.
+    this.db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
+    if (path !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL');
+  }
+
+  /** Real column names for an allow-listed table, cached after first lookup. */
+  private columnsOf(table: string): Set<string> {
+    assertTable(table);
+    let cols = this.columns.get(table);
+    if (!cols) {
+      const rows = this.db.prepare(`PRAGMA table_info("${table}")`).all();
+      cols = new Set(rows.map((r) => String(r['name'])));
+      if (cols.size === 0) throw new DatabaseError(`Unknown table: ${table}`);
+      this.columns.set(table, cols);
+    }
+    return cols;
+  }
+
+  /**
+   * Validates a `where` clause instead of trusting it.
+   *
+   * The old API interpolated the string straight into SQL because "all callers are
+   * internal". That is one refactor away from an injection: the grammar accepted here
+   * is deliberately tiny — `column op ?` clauses joined by AND, with columns read from
+   * the real schema. Values still travel as bound parameters.
+   */
+  private whereClause(table: string, where: string, params: (string | number | null)[]): string {
+    if (!where) {
+      if (params.length > 0) throw new DatabaseError('where parameters supplied without a where clause');
+      return '';
+    }
+    const allowed = this.columnsOf(table);
+    const parts = where.split(/\s+AND\s+/i);
+    const clauses: string[] = [];
+    for (const part of parts) {
+      const match = /^\s*([a-z_][a-z0-9_]*)\s*(=|!=|<>|<=|>=|<|>)\s*\?\s*$/.exec(part);
+      if (!match) throw new DatabaseError(`Unsupported where clause: ${where}`);
+      const col = match[1]!;
+      if (!allowed.has(col)) throw new DatabaseError(`Unknown column: ${table}.${col}`);
+      clauses.push(`"${col}" ${match[2]} ?`);
+    }
+    if (clauses.length !== params.length) {
+      throw new DatabaseError(`where clause expects ${clauses.length} parameter(s), got ${params.length}`);
+    }
+    return ` WHERE ${clauses.join(' AND ')}`;
   }
 
   // Applies pending migrations transactionally. Safe to call on every start.
@@ -80,12 +131,23 @@ export class LocalDatabase {
   // Document-style accessors. `data` is JSON; searchable columns go in `extra`.
   put(table: string, id: string, data: unknown, extra: Record<string, string | number | null> = {}): void {
     assertTable(table);
-    const cols = ['id', 'data', 'updated_at', ...Object.keys(extra)];
+    const allowed = this.columnsOf(table);
+    const extraCols = Object.keys(extra);
+    for (const col of extraCols) {
+      if (!/^[a-z_][a-z0-9_]*$/.test(col) || !allowed.has(col)) {
+        throw new DatabaseError(`Unknown column: ${table}.${col}`);
+      }
+      if (col === 'id' || col === 'data' || col === 'updated_at') {
+        throw new DatabaseError(`Reserved column cannot be supplied in extra: ${table}.${col}`);
+      }
+    }
+    const cols = ['id', 'data', 'updated_at', ...extraCols];
     const values: (string | number | null)[] = [id, JSON.stringify(data), this.clock(), ...Object.values(extra)];
     const placeholders = cols.map(() => '?').join(', ');
-    const updates = cols.slice(1).map((c) => `${c}=excluded.${c}`).join(', ');
+    const quoted = cols.map((c) => `"${c}"`).join(', ');
+    const updates = cols.slice(1).map((c) => `"${c}"=excluded."${c}"`).join(', ');
     this.db.prepare(
-      `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${placeholders})
+      `INSERT INTO ${table} (${quoted}) VALUES (${placeholders})
        ON CONFLICT(id) DO UPDATE SET ${updates}`,
     ).run(...values);
   }
@@ -99,18 +161,46 @@ export class LocalDatabase {
 
   list<T>(table: string, where = '', params: (string | number | null)[] = []): T[] {
     assertTable(table);
-    const sql = `SELECT data FROM ${table}${where ? ` WHERE ${where}` : ''} ORDER BY rowid`;
+    const clause = this.whereClause(table, where, params);
+    const sql = `SELECT data FROM ${table}${clause} ORDER BY rowid`;
     return this.db.prepare(sql).all(...params).map((r) => JSON.parse(String(r['data'])) as T);
   }
 
   /** Like list(), but keeps the row id — needed when the id is not inside the data. */
   entries<T>(table: string, where = '', params: (string | number | null)[] = []): { id: string; data: T }[] {
     assertTable(table);
-    const sql = `SELECT id, data FROM ${table}${where ? ` WHERE ${where}` : ''} ORDER BY rowid`;
+    const clause = this.whereClause(table, where, params);
+    const sql = `SELECT id, data FROM ${table}${clause} ORDER BY rowid`;
     return this.db.prepare(sql).all(...params).map((r) => ({
       id: String(r['id']),
       data: JSON.parse(String(r['data'])) as T,
     }));
+  }
+
+  /**
+   * Reads only the last `limit` rows (by insertion order) and returns them oldest
+   * first. Restore uses this for tables that keep a bounded window in memory, so a
+   * database left oversized by an older build is not fully decoded on startup.
+   */
+  tailEntries<T>(table: string, limit: number): { id: string; data: T }[] {
+    assertTable(table);
+    if (!Number.isInteger(limit) || limit < 0) {
+      throw new DatabaseError('tail limit must be a non-negative integer');
+    }
+    if (limit === 0) return [];
+    const sql = `SELECT id, data FROM (
+      SELECT rowid AS rid, id, data FROM ${table} ORDER BY rowid DESC LIMIT ?
+    ) ORDER BY rid`;
+    return this.db.prepare(sql).all(limit).map((r) => ({
+      id: String(r['id']),
+      data: JSON.parse(String(r['data'])) as T,
+    }));
+  }
+
+  /** Every row id in insertion order, without reading or parsing the data column. */
+  ids(table: string): string[] {
+    assertTable(table);
+    return this.db.prepare(`SELECT id FROM ${table} ORDER BY rowid`).all().map((r) => String(r['id']));
   }
 
   remove(table: string, id: string): boolean {

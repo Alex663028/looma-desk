@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ChatClient } from '../src/core/models/chat-client.ts';
+import { ChatClient, MAX_RESPONSE_CHARS } from '../src/core/models/chat-client.ts';
 import { MemoryCredentialStore } from '../src/core/models/credentials.ts';
 import { ModelRegistry } from '../src/core/models/registry.ts';
 import { GroupEngine } from '../src/core/conversation/group-engine.ts';
@@ -165,6 +165,67 @@ test('stream: an empty stream is a bad response, not an empty reply', async () =
   await assert.rejects(
     () => client.chat(provider(), REQUEST, { onDelta: () => {} }),
     (e: unknown) => (e as { code?: string }).code === 'bad-response',
+  );
+});
+
+test('stream: an endless provider is cut off at the response size limit', async () => {
+  const chunk = 'x'.repeat(800_000);
+  const event = `data: {"choices":[{"delta":{"content":"${chunk}"}}]}\n\n`;
+  const { client } = clientAccepting([sseResponse([event, event, event, event])]);
+  const deltas: string[] = [];
+  await assert.rejects(
+    () => client.chat(provider(), REQUEST, { onDelta: (d) => deltas.push(d) }),
+    (e: unknown) => {
+      assert.equal((e as { code?: string }).code, 'bad-response');
+      assert.match((e as Error).message, /exceeded/);
+      return true;
+    },
+  );
+  assert.ok(deltas.join('').length <= MAX_RESPONSE_CHARS, 'no delta past the limit is shown');
+  assert.equal(deltas.length, 2, 'only the chunks that fit were emitted');
+});
+
+test('response: an oversized non-streamed answer is refused too', async () => {
+  const { client } = clientAccepting([jsonResponse({
+    choices: [{ message: { content: 'y'.repeat(MAX_RESPONSE_CHARS + 1) }, finish_reason: 'stop' }],
+  })]);
+  await assert.rejects(
+    () => client.chat(provider(), REQUEST, { maxRetries: 0 }),
+    (e: unknown) => {
+      assert.equal((e as { code?: string }).code, 'bad-response');
+      assert.match((e as Error).message, /exceeded/);
+      return true;
+    },
+  );
+});
+
+test('errors: a provider error body cannot echo the API key back', async () => {
+  const secret = 'sk-live-secret-value-123456';
+  const creds = new MemoryCredentialStore();
+  creds.set('k', secret);
+  const client = new ChatClient({
+    credentials: creds,
+    fetchImpl: async () => new Response(JSON.stringify({
+      error: `invalid key ${secret}`,
+      authorization: `Bearer ${secret}`,
+      hint: 'sk-other-token-abcdef123456',
+    }), { status: 401, headers: { 'content-type': 'application/json' } }),
+  });
+  const registry = new ModelRegistry(() => 1000);
+  const p = registry.addProvider({
+    label: 'Fake', protocol: 'openai-chat', baseUrl: 'https://example.test/v1', credentialRef: 'k',
+  });
+  await assert.rejects(
+    () => client.chat(p, REQUEST, { maxRetries: 0 }),
+    (e: unknown) => {
+      const message = (e as Error).message;
+      assert.equal((e as { code?: string }).code, 'auth');
+      assert.ok(!message.includes(secret), 'the configured key is not in the error');
+      assert.ok(!message.includes(secret.slice(-6)), 'not even a suffix survives');
+      assert.ok(!message.includes('sk-other'), 'a token-shaped error body is scrubbed too');
+      assert.match(message, /\[redacted\]/);
+      return true;
+    },
   );
 });
 

@@ -154,6 +154,8 @@ export class MemoryService {
   sink: EventSink;
   clock: () => number;
   retention: InjectionRetention;
+  /** Per-record token cache; edit() replaces the record object, so entries age out. */
+  private tokenCache = new WeakMap<MemoryRecord, Set<string>>();
 
   constructor(
     sink: EventSink = new CollectingEventSink(),
@@ -307,7 +309,14 @@ export class MemoryService {
 
   // Relevance = keyword overlap * importance * exponential time decay.
   score(r: MemoryRecord, queryTokens: string[], ts: number, halfLife: number): number {
-    const recordTokens = new Set([...r.keywords.map((k) => k.toLowerCase()), ...tokenize(r.text)]);
+    // Tokenising a record's text on every score made a 4-scope recall re-tokenise
+    // every candidate record four times per turn. Records are replaced on edit, so
+    // the object identity is a safe cache key.
+    let recordTokens = this.tokenCache.get(r);
+    if (!recordTokens) {
+      recordTokens = new Set([...r.keywords.map((k) => k.toLowerCase()), ...tokenize(r.text)]);
+      this.tokenCache.set(r, recordTokens);
+    }
     if (queryTokens.length === 0) return r.importance;
     let overlap = 0;
     for (const t of queryTokens) if (recordTokens.has(t)) overlap += 1;
@@ -386,6 +395,9 @@ export class MemoryService {
     const scopesUsed: MemoryScope[] = [];
     let used = 0;
     const requests = Array.isArray(q.requests) ? q.requests : [];
+    // The group recall sends the same instruction text for all four scopes; tokenise
+    // each distinct query once per call instead of once per scope.
+    const queryTokenCache = new Map<string, string[]>();
 
     for (const req of requests) {
       const scopeCap = Math.min(
@@ -393,7 +405,11 @@ export class MemoryService {
         Math.max(0, budget - used),
       );
       if (scopeCap <= 0) continue;
-      const queryTokens = tokenize(req.text);
+      let queryTokens = queryTokenCache.get(req.text);
+      if (!queryTokens) {
+        queryTokens = tokenize(req.text);
+        queryTokenCache.set(req.text, queryTokens);
+      }
       const scored: ScoredRecord[] = [];
       for (const r of this.records.values()) {
         if (seen.has(r.id)) continue;

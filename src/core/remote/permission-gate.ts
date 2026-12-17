@@ -82,4 +82,22 @@ export class PermissionGate {
     const ts = this.clock();
     return (this.grants.get(deviceId) ?? []).filter((g) => g.expiresAt > ts);
   }
+
+  /**
+   * Counts live grants once across the whole gate, optionally limited to the given
+   * device ids. Expired rows are pruned during the same pass.
+   */
+  activeGrantCount(deviceIds?: ReadonlySet<Identifier>): number {
+    const ts = this.clock();
+    let total = 0;
+    for (const [deviceId, list] of this.grants) {
+      const live = list.filter((g) => g.expiresAt > ts);
+      if (live.length !== list.length) {
+        if (live.length === 0) this.grants.delete(deviceId);
+        else this.grants.set(deviceId, live);
+      }
+      if (!deviceIds || deviceIds.has(deviceId)) total += live.length;
+    }
+    return total;
+  }
 }

@@ -137,15 +137,21 @@ test('trigger: a webhook secret is stored as a digest and compared in constant t
   assert.equal(JSON.stringify(trigger).includes('secret-1'), false, 'the plaintext never reaches the record');
 
   assert.equal(s.store.verifyWebhook(trigger.id, 'secret-1').status, 200);
-  assert.equal(s.store.verifyWebhook(trigger.id, 'secret-2').status, 401);
-  assert.equal(s.store.verifyWebhook(trigger.id, '').status, 401);
-  assert.equal(s.store.verifyWebhook('nope', 'secret-1').status, 404, 'an unknown id is not a webhook');
+  const wrong = s.store.verifyWebhook(trigger.id, 'secret-2');
+  assert.equal(wrong.status, 401);
+  const missing = s.store.verifyWebhook(trigger.id, '');
+  assert.equal(missing.status, 401);
+  // The failure for an id that does not exist must be indistinguishable from a wrong
+  // secret: a different status or reason would let a caller map which hooks exist.
+  const unknown = s.store.verifyWebhook('nope', 'secret-1');
+  assert.deepEqual(unknown, wrong, 'an unknown id answers exactly like a wrong secret');
+  assert.deepEqual(missing, wrong, 'missing secret is the same verdict');
 
   s.store.update(trigger.id, { enabled: false });
-  assert.equal(s.store.verifyWebhook(trigger.id, 'secret-1').status, 403, 'switched off is refused, not run');
+  assert.equal(s.store.verifyWebhook(trigger.id, 'secret-1').status, 403, 'switched off is refused, not run after the secret matched');
   // An interval trigger has no secret to present.
   const interval = s.store.create({ groupId: 'g', prompt: 'p', kind: 'interval', intervalMs: HOUR }).trigger;
-  assert.equal(s.store.verifyWebhook(interval.id, 'secret-1').status, 404);
+  assert.deepEqual(s.store.verifyWebhook(interval.id, 'secret-1'), unknown);
 });
 
 test('trigger: switching one back on restarts the clock instead of firing for a passed window', () => {
@@ -366,7 +372,7 @@ test('webhook: the secret is the credential, and the answer carries no conversat
   } finally { await s.close(); }
 });
 
-test('webhook: a wrong, missing, unknown or switched-off caller is refused distinctly', async () => {
+test('webhook: a wrong, missing, unknown or switched-off caller is refused without an oracle', async () => {
   const s = await serve();
   try {
     const created = await s.host.dispatch(IPC_CHANNELS.triggerCreate, {
@@ -376,9 +382,17 @@ test('webhook: a wrong, missing, unknown or switched-off caller is refused disti
       method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: '{}',
     });
 
-    assert.equal((await post(created.hookPath, {})).status, 401, 'no secret at all');
-    assert.equal((await post(created.hookPath, { [HOOK_SECRET_HEADER]: 'wrong' })).status, 401);
-    assert.equal((await post('/api/hooks/trigger-nope', { [HOOK_SECRET_HEADER]: created.secret })).status, 404);
+    const missing = await post(created.hookPath, {});
+    assert.equal(missing.status, 401, 'no secret at all');
+    const wrong = await post(created.hookPath, { [HOOK_SECRET_HEADER]: 'wrong' });
+    assert.equal(wrong.status, 401);
+    const unknown = await post('/api/hooks/trigger-nope', { [HOOK_SECRET_HEADER]: created.secret });
+    assert.equal(unknown.status, 401, 'an unknown hook answers like a wrong secret');
+    const [unknownBody, wrongBody, missingBody] = await Promise.all([
+      unknown.json(), wrong.json(), missing.json(),
+    ]);
+    assert.deepEqual(unknownBody, wrongBody, 'and with the same body');
+    assert.deepEqual(missingBody, wrongBody, 'a missing secret answers with the same body too');
     // A bearer token is accepted too: that is what most senders know how to produce.
     assert.equal((await post(created.hookPath, { authorization: `Bearer ${created.secret}` })).status, 200);
 
@@ -422,6 +436,15 @@ test('webhook: repeated attempts are rate limited, and a GET is not a route', as
       method: 'POST', headers: { [HOOK_SECRET_HEADER]: created.secret, 'content-type': 'application/json' }, body: '{}',
     });
     assert.equal(limited.status, 429, 'even the right secret waits for the window');
+    // The budget belongs to the caller, not to one hook: naming a second trigger
+    // does not hand the same source a fresh allowance.
+    const second = await s.host.dispatch(IPC_CHANNELS.triggerCreate, {
+      groupId: s.groupId, prompt: 'p2', kind: 'webhook',
+    }) as { secret: string; hookPath: string };
+    const other = await fetch(`${s.base}${second.hookPath}`, {
+      method: 'POST', headers: { [HOOK_SECRET_HEADER]: second.secret, 'content-type': 'application/json' }, body: '{}',
+    });
+    assert.equal(other.status, 429, 'the limit is shared across hooks by source address');
 
     assert.equal(await (await fetch(`${s.base}${created.hookPath}`)).status, 405, 'the path exists; the method does not');
     assert.equal(await (await fetch(`${s.base}/api/hooks/`)).status, 404);

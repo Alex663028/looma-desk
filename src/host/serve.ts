@@ -19,6 +19,7 @@ import { pairingQrSvg } from './qr.ts';
 import { generateIdentity, serializeIdentity, deserializeIdentity } from '../core/remote/device-identity.ts';
 import { generateLocalToken, TOKEN_FRAGMENT_KEY } from './local-auth.ts';
 import { deriveCodec } from '../core/models/credentials.ts';
+import { acquireInstanceLock, InstanceLockError, type InstanceLock } from './instance-lock.ts';
 import { readFileSync, writeFileSync, mkdirSync, unlinkSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 
@@ -44,6 +45,18 @@ if (!existsSync(staticDir)) {
 }
 
 mkdirSync(dataDir, { recursive: true });
+
+// One process per data directory. The lock is taken before the database or any
+// credential file is touched, so a second launch exits with a clear message instead
+// of racing the first one's writes.
+let instanceLock: InstanceLock;
+try {
+  instanceLock = acquireInstanceLock(dataDir);
+} catch (e) {
+  console.error(e instanceof InstanceLockError ? e.message : `Could not lock data directory: ${e instanceof Error ? e.message : e}`);
+  process.exit(1);
+}
+process.on('exit', () => instanceLock.release());
 
 /**
  * Reads the 32-byte key that seals the credential file, creating it on first run.
@@ -262,6 +275,7 @@ async function shutdown(): Promise<void> {
   } catch (e) {
     console.error('Database close failed:', e instanceof Error ? e.message : e);
   }
+  instanceLock.release();
   // Live pairing material must not survive the process that issued it.
   for (const file of cleanupPaths) {
     try {
