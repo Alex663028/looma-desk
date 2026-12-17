@@ -4,7 +4,7 @@ import { CollectingEventSink } from '../events.ts';
 import { PairingService, type PairingChallenge } from './pairing.ts';
 import { DeviceRegistry } from './device-registry.ts';
 import { PermissionGate, type PermissionDecision } from './permission-gate.ts';
-import { AuditLog } from './audit-log.ts';
+import { AuditLog, type AuditLogOptions } from './audit-log.ts';
 import { DeviceRegistryError } from './device-registry.ts';
 import { isEd25519PublicKey } from './device-identity.ts';
 
@@ -31,6 +31,8 @@ export interface RemoteAccessConfig {
   pairingTtlMs?: number;
   sessionTtlMs?: number;
   codeFactory?: () => string;
+  /** Retention and rotation hook for the audit log. */
+  auditOptions?: AuditLogOptions;
 }
 
 // Composition root for F5. Contains no network listener in M1: it proves the
@@ -55,7 +57,7 @@ export class RemoteAccess {
     });
     this.devices = new DeviceRegistry(this.sink, this.clock);
     this.permissions = new PermissionGate(this.devices, this.clock);
-    this.audit = new AuditLog(this.clock);
+    this.audit = new AuditLog(this.clock, config.auditOptions);
     this.sessionTtlMs = config.sessionTtlMs ?? 15 * 60 * 1000;
   }
 

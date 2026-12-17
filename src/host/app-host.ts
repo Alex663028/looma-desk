@@ -24,6 +24,7 @@ import { MemoryService } from '../core/recall/memory-service.ts';
 import { BudgetLedger } from '../core/ledger/budget-ledger.ts';
 import { RemoteAccess } from '../core/remote/remote-access.ts';
 import { MAX_AUDIT_RECORDS } from '../core/remote/audit-log.ts';
+import { AuditArchive } from '../core/remote/audit-archive.ts';
 import type { PairingChallenge } from '../core/remote/pairing.ts';
 import { MOCK_PRICE, MockAgentAdapter, type AgentAdapter } from '../core/adapters/agent-adapter.ts';
 import { RoutingAgentAdapter } from '../core/adapters/routing-adapter.ts';
@@ -245,6 +246,8 @@ export class AppHost {
   toolchainDirs: string[];
   /** path of the state database, used to locate the toolchain settings file */
   dbPath: string;
+  /** JSONL archive for audit rows rotated out of the live table, or null for :memory: */
+  auditArchive: AuditArchive | null;
   bindings = new Map<Identifier, AgentModelBinding>();
   /**
    * In-flight adapter calls per agent, refcounted rather than a set.
@@ -274,6 +277,11 @@ export class AppHost {
     this.db = new LocalDatabase(config.dbPath ?? ':memory:', this.clock);
     this.db.open();
     this.dbPath = config.dbPath ?? ':memory:';
+    // Audit rows that leave the live table are appended here instead of vanishing.
+    // The archive is a file beside the database, like toolchain settings and backups.
+    this.auditArchive = this.dbPath === ':memory:'
+      ? null
+      : new AuditArchive({ filePath: join(dirname(this.dbPath), 'audit-archive.jsonl') });
     this.writer = new IncrementalWriter(this.db);
     // Remember where Node lives when PATH does not reach it. Loaded before the
     // installer so the same list is used for probing and for executing.
@@ -390,6 +398,23 @@ export class AppHost {
       clock: this.clock,
       sink: this.sink,
       codeFactory: config.pairingCodeFactory,
+      auditOptions: {
+        onRotate: (records) => {
+          if (!this.auditArchive) return;
+          try {
+            this.auditArchive.append(records);
+          } catch (e) {
+            const detail = e instanceof Error ? e.message : String(e);
+            this.recordError(`audit archive failed: ${detail}`);
+            this.log('audit archive failed', detail);
+            throw e;
+          }
+        },
+        onRotateError: (e, reason) => {
+          const detail = e instanceof Error ? e.message : String(e);
+          this.log('audit rotation failed', `${reason}: ${detail}`);
+        },
+      },
     });
     this.startedAt = this.clock();
   }

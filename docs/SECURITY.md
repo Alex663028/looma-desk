@@ -187,8 +187,11 @@ attack. Mitigations, all in `src/host/local-auth.ts`:
   malformed requests, and probes of unexposed channels. Successful challenge issuance is
   audited. If dispatch fails after authorization, the earlier row is corrected to
   denied. Oversized bodies are audited once by the outer handler. Audit details use
-  sanitized failure text rather than host filesystem or SQL detail; the log is capped
-  at 5 000 rows.
+  sanitized failure text rather than host filesystem or SQL detail. The live log keeps
+  at most 5 000 rows, and rows older than 90 days rotate out as well; rotated rows are
+  appended to `audit-archive.jsonl` beside the database (JSONL, rotated at 1 MiB, at
+  most 5 files). A failed archive write is reported in host errors without failing the
+  audited request.
 - API-looking paths never fall through to the app shell. Static routing rewrites only
   `/`, `/m` and paths below `/m/`, using path-segment boundaries: `/models.js` is an
   asset, while `/pairing.js` is not the `/pair` endpoint. Missing assets remain `404`.
@@ -310,7 +313,7 @@ around instead of crashing Chromium's singleton lock.
 | Rate limit is per address, not per account | There are no accounts; a device is the identity. Peers behind one proxy or NAT share a bucket, which fails in the safe direction |
 | The optional agent runtime is not supervised or shipped | `src/shell/lifecycle.ts` is a pure state machine, not a process supervisor. `BUNDLED_RUNTIME` deliberately rejects its placeholder version/checksum. A real artifact, build-time checksum, and start/readiness/stop probes are required before claiming runtime readiness |
 | No final packaged-window, installer, portable or physical-phone verification for the repair tree | The existing artifacts predate the source repairs. Smoke mode exits before creating a BrowserWindow and does not start or probe an agent process |
-| Audit retention is a row cap, not a policy | The log keeps the newest 5 000 rows (enough for the UI's latest-50 view) and drops older ones. A signed, exportable, time-based retention policy is still open |
+| Audit archive is not signed | Live rows rotate on a 5 000-row cap and a 90-day age limit into bounded JSONL files beside the database (`audit-archive.jsonl`, 1 MiB × 5). The archive is unkeyed and local: someone with disk access can edit or delete it, and a failed archive write is only recorded in host errors. A hash-chained or externally shipped sink is still open |
 | A remote plain-http provider is refused by design | Only loopback endpoints may use `http://`; a LAN or internet provider must present TLS. That is deliberate, not a missing feature |
 
 ## Verifying
