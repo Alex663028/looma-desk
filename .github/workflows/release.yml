@@ -120,6 +120,12 @@ jobs:
         # matches the bytes in release/.
         run: node scripts/verify-checksums.mjs --require-distributables
 
+      - name: Generate SBOM
+        # Built from pnpm-lock.yaml (with licences read from the installed tree) and
+        # published beside the artifacts. It is deliberately left out of SHA256SUMS.txt,
+        # which lists exactly the three distributables.
+        run: node scripts/sbom.mjs
+
       - name: Publish release
         if: github.event_name == 'push' || inputs.dry_run == false
         uses: softprops/action-gh-release@v2
@@ -152,10 +158,12 @@ jobs:
             | `Looma Desk-${{ steps.version.outputs.value }}-x64.exe` | NSIS installer (installs per-user, no admin needed) |
             | `Looma Desk-${{ steps.version.outputs.value }}-x64.zip` | Portable folder; extract and run |
             | `Looma Desk-${{ steps.version.outputs.value }}-portable.exe` | Single-file portable |
+            | `sbom.cdx.json` | CycloneDX 1.5 software bill of materials for the packaged dependencies |
           # Exact names only: a wildcard would publish stale versions left in release/.
           files: |
             release/Looma Desk-${{ steps.version.outputs.value }}-x64.exe
             release/Looma Desk-${{ steps.version.outputs.value }}-x64.zip
             release/Looma Desk-${{ steps.version.outputs.value }}-portable.exe
             release/SHA256SUMS.txt
+            release/sbom.cdx.json
           fail_on_unmatched_files: true

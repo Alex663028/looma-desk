@@ -43,6 +43,7 @@
     "verify": "node scripts/compliance-check.mjs && node scripts/doc-lint.mjs && node scripts/verify-runtime.mjs && node scripts/quality-gate.mjs --all --no-typecheck && node scripts/golden-journey.mjs && node --test tests/*.test.ts && tsc --noEmit -p tsconfig.base.json && tsc --noEmit -p tsconfig.renderer.json && tsc --noEmit -p tsconfig.desktop.json && tsc --noEmit -p tsconfig.electron.json && tsc --noEmit -p tsconfig.node.json && node scripts/make-icon.mjs && node scripts/verify-icon.mjs",
     "verify:source": "pnpm run verify && pnpm run build:icon && pnpm run build:ui && pnpm run build:main && pnpm run verify:bundle",
     "verify:release": "node scripts/verify-release.mjs",
+    "sbom": "node scripts/sbom.mjs",
     "verify:live": "node scripts/smoke-model-live.mjs && node scripts/smoke-remote-live.mjs && node scripts/smoke-mobile-live.mjs",
     "verify:live:real": "node scripts/smoke-model-real.mjs",
     "verify:all": "pnpm run verify:source && pnpm run verify:live"
