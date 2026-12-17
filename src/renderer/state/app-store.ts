@@ -528,10 +528,18 @@ export class AppStore {
     try {
       const r = (await this.invoke(IPC_CHANNELS.groupStream, { groupId })) as
         { agentId: Identifier; text: string } | null;
-      const next = { ...this.state.liveByGroup };
-      if (r && r.text) next[groupId] = r;
-      else delete next[groupId];
-      this.set({ liveByGroup: next });
+      const current = this.state.liveByGroup[groupId];
+      const next = r && r.text ? r : null;
+      // The poll runs every 250 ms while a round is open. When the text has not
+      // changed there is nothing to show, so skip the notification instead of
+      // re-rendering every subscriber four times a second.
+      if (next === null ? current === undefined : current?.agentId === next.agentId && current?.text === next.text) {
+        return;
+      }
+      const liveByGroup = { ...this.state.liveByGroup };
+      if (next) liveByGroup[groupId] = next;
+      else delete liveByGroup[groupId];
+      this.set({ liveByGroup });
     } catch {
       // ignored by design
     }

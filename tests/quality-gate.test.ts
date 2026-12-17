@@ -51,6 +51,13 @@ test('quality gate: analyzer counts formatting and type debt without false posit
   const anyType = `const x = value ${['as', 'any'].join(' ')};\n`;
   assert.equal(analyzeContent('src/a.ts', anyType).counts['explicit-any'], 1);
 
+  // Prose in a comment is not a type annotation, and inline code still counts.
+  // The sample text is assembled so this file does not match its own rule.
+  const prose = `// loopback is not a boundary${[':', 'any local process'].join('')}\n`;
+  assert.equal(analyzeContent('src/a.ts', prose).counts['explicit-any'], undefined);
+  const inline = `const x = value ${['as', 'any'].join(' ')}; // kept\n`;
+  assert.equal(analyzeContent('src/a.ts', inline).counts['explicit-any'], 1);
+
   const marker = `// ${['TO', 'DO'].join('')}: later\n`;
   assert.equal(analyzeContent('src/a.ts', marker).counts['todo-marker'], 1);
 

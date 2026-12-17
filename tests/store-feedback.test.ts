@@ -482,3 +482,34 @@ test('store: a grant refusal reports its reason without success follow-ups', asy
   assert.equal(store.state.notice, null);
   assert.deepEqual(calls.map((call) => call.channel), [IPC_CHANNELS.remoteGrant]);
 });
+
+test('store: polling unchanged live stream text does not notify subscribers again', async () => {
+  let live: { agentId: string; text: string } | null = null;
+  const { store } = storeWith((channel) => {
+    if (channel === IPC_CHANNELS.groupStream) return live;
+    throw new Error(`unexpected channel: ${channel}`);
+  });
+  let notifications = 0;
+  store.subscribe(() => { notifications += 1; });
+
+  await store.refreshStream('g1');
+  assert.equal(notifications, 0, 'no live text yet: nothing changed');
+
+  live = { agentId: 'a1', text: 'Hel' };
+  await store.refreshStream('g1');
+  assert.equal(notifications, 1);
+  assert.deepEqual(store.state.liveByGroup.g1, { agentId: 'a1', text: 'Hel' });
+
+  // The 250 ms poll returns the same text while the provider is quiet.
+  await store.refreshStream('g1');
+  assert.equal(notifications, 1, 'unchanged text must not re-render the app');
+
+  live = { agentId: 'a1', text: 'Hello' };
+  await store.refreshStream('g1');
+  assert.equal(notifications, 2);
+
+  live = null;
+  await store.refreshStream('g1');
+  assert.equal(notifications, 3);
+  assert.equal(store.state.liveByGroup.g1, undefined);
+});

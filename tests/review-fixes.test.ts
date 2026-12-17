@@ -149,7 +149,7 @@ test('budget: raising the limit releases the hard stop', async () => {
     ids.push(a.id);
   }
   const group = await host.dispatch(IPC_CHANNELS.groupCreate, {
-    title: 'Tight', agentIds: ids, 
+    title: 'Tight', agentIds: ids,
   }) as { id: string };
 
   // A tiny cap stops the round before any inference.

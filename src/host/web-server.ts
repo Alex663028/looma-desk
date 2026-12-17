@@ -159,6 +159,16 @@ export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
 ]);
 
 /**
+ * Channels deliberately kept off the local HTTP API, each with the reason.
+ *
+ * `LOCAL_API_CHANNELS` and this map must partition `IPC_CHANNELS`; the test in
+ * `tests/local-api-surface.test.ts` fails when a contract channel appears in neither
+ * or in both. Adding a channel therefore forces a deliberate exposure decision here
+ * rather than silently inheriting one.
+ */
+export const LOCAL_API_EXCLUSIONS: Readonly<Partial<Record<IpcChannel, string>>> = {};
+
+/**
  * Content-Security-Policy for the app shell.
  *
  * The bundle is a single script plus inline styles; nothing loads from a CDN, so

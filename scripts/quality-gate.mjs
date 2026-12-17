@@ -62,6 +62,17 @@ export function isCodeFile(rel) {
 const ANY_TYPE_RE = new RegExp('\\b(?:as|:)\\s*any\\b|<' + 'any>|\\bany\\s*\\[\\]');
 const MARKER_RE = new RegExp('\\b(?:TO' + 'DO|FIX' + 'ME)\\b');
 
+// Removes comments before a rule looks for types: prose such as
+// "loopback is not a boundary: any process" matches the `: any` shape without
+// being a type. A `//` inside a URL or string has no leading whitespace, so the
+// comment marker must be at the start of the line or after a space.
+function stripComments(line) {
+  const trimmed = line.trimStart();
+  if (trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) return '';
+  const marker = /(^|\s)\/\//.exec(line);
+  return marker ? line.slice(0, marker.index) : line;
+}
+
 export function analyzeContent(rel, text) {
   const counts = {};
   const errors = [];
@@ -79,7 +90,7 @@ export function analyzeContent(rel, text) {
     if (/@ts-(?:ignore|expect-error)\b/.test(line)) {
       counts['type-suppression'] = (counts['type-suppression'] ?? 0) + 1;
     }
-    if (ANY_TYPE_RE.test(line)) {
+    if (ANY_TYPE_RE.test(stripComments(line))) {
       counts['explicit-any'] = (counts['explicit-any'] ?? 0) + 1;
     }
     if (MARKER_RE.test(line)) {

@@ -9,7 +9,8 @@ import { request } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { WebServer, LOCAL_API_CHANNELS } from '../src/host/web-server.ts';
+import { WebServer, LOCAL_API_CHANNELS, LOCAL_API_EXCLUSIONS } from '../src/host/web-server.ts';
+import { CHANNEL_CAPABILITY } from '../src/host/secure-gateway.ts';
 import { AppHost } from '../src/host/app-host.ts';
 import { IPC_CHANNELS } from '../src/contracts/ipc.ts';
 import { readLocalToken, TOKEN_FRAGMENT_KEY } from '../src/renderer/view-model/bootstrap.ts';
@@ -166,6 +167,32 @@ test('web: the allow-list covers every channel the renderer actually calls', () 
   }
   // desktop:* channels are Electron-only and have no host dispatch.
   assert.equal(LOCAL_API_CHANNELS.has('looma:desktop.remote-start'), false);
+});
+
+test('contract: every channel has an explicit local-API and remote decision', () => {
+  // Both lists are hand-maintained security decisions. This invariant makes a new
+  // contract channel fail until someone puts it in exactly one of them, so exposure
+  // is never inherited by accident.
+  const declared = new Set<string>(Object.values(IPC_CHANNELS));
+  const exclusions = LOCAL_API_EXCLUSIONS as Record<string, string>;
+  for (const channel of declared) {
+    const exposed = LOCAL_API_CHANNELS.has(channel);
+    const excluded = Object.prototype.hasOwnProperty.call(exclusions, channel);
+    assert.notEqual(exposed, excluded,
+      `${channel} must be in exactly one of LOCAL_API_CHANNELS / LOCAL_API_EXCLUSIONS`);
+  }
+  for (const channel of LOCAL_API_CHANNELS) {
+    assert.ok(declared.has(channel), `stale LOCAL_API_CHANNELS entry: ${channel}`);
+  }
+  for (const [channel, reason] of Object.entries(exclusions)) {
+    assert.ok(declared.has(channel), `stale LOCAL_API_EXCLUSIONS entry: ${channel}`);
+    assert.ok(typeof reason === 'string' && reason.trim().length > 0,
+      `exclusion ${channel} needs a reason`);
+  }
+  // A remote capability is only meaningful for a channel the contract defines.
+  for (const channel of Object.keys(CHANNEL_CAPABILITY)) {
+    assert.ok(declared.has(channel), `CHANNEL_CAPABILITY names unknown channel: ${channel}`);
+  }
 });
 
 // --- DNS rebinding is blocked ----------------------------------------------

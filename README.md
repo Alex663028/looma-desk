@@ -367,8 +367,11 @@ persistence layer or the remote surface.
   adds a changed-file quality gate with a debt ratchet, a hidden-renderer CDP
   check and a golden end-to-end journey. The 2026-12-17 pass adds MCP tool servers,
   the task board panel and expanded memory management; 278 files are scanned by the
-  compliance gate (279 by the quality gate).
-- The source gate passes 905/905 tests and includes the quality gate, golden
+  compliance gate (280 by the quality gate). The quality gate now ignores comment
+  prose when looking for explicit `any`, a test keeps every contract channel in
+  exactly one of the local API allow-list or its explicit exclusions, and unchanged
+  live-stream polls no longer notify subscribers.
+- The source gate passes 907/907 tests and includes the quality gate, golden
   journey and new suites. The Orca-inspired capabilities above are
   implemented. `release/` currently holds artifacts built from `df9ce91` (2026-12-15),
   which predate the current source; rebuild from the clean commit containing this
