@@ -1,6 +1,6 @@
 // App metadata and the agent roster.
 import type { AppInfo } from '../../contracts/ipc.ts';
-import { IPC_CHANNELS } from '../../contracts/ipc.ts';
+import { IPC_CHANNELS, IPC_CONTRACT_VERSION } from '../../contracts/ipc.ts';
 import type { Agent, Identifier } from '../../contracts/domain.ts';
 import type { AppHost } from '../app-host.ts';
 import type { HandlerTable } from './registry.ts';
@@ -15,6 +15,7 @@ export const appHandlers: HandlerTable = {
       version: h.appVersion,
       localOnly: true,
       remoteEnabled: h.remote.enabled,
+      contractVersion: IPC_CONTRACT_VERSION,
     } satisfies AppInfo;
   },
 

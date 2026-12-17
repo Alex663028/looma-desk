@@ -28,6 +28,16 @@ import type {
   RateWindow,
 } from './domain.ts';
 
+/**
+ * Current version of the IPC contract.
+ *
+ * Bumped when an existing channel's request or response breaks compatibility or a
+ * channel is removed. Adding a new channel or an optional response field does not
+ * require a bump. Each channel records the version it was introduced in through
+ * CHANNEL_REGISTRY, so deprecations and removals have a migration window.
+ */
+export const IPC_CONTRACT_VERSION = 1;
+
 export const IPC_CHANNELS = {
   appInfo: 'looma:app.info',
   agentList: 'looma:agent.list',
@@ -163,6 +173,89 @@ export const IPC_CHANNELS = {
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
 
+/** Metadata attached to a deprecation window for one channel. */
+export interface ChannelDeprecation {
+  /** Contract version in which callers should stop using the channel. */
+  deprecatedSince: number;
+  /** Replacement channel to migrate to, when one exists. */
+  replacedBy?: IpcChannel;
+  /** Contract version in which the channel stops answering. */
+  removedIn?: number;
+  /** Short migration note for consumers. */
+  note?: string;
+}
+
+export interface ChannelDescriptor {
+  /** Wire channel string (the value of IPC_CHANNELS). */
+  readonly channel: IpcChannel;
+  /** Contract version in which this channel first appeared. */
+  readonly introducedIn: number;
+  /** Contract version the channel was deprecated in, or null while active. */
+  readonly deprecatedSince: number | null;
+  /** Replacement channel to migrate to, or null when none is named. */
+  readonly replacedBy: IpcChannel | null;
+  /** Contract version in which a deprecated channel will be removed, or null. */
+  readonly removedIn: number | null;
+  /** Free-form migration hint, or null. */
+  readonly note: string | null;
+}
+
+/**
+ * Channels with a live deprecation window. Keep this empty until a real
+ * deprecation is scheduled: every entry must name a newer version and, when the
+ * channel is replaced, the replacement must be a registered channel.
+ */
+export const CHANNEL_DEPRECATIONS: Readonly<Partial<Record<IpcChannel, ChannelDeprecation>>> = Object.freeze({});
+
+/**
+ * Builds a complete registry from IPC_CHANNELS and a deprecation table. Throws on
+ * an override that names an unknown channel or violates the version ordering, so
+ * a bad deprecation fails at import time instead of shipping a broken window.
+ */
+export function createChannelRegistry(
+  deprecations: Readonly<Partial<Record<IpcChannel, ChannelDeprecation>>> = CHANNEL_DEPRECATIONS,
+): Readonly<Record<IpcChannel, ChannelDescriptor>> {
+  const channels = Object.values(IPC_CHANNELS) as IpcChannel[];
+  const known = new Set<string>(channels);
+  for (const [channel, deprecation] of Object.entries(deprecations) as [IpcChannel, ChannelDeprecation][]) {
+    if (!known.has(channel)) throw new Error(`deprecation for unknown channel: ${channel}`);
+    if (!Number.isInteger(deprecation.deprecatedSince) || deprecation.deprecatedSince < 1) {
+      throw new Error(`invalid deprecatedSince for ${channel}`);
+    }
+    if (deprecation.deprecatedSince > IPC_CONTRACT_VERSION) {
+      throw new Error(`deprecatedSince for ${channel} is in the future`);
+    }
+    if (deprecation.removedIn !== undefined && deprecation.removedIn <= deprecation.deprecatedSince) {
+      throw new Error(`removedIn for ${channel} must be later than deprecatedSince`);
+    }
+    if (deprecation.replacedBy !== undefined && !known.has(deprecation.replacedBy)) {
+      throw new Error(`replacement for ${channel} is not a registered channel`);
+    }
+  }
+  const entries = channels.map((channel) => {
+    const deprecation = deprecations[channel];
+    const descriptor: ChannelDescriptor = Object.freeze({
+      channel,
+      introducedIn: 1,
+      deprecatedSince: deprecation?.deprecatedSince ?? null,
+      replacedBy: deprecation?.replacedBy ?? null,
+      removedIn: deprecation?.removedIn ?? null,
+      note: deprecation?.note ?? null,
+    });
+    return [channel, descriptor] as const;
+  });
+  return Object.freeze(Object.fromEntries(entries) as Record<IpcChannel, ChannelDescriptor>);
+}
+
+/** Per-channel contract metadata: introduction version and deprecation window. */
+export const CHANNEL_REGISTRY: Readonly<Record<IpcChannel, ChannelDescriptor>> = createChannelRegistry();
+
+/** Descriptor for a wire channel string, or null when it is not part of the contract. */
+export function channelDescriptor(channel: string): ChannelDescriptor | null {
+  if (!Object.prototype.hasOwnProperty.call(CHANNEL_REGISTRY, channel)) return null;
+  return CHANNEL_REGISTRY[channel as IpcChannel];
+}
+
 /**
  * Fragment key carrying the per-launch local API token.
  *
@@ -178,6 +271,8 @@ export interface AppInfo {
   version: string;
   localOnly: boolean;
   remoteEnabled: boolean;
+  /** Contract version the running host speaks; compare with IPC_CONTRACT_VERSION. */
+  contractVersion: number;
 }
 
 /** Where the toolchain was found, so a "missing npm" message is actionable. */
