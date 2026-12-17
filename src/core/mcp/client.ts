@@ -12,6 +12,7 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import { basename } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { McpCallResult, McpServerManifestFields, McpToolInfo } from '../../contracts/domain.ts';
+import { isSafeArgument } from '../agents/catalog.ts';
 
 export const MCP_PROTOCOL_VERSION = '2025-06-18';
 
@@ -35,6 +36,54 @@ export interface McpClientConfig {
   env?: Record<string, string | undefined>;
   /** stops an in-flight session (disable, remove or shutdown) */
   signal?: AbortSignal;
+  /** OS rules to apply when launching; defaults to the running platform */
+  platform?: NodeJS.Platform;
+}
+
+export interface McpSpawnInvocation {
+  command: string;
+  args: string[];
+  windowsVerbatimArguments: boolean;
+}
+
+const WINDOWS_SHIM = /\.(cmd|bat)$/i;
+
+/**
+ * Decides how a declared server is launched.
+ *
+ * On Windows an npm-installed server is usually a `.cmd` shim (npx.cmd, a package's
+ * bin wrapper), and Node refuses to spawn a `.cmd`/`.bat` directly with EINVAL since
+ * the 2024 shell-injection fix. Those go through cmd.exe with the same rule the agent
+ * installer uses: an argument cmd.exe could reinterpret (`& | < > ^ % "` and newlines)
+ * is refused before any process is created, because no quoting scheme holds for every
+ * shim. The manifest already refuses control characters; this adds the metacharacters
+ * that only matter on the cmd.exe path.
+ */
+export function resolveMcpSpawn(
+  record: Pick<McpServerManifestFields, 'command' | 'args'>,
+  platform: NodeJS.Platform = process.platform,
+  comspec?: string,
+): McpSpawnInvocation {
+  if (platform !== 'win32' || !WINDOWS_SHIM.test(record.command)) {
+    return { command: record.command, args: [...record.args], windowsVerbatimArguments: false };
+  }
+  const unsafe = [record.command, ...record.args].filter((part) => !isSafeArgument(part));
+  if (unsafe.length > 0) {
+    const shown = unsafe.map((part) => JSON.stringify(part)).join(' ');
+    throw new McpError(
+      'configuration',
+      `the MCP server command or arguments contain characters cmd.exe would interpret: ${shown}`,
+    );
+  }
+  // Each part gets its own quotes (enough for paths with spaces) and the whole line
+  // gets the one outer pair that `/s` strips. windowsVerbatimArguments stops Node
+  // from re-quoting a line that is already quoted the way cmd wants.
+  const line = [record.command, ...record.args].map((part) => `"${part}"`).join(' ');
+  return {
+    command: comspec || 'cmd.exe',
+    args: ['/d', '/s', '/c', `"${line}"`],
+    windowsVerbatimArguments: true,
+  };
 }
 
 /**
@@ -96,11 +145,15 @@ async function withSession<T>(
 ): Promise<T> {
   if (config.signal?.aborted) throw new McpError('cancelled', 'the MCP session was stopped');
   const spawnImpl = config.spawn ?? nodeSpawn;
-  const child = spawnImpl(record.command, record.args, {
+  const env = mcpEnvironment(process.env, { ...config.env, ...record.env });
+  const comspec = Object.entries(env).find(([name]) => name.toLowerCase() === 'comspec')?.[1];
+  const invocation = resolveMcpSpawn(record, config.platform, comspec);
+  const child = spawnImpl(invocation.command, invocation.args, {
     cwd: record.workdir ?? tmpdir(),
-    env: mcpEnvironment(process.env, { ...config.env, ...record.env }),
+    env,
     shell: false,
     windowsHide: true,
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const stdout = child.stdout;

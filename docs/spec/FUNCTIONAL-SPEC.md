@@ -1,6 +1,7 @@
 # Functional Specification — Looma Desk
 
-> **Status: FROZEN (v1.1, 2026-11-25).** This document is the clean-room firewall.
+> **Status: FROZEN (v1.1, 2026-11-25; v1.2 non-normative extension record appended 2026-12-17).**
+> This document is the clean-room firewall.
 > It describes **what the system must do**, never how any upstream product implements it.
 > It contains no source code, no upstream identifiers, no field names copied from any
 > reference implementation, and no UI copy from any reference implementation.
@@ -12,6 +13,10 @@
 > - v1.1 — added **F5 Remote Access** and §1 runtime-bundling note. Reason: the
 >   project owner requested phone-to-desktop remote operation as a first-class
 >   capability. No other section changed; F0–F4 remain as frozen.
+> - v1.2 — appended §11, a non-normative record of post-freeze capabilities added at
+>   the project owner's direction (MCP tool servers, work tasks, memory management and
+>   recall audit) plus three verification-map rows. Reason: the implementation gained
+>   these capabilities after v1.1; the normative text of F0–F5 is unchanged.
 
 ## 1. Purpose and scope
 
@@ -242,7 +247,73 @@ instance and operate it, **without** weakening local-first or security guarantee
 | F4 §2–§4 | M1 skeleton / M4 full | `tests/memory.test.ts` |
 | **F5 §8.1–§8.3** | **M1 skeleton / M4 full** | **`tests/remote.test.ts`** |
 | §9 cost safety | M1 | `tests/budget.test.ts` |
+| §11.1 MCP tool servers (v1.2) | post-freeze | `tests/mcp.test.ts` |
+| §11.2 Work tasks and dispatches (v1.2) | post-freeze | `tests/tasks.test.ts` |
+| §11.3 Memory management and recall audit (v1.2) | post-freeze | `tests/memory-upgrade.test.ts` |
 | Compliance gate | M0 | `scripts/compliance-check.mjs` |
+
+## 11. Post-freeze extensions (v1.2, non-normative record)
+
+These capabilities were added after the v1.1 freeze at the project owner's direction.
+They extend the product surface without changing F0–F5.
+
+### 11.1 MCP tool servers
+
+1. A user can install, enable, disable, remove and list stdio MCP (Model Context
+   Protocol) servers from a JSON manifest naming an absolute existing command, bounded
+   arguments, an optional absolute working directory, an optional environment map and a
+   bounded timeout.
+2. Installing over an existing server id is refused; an existing declaration is not
+   silently replaced.
+3. Each tool listing or call starts one short-lived child process, performs only that
+   operation, and stops the process; a disabled or removed server refuses new calls
+   immediately and aborts in-flight sessions.
+4. The child receives a filtered environment by default: secret-shaped inherited
+   variable names (key, token, secret, password, credential, auth, session id) are
+   omitted unless the manifest names them explicitly. This is a default, not a sandbox.
+5. Output is bounded per line and per session; a timeout, early exit, malformed message
+   or protocol error is reported as a displayable error.
+6. On Windows, `.cmd` and `.bat` shims are launched through `cmd.exe` with `/d /s /c`
+   and verbatim arguments; any command or argument containing characters `cmd.exe`
+   could interpret (`& | < > ^ % "` or newlines) is refused before spawning.
+7. Installed servers are validated again on restore from storage; a row that fails the
+   current manifest rules is dropped, and a missing `enabled` field is treated as off.
+
+### 11.2 Work tasks and dispatches
+
+1. A task belongs to a group, and has a title, optional detail, optional owner agent
+   and optional dependencies on other tasks on the board. A dependency that does not
+   exist or would form a cycle is refused.
+2. A task with an unfinished dependency stays pending; completing the dependency
+   releases it to ready. Only a ready task can be dispatched, and only one dispatch
+   can be active at a time.
+3. A dispatch is one attempt by one agent. Only the currently active dispatch may
+   complete or fail the task; stale, duplicated or foreign dispatch reports are
+   refused. Repeated failures block the task for a person instead of retrying forever;
+   unblocking returns it to the board. A task another task depends on cannot be removed.
+4. A task left dispatched by a crash is restored as ready with its interrupted attempt
+   closed as abandoned.
+5. Malformed create/update input (non-string title, detail, owner, group id or
+   dependency list) is rejected with a user-displayable validation error rather than
+   an internal error.
+6. The task board is persisted and exposed in a Tasks panel.
+
+### 11.3 Memory management and recall audit
+
+1. The Memory panel supports editing text, keywords, importance and expiry, deleting
+   one record, clearing a chosen scope or owner/group subset, exporting records and
+   injection logs as a versioned plain-JSON document, and paging the injection audit
+   log newest-first.
+2. Raw memory input errors (unknown scope, empty text, overlong text, malformed
+   keywords, invalid expiry) are shown verbatim by the local API; a remote device
+   cannot mutate persistent memory.
+3. Expiry is enforced automatically: expired records are hidden from retrieval and
+   pruned during host restore, at the start of every save (so the stored rows are
+   deleted in the same cycle) and at the start of each group turn's recall. The panel
+   can still filter records by active vs expired state between writes.
+4. Recall combines long-term, persona, session and shared scopes under one token
+   budget, isolates other agents and groups, and records which scopes and records were
+   injected for each turn.
 
 ---
 

@@ -5,7 +5,8 @@
 // pagination) and the hostile parts (bad lines, crashes, hangs, protocol errors).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +15,7 @@ import {
   McpManifestError,
   parseMcpManifest,
 } from '../src/core/mcp/manifest.ts';
-import { mcpEnvironment } from '../src/core/mcp/client.ts';
+import { mcpEnvironment, resolveMcpSpawn, type McpSpawn } from '../src/core/mcp/client.ts';
 import { McpError, McpRegistry } from '../src/core/mcp/registry.ts';
 import { AppHost } from '../src/host/app-host.ts';
 import { WebServer } from '../src/host/web-server.ts';
@@ -112,6 +113,127 @@ test('mcp: the inherited environment drops secret-shaped names but keeps ordinar
   assert.equal('GITHUB_TOKEN' in env, false);
   assert.equal('DB_PASSWORD' in env, false);
   assert.equal('LOOMA_TEST_SECRET' in env, false);
+});
+
+// --- launch rules -------------------------------------------------------------
+
+test('mcp: only Windows .cmd and .bat shims are routed through cmd.exe', () => {
+  const exe = resolveMcpSpawn({ command: 'C:\\Program Files\\nodejs\\node.exe', args: ['server.js', 'a b'] }, 'win32', 'C:\\Windows\\cmd.exe');
+  assert.equal(exe.command, 'C:\\Program Files\\nodejs\\node.exe');
+  assert.deepEqual(exe.args, ['server.js', 'a b']);
+  assert.equal(exe.windowsVerbatimArguments, false);
+
+  const posix = resolveMcpSpawn({ command: '/usr/bin/npx', args: ['-y', 'server'] }, 'linux');
+  assert.equal(posix.command, '/usr/bin/npx');
+  assert.deepEqual(posix.args, ['-y', 'server']);
+  assert.equal(posix.windowsVerbatimArguments, false);
+
+  // On other systems a .cmd name is just a file name; no shell is involved.
+  const linuxShim = resolveMcpSpawn({ command: '/opt/tool.cmd', args: ['a&b'] }, 'linux');
+  assert.equal(linuxShim.command, '/opt/tool.cmd');
+  assert.equal(linuxShim.windowsVerbatimArguments, false);
+
+  const shim = resolveMcpSpawn(
+    { command: 'C:\\Users\\me\\AppData\\Roaming\\npm\\mcp.cmd', args: ['server.js', '--flag', 'value with space'] },
+    'win32',
+    'C:\\Windows\\System32\\cmd.exe',
+  );
+  const line = '"C:\\Users\\me\\AppData\\Roaming\\npm\\mcp.cmd" "server.js" "--flag" "value with space"';
+  assert.equal(shim.command, 'C:\\Windows\\System32\\cmd.exe');
+  assert.deepEqual(shim.args, ['/d', '/s', '/c', `"${line}"`]);
+  assert.equal(shim.windowsVerbatimArguments, true);
+
+  const upper = resolveMcpSpawn({ command: 'C:\\Tools\\RUN.BAT', args: [] }, 'win32');
+  assert.equal(upper.command, 'cmd.exe');
+  assert.equal(upper.windowsVerbatimArguments, true);
+});
+
+test('mcp: a Windows shim refuses arguments cmd.exe could reinterpret', () => {
+  const shim = 'C:\\Users\\me\\npm\\mcp.cmd';
+  for (const bad of ['a&calc', 'a|b', 'a<b', 'a>b', 'a^b', '%PATH%', 'say "hi"', 'two\nlines', 'cr\r']) {
+    assert.throws(
+      () => resolveMcpSpawn({ command: shim, args: [bad] }, 'win32'),
+      (error: unknown) => {
+        assert.ok(error instanceof McpError);
+        assert.equal(error.code, 'configuration');
+        assert.equal(error.safeToDisplay, true);
+        assert.match(error.message, /cmd\.exe would interpret/);
+        return true;
+      },
+      `argument ${JSON.stringify(bad)} should be refused`,
+    );
+  }
+  // An unsafe value in a plain executable's args is not our business: no shell parses it.
+  const exe = resolveMcpSpawn({ command: 'C:\\Tools\\node.exe', args: ['a&b'] }, 'win32');
+  assert.deepEqual(exe.args, ['a&b']);
+});
+
+test('mcp: on Windows a real .cmd shim opens a session through cmd.exe', { skip: process.platform !== 'win32' }, async () => {
+  const dir = tempDir();
+  try {
+    copyFileSync(STUB, join(dir, 'stub.mjs'));
+    const shim = join(dir, 'stub.cmd');
+    writeFileSync(shim, `@echo off\r\n"${NODE}" "%~dp0stub.mjs" %*\r\n`);
+    const registry = new McpRegistry();
+    registry.install({ id: 'shim', command: shim, args: ['normal'] });
+    const tools = await registry.tools('shim');
+    assert.deepEqual(tools.map((tool) => tool.name), ['echo', 'fail', 'env']);
+    const result = await registry.call('shim', 'echo', { text: 'from shim' });
+    assert.equal(result.text, 'echo:from shim');
+    assert.equal(result.isError, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mcp: a finishing session does not erase the tracking set of the session that replaced it', async () => {
+  interface FakeChild extends EventEmitter {
+    stdout: EventEmitter & { setEncoding: (encoding: string) => void };
+    stderr: EventEmitter & { setEncoding: (encoding: string) => void };
+    stdin: EventEmitter & { write: (chunk: string) => boolean };
+    kill: () => boolean;
+    killed: boolean;
+  }
+  const children: FakeChild[] = [];
+  const spawn = (() => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: Object.assign(new EventEmitter(), { setEncoding: () => {} }),
+      stderr: Object.assign(new EventEmitter(), { setEncoding: () => {} }),
+      stdin: Object.assign(new EventEmitter(), { write: () => true }),
+      killed: false,
+    }) as unknown as FakeChild;
+    child.kill = () => { child.killed = true; return true; };
+    children.push(child);
+    return child;
+  }) as unknown as McpSpawn;
+
+  const registry = new McpRegistry({ spawn });
+  registry.install(stubManifest('normal', { timeoutMs: 1_000 }));
+  const first = registry.tools('stub');
+  assert.equal(children.length, 1);
+  // Disable aborts the first session and drops its set; enabling and starting a new
+  // call registers a fresh set before the aborted session's finally block runs.
+  registry.setEnabled('stub', false);
+  registry.setEnabled('stub', true);
+  const second = registry.tools('stub');
+  assert.equal(children.length, 2);
+
+  await assert.rejects(first, (error: unknown) => {
+    assert.ok(error instanceof McpError);
+    assert.equal(error.code, 'cancelled');
+    return true;
+  });
+  assert.equal(children[0]?.killed, true);
+
+  // If the first session's cleanup had deleted the map entry by key, this disable
+  // would find nothing to abort and the second call would linger until its timeout.
+  registry.setEnabled('stub', false);
+  await assert.rejects(second, (error: unknown) => {
+    assert.ok(error instanceof McpError);
+    assert.equal(error.code, 'cancelled');
+    return true;
+  });
+  assert.equal(children[1]?.killed, true);
 });
 
 // --- registry and real process ------------------------------------------------

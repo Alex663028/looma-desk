@@ -314,6 +314,72 @@ test('memory: recallFor injects every matching scope for this agent and group on
   }
 });
 
+test('memory: recallFor prunes expired records during turns', () => {
+  let t = 1_000;
+  const host = new AppHost({ dbPath: ':memory:', clock: () => t });
+  try {
+    host.memory.write({ scope: 'long-term', text: '部署窗口周二', keywords: ['部署'] });
+    const shortLived = host.memory.write({ scope: 'long-term', text: '部署临时通知', keywords: ['部署'], ttlMs: 100 });
+    assert.ok(shortLived);
+    t = 2_000;
+    const recalled = host.recallFor('a1', 'g1', '部署');
+    assert.deepEqual(recalled, ['部署窗口周二']);
+    assert.equal(host.memory.list().length, 1, 'the expired record is gone from memory, not merely hidden');
+    host.save();
+    assert.equal(host.db.count('memory_records'), 1, 'and the save that follows does not persist it');
+  } finally {
+    host.close();
+  }
+});
+
+test('memory: restore prunes expired rows and the next save deletes them from SQLite', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'looma-memory-'));
+  const dbPath = join(dir, 'state.sqlite');
+  let t = 1_000;
+  const host = new AppHost({ dbPath, clock: () => t });
+  try {
+    host.memory.write({ scope: 'long-term', text: 'kept fact', keywords: ['fact'] });
+    host.memory.write({ scope: 'session', text: 'old notice', keywords: ['notice'], ttlMs: 500 });
+    host.save();
+    assert.equal(host.db.count('memory_records'), 2);
+  } finally {
+    host.close();
+  }
+
+  const reopened = new AppHost({ dbPath, clock: () => 2_000 });
+  try {
+    assert.ok(reopened.restore() > 0);
+    assert.deepEqual(reopened.memory.list().map((record) => record.text), ['kept fact'], 'expired rows are not restored');
+    assert.equal(reopened.db.count('memory_records'), 2, 'the row is still on disk until a save rewrites the table');
+    reopened.save();
+    assert.equal(reopened.db.count('memory_records'), 1, 'adoption makes the next save remove the expired row');
+  } finally {
+    reopened.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('memory: save sweeps expired records from memory and from SQLite in the same cycle', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'looma-memory-'));
+  const dbPath = join(dir, 'state.sqlite');
+  let t = 1_000;
+  const host = new AppHost({ dbPath, clock: () => t });
+  try {
+    host.memory.write({ scope: 'long-term', text: 'kept fact', keywords: ['fact'] });
+    host.memory.write({ scope: 'session', text: 'short notice', keywords: ['notice'], ttlMs: 50 });
+    host.save();
+    assert.equal(host.db.count('memory_records'), 2, 'both records are live when written');
+
+    t = 1_100;
+    host.save();
+    assert.equal(host.memory.list().length, 1);
+    assert.equal(host.db.count('memory_records'), 1, 'save removed the expired row from disk without another mutation');
+  } finally {
+    host.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('memory: edits persist and the local HTTP API shows memory validation errors', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'looma-memory-'));
   const dbPath = join(dir, 'state.sqlite');

@@ -8,11 +8,12 @@
 // crash — follows from those two.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TaskBoard, TaskError } from '../src/core/tasks/task-board.ts';
 import { AppHost } from '../src/host/app-host.ts';
+import { WebServer } from '../src/host/web-server.ts';
 import { IPC_CHANNELS } from '../src/contracts/ipc.ts';
 import type { AgentAdapter, AgentInvocation, AgentReply } from '../src/core/adapters/agent-adapter.ts';
 
@@ -322,4 +323,101 @@ test('task: the summary counts what a person needs to see', () => {
   b.block(one.id, 'needs a decision');
   assert.deepEqual(b.summary('g'), { total: 3, ready: 1, dispatched: 0, completed: 1, blocked: 1 });
   assert.deepEqual(b.summary('other'), { total: 0, ready: 0, dispatched: 0, completed: 0, blocked: 0 });
+});
+
+test('task: malformed create and update input raises a displayable TaskError, not a TypeError', () => {
+  const b = board();
+  const cases: (() => unknown)[] = [
+    () => b.create({ groupId: 'g', title: 42 } as never),
+    () => b.create({ groupId: 'g', title: 'ok', detail: { text: 'x' } } as never),
+    () => b.create({ groupId: 'g', title: 'ok', dependsOn: 'task-1' } as never),
+    () => b.create({ groupId: 'g', title: 'ok', dependsOn: ['task-1', 7] } as never),
+    () => b.create({ groupId: 'g', title: 'ok', ownerAgentId: 99 } as never),
+    () => b.create({ groupId: 5, title: 'ok' } as never),
+  ];
+  for (const run of cases) {
+    assert.throws(run, (error: unknown) => {
+      assert.ok(error instanceof TaskError);
+      assert.equal(error.safeToDisplay, true);
+      assert.match(error.message, /must be|belongs to|list of task ids/);
+      return true;
+    });
+  }
+  assert.throws(() => b.create(undefined as never), TaskError);
+  assert.equal(b.list().length, 0, 'rejected input never creates a row');
+
+  const task = b.create({ groupId: 'g', title: 'Valid' });
+  assert.throws(() => b.update(task.id, { title: 12 } as never), TaskError);
+  assert.throws(() => b.update(task.id, { detail: false } as never), TaskError);
+  assert.throws(() => b.update(task.id, { ownerAgentId: 12 } as never), TaskError);
+  assert.throws(() => b.update(task.id, undefined as never), TaskError);
+  assert.equal(b.get(task.id)?.title, 'Valid');
+  assert.throws(() => b.dispatch(task.id, 12 as never), TaskError);
+  assert.throws(() => b.complete(task.id, undefined as never), TaskError);
+  assert.throws(() => b.fail(task.id, undefined as never), TaskError);
+  assert.throws(() => b.block(task.id, { why: 'x' } as never), TaskError);
+});
+
+test('task: the local HTTP API answers malformed task input with the message, not 500', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'looma-tasks-'));
+  const staticDir = join(dir, 'renderer');
+  mkdirSync(staticDir, { recursive: true });
+  writeFileSync(join(staticDir, 'index.html'), '<!doctype html><html><body>x</body></html>');
+  const host = new AppHost({ dbPath: ':memory:', adapter: new AnsweringAdapter() });
+  const token = 'TASKS-TEST-TOKEN';
+  const server = new WebServer(host, { staticDir, port: 0, localToken: token });
+  try {
+    const a = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'A', persona: '' }) as { id: string };
+    const b = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'B', persona: '' }) as { id: string };
+    const group = await host.dispatch(IPC_CHANNELS.groupCreate, { title: 'Room', agentIds: [a.id, b.id] }) as { id: string };
+    const task = await host.dispatch(IPC_CHANNELS.taskCreate, { groupId: group.id, title: 'Keep' }) as { id: string };
+
+    await assert.rejects(
+      host.dispatch(IPC_CHANNELS.taskCreate, { groupId: group.id, title: 42 }),
+      (error: unknown) => {
+        assert.ok(error instanceof TaskError);
+        assert.equal(error.safeToDisplay, true);
+        assert.match(error.message, /title must be a string/);
+        return true;
+      },
+    );
+    await assert.rejects(
+      host.dispatch(IPC_CHANNELS.taskCreate, { groupId: group.id, title: 'x', dependsOn: 'nope' }),
+      (error: unknown) => {
+        assert.ok(error instanceof TaskError);
+        assert.match(error.message, /list of task ids/);
+        return true;
+      },
+    );
+    await assert.rejects(
+      host.dispatch(IPC_CHANNELS.taskUpdate, { taskId: task.id, title: { nope: true } }),
+      (error: unknown) => {
+        assert.ok(error instanceof TaskError);
+        assert.match(error.message, /title must be a string/);
+        return true;
+      },
+    );
+    await assert.rejects(
+      host.dispatch(IPC_CHANNELS.taskCreate, { groupId: group.id, title: 'x', ownerAgentId: 7 }),
+      (error: unknown) => {
+        assert.ok(error instanceof TaskError);
+        assert.match(error.message, /owner must be an agent id/);
+        return true;
+      },
+    );
+
+    const addr = await server.start();
+    const res = await fetch(`http://127.0.0.1:${addr.port}/api/invoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-looma-local-token': token },
+      body: JSON.stringify({ channel: IPC_CHANNELS.taskUpdate, payload: { taskId: task.id, title: 9 } }),
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json() as { error?: string };
+    assert.match(body.error ?? '', /title must be a string/);
+    assert.equal(host.tasks.get(task.id)?.title, 'Keep', 'the rejected edit left the task untouched');
+  } finally {
+    await server.stop();
+    host.close();
+  }
 });

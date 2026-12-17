@@ -171,7 +171,11 @@ export class McpRegistry {
       return await fn(config);
     } finally {
       set.delete(controller);
-      if (set.size === 0) this.sessions.delete(serverId);
+      // Only drop the entry if it is still the set this run registered in: a disable
+      // followed by a new call can replace the set while this run is unwinding, and
+      // deleting by key would strand the new session's controller so a later disable
+      // could no longer stop it.
+      if (set.size === 0 && this.sessions.get(serverId) === set) this.sessions.delete(serverId);
     }
   }
 }

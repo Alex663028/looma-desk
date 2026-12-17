@@ -13,7 +13,8 @@ single-agent inference to interchangeable adapters.
 > package. Real model integration (any OpenAI/Anthropic-compatible endpoint), durable
 > local SQLite, and device-level remote security (Ed25519 identities, mutual
 > handshake, signed replay-proof requests). The behaviour suite covers the domain,
-> host, gateways and renderer view-models.
+> host, gateways and renderer view-models. The 2026-12-17 pass adds MCP tool servers,
+> a task board and expanded memory management.
 
 ## Run it
 
@@ -48,12 +49,14 @@ pnpm run verify            # compliance + runtime + quality gate + golden journe
 | F3 skills — parse, install, version, scope, inject | implemented + tested + UI |
 | Adapter plugins — separate process per turn, manifest contract, per-agent routing | implemented + tested + UI (management and routing; a plugin is isolated by process, not sandboxed) |
 | Agent store — install/update/remove external agent CLIs, private Node runtime | implemented + tested + UI (management only; not an inference backend) |
-| F4 memory — 4 scopes, retrieval, injection audit, forget | implemented + tested + UI |
+| F4 memory — 4 scopes, retrieval, injection audit, edit/forget/scoped clear/export, expiry pruning on restore/save/recall | implemented + tested + UI |
+| Tasks — per-group tasks with owners, dependencies, dispatch attempts, escalation and a task panel | implemented + tested + UI |
+| MCP tool servers — manifest install/enable/remove, tool listing and calls in one short-lived process, filtered env, Windows `.cmd`/`.bat` launch with metacharacter refusal | implemented + tested + UI |
 | F5 remote access — pairing, device trust, permission gate, audit, time-limited send grant | implemented + tested + UI |
 | F5 TLS gateway — Ed25519 identities, mutual handshake, signed requests, replay protection | implemented + tested |
 | Phone protocol client | implemented + tested |
 | Local persistence — SQLite, frozen migrations, durable per turn | implemented + tested |
-| Renderer UI — nine panes, draft-safe composer, cost panel | implemented + tested |
+| Renderer UI — eleven panes (including Tasks and MCP tools), draft-safe composer, cost panel | implemented + tested |
 | Electron desktop app — window, single instance, remote gateway | window title, DOM load, `window shown` and `/api/health` → 200 observed on the packaged build of the 2026-12-13 tree; sealed `LOOMA_SMOKE=1` probe and `verify:release` provenance checks pass; CI adds a hidden-renderer CDP check (`verify:cdp`) |
 | Storage runtime | requires `node:sqlite` (Node 24, the engine the package declares); confirmed in both host Node and the pinned Electron — see `EVIDENCE.md` |
 | QR pairing payload + SVG | implemented + tested |
@@ -74,7 +77,7 @@ pnpm run verify            # compliance + runtime + quality gate + golden journe
 | `scripts/quality-gate.mjs` | Changed-file quality gate and debt ratchet (`docs/quality/ratchet-baseline.json`) |
 | `scripts/golden-journey.mjs` | Canonical first-run → configuration → group round → backup journey |
 | `src/contracts/` | Domain types, events, narrow IPC contract |
-| `src/core/` | Pure-TS domain: roster, conversation, capabilities, recall, ledger, storage, remote, **models**, adapters |
+| `src/core/` | Pure-TS domain: roster, conversation, capabilities, recall, ledger, storage, remote, **models**, **mcp**, **tasks**, adapters |
 | `src/host/` | Application host, typed dispatch, SQLite persistence, web server, loopback gateway |
 | `src/renderer/` | React UI: panels, view-models, store, bridge |
 | `src/shell/` | Electron main process, lifecycle, window and runtime bundle |
@@ -199,7 +202,7 @@ shows the selected one.
 | Shortcut | Action |
 |---|---|
 | `Ctrl/⌘ K` | Command palette — search every action |
-| `Ctrl/⌘ 1…8` | Jump to a pane (`8` is the store) |
+| `Ctrl/⌘ 1…9, 0` | Jump to a pane (`8` store, `9` tasks, `0` MCP tools) |
 | `Ctrl/⌘ ,` | Open settings |
 | `Ctrl/⌘ B` | Collapse the sidebar |
 | `Ctrl/⌘ R` | Refresh everything |
@@ -362,14 +365,15 @@ persistence layer or the remote surface.
   out-of-process plugin protocol, scheduled and webhook triggers, and visible 429
   rate windows; the 2026-12-14 re-review hardened them. The 2026-12-15 follow-up
   adds a changed-file quality gate with a debt ratchet, a hidden-renderer CDP
-  check and a golden end-to-end journey. Release artifacts were last rebuilt from
-  the 2026-12-14 commit; the follow-up is source-only, with 268 files scanned by
-  the compliance gate.
-- The source gate passes 848/848 tests and includes the quality gate, golden
+  check and a golden end-to-end journey. The 2026-12-17 pass adds MCP tool servers,
+  the task board panel and expanded memory management; 278 files are scanned by the
+  compliance gate (279 by the quality gate).
+- The source gate passes 905/905 tests and includes the quality gate, golden
   journey and new suites. The Orca-inspired capabilities above are
-  implemented; `release/` was rebuilt from the 2026-12-14 commit and `verify:release`
-  passed (clean checkout, build-info matching HEAD, byte-identical zip `app.asar`,
-  bundle gate 25/25 and a 3/3 checksum manifest). The release build records its commit and tree in
+  implemented. `release/` currently holds artifacts built from `df9ce91` (2026-12-15),
+  which predate the current source; rebuild from the clean commit containing this
+  change with `pnpm run dist:release` and regenerate `release/SHA256SUMS.txt` before
+  shipping. The release build records its commit and tree in
   `dist/build-info.json`, embedded in the asar and in `resources/`; `node scripts/verify-release.mjs`
   compares that record with HEAD and proves the zip's build-info and
   `app.asar` are byte-identical to the unpacked tree. `docs/REVIEW.md` and the

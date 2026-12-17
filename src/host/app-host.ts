@@ -655,6 +655,9 @@ export class AppHost {
    * every request; records bound to another agent or group stay hidden.
    */
   recallFor(agentId: Identifier, groupId: Identifier, queryText: string): string[] {
+    // Drop expired records as turns happen so they do not accumulate in memory and
+    // on disk; the next save removes the rows the writer adopted on restore.
+    this.memory.pruneExpired();
     const query = queryText.trim() || agentId;
     const policy = { maxTokens: 160, recencyHalfLifeMs: 7 * 24 * 3600 * 1000, minScore: 0.01 };
     const { hits } = this.memory.buildInjectionAcross(
@@ -681,6 +684,11 @@ export class AppHost {
    * mutation, which is what makes a force-kill lose nothing.
    */
   save(): number {
+    // Expired records are already hidden from recall; sweeping them here means any
+    // save also removes them from memory and from SQLite, so they cannot pile up.
+    // This runs before the writer computes its diff, so the deletion is persisted in
+    // the same cycle as whatever mutation triggered this save.
+    this.memory.pruneExpired();
     // IncrementalWriter owns the transaction and swaps in the new snapshot only after
     // COMMIT. A rolled-back put/delete therefore remains pending for the next attempt
     // instead of being marked as already durable.
@@ -1115,20 +1123,23 @@ export class AppHost {
     }
     for (const list of this.engine.timelines.values()) list.sort((a, b) => a.createdAt - b.createdAt);
     for (const s of this.db.list<Skill>('skills')) { this.skills.skills.set(s.id, s); n += 1; }
-    const records = this.db.list<MemoryRecord>('memory_records');
+    const memoryRows = this.db.entries<MemoryRecord>('memory_records');
     const injectionRows = this.db.entries<ReturnType<MemoryService['export']>['injections'][number]>('injection_logs');
     const dropped = this.memory.restore({
-      records,
+      records: memoryRows.map((row) => row.data),
       injections: injectionRows.map((row) => row.data),
     });
     // Everything on disk is adopted as "live", so the first save deletes exactly the
-    // rows retention dropped. Without this the trimmed entries stayed on disk forever:
-    // the writer only removes ids it saw itself write, which never includes rows from
-    // a previous process. Kept after restore rather than in memory.restore(), because
-    // only the host knows what the store currently holds.
+    // rows retention and expiry dropped. Without this the trimmed entries stayed on
+    // disk forever: the writer only removes ids it saw itself write, which never
+    // includes rows from a previous process. Kept after restore rather than in
+    // memory.restore(), because only the host knows what the store currently holds.
     this.writer.adopt('injection_logs', injectionRows.map((row) => row.id));
+    this.writer.adopt('memory_records', memoryRows.map((row) => row.id));
     if (dropped > 0) this.log('injection log pruned', `${dropped} entries past retention`);
-    n += records.length;
+    const expired = this.memory.pruneExpired();
+    if (expired > 0) this.log('expired memories pruned', `${expired} records past expiry`);
+    n += this.memory.list().length;
     this.remote.audit.restore(this.db.list<AuditRecord>('audit_records'));
     const deviceRows = this.db.entries<ReturnType<RemoteAccess['trustedDevices']>[number]>('paired_devices');
     const discardedDevices = this.remote.devices.restore(deviceRows.map((row) => row.data));

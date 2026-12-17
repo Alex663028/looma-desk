@@ -53,8 +53,17 @@ export interface TaskSummary {
   blocked: number;
 }
 
-function clean(value: string | undefined, max: number): string {
-  return (value ?? '').trim().slice(0, max);
+function clean(value: unknown, max: number, label: string): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') throw new TaskError(`${label} must be a string`);
+  return value.trim().slice(0, max);
+}
+
+function optionalId(value: unknown, label: string): Identifier | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string') throw new TaskError(`${label} must be an agent id`);
+  return value;
 }
 
 export class TaskBoard {
@@ -71,21 +80,30 @@ export class TaskBoard {
   }
 
   create(input: CreateTaskInput): WorkTask {
-    const groupId = (input.groupId ?? '').trim();
-    if (!groupId) throw new TaskError('A task belongs to a group');
-    const title = clean(input.title, MAX_TITLE);
+    if (!input || typeof input !== 'object') throw new TaskError('Task input is required');
+    if (typeof input.groupId !== 'string' || !input.groupId.trim()) throw new TaskError('A task belongs to a group');
+    const groupId = input.groupId.trim();
+    const title = clean(input.title, MAX_TITLE, 'A task title');
     if (!title) throw new TaskError('A task needs a title');
-    const dependsOn = [...new Set((input.dependsOn ?? []).map((id) => id.trim()).filter(Boolean))];
+    if (input.dependsOn !== undefined && !Array.isArray(input.dependsOn)) {
+      throw new TaskError('Task dependencies must be a list of task ids');
+    }
+    const rawDependsOn = input.dependsOn ?? [];
+    for (const dependency of rawDependsOn) {
+      if (typeof dependency !== 'string') throw new TaskError('Task dependencies must be a list of task ids');
+    }
+    const dependsOn = [...new Set(rawDependsOn.map((id) => id.trim()).filter(Boolean))];
     for (const dependency of dependsOn) {
       if (!this.tasks.has(dependency)) throw new TaskError(`Unknown dependency: ${dependency}`);
     }
+    const ownerAgentId = optionalId(input.ownerAgentId, 'A task owner') ?? null;
     const ts = this.clock();
     const task: WorkTask = {
       id: this.idFactory('task'),
       groupId,
       title,
-      detail: clean(input.detail, MAX_DETAIL),
-      ownerAgentId: input.ownerAgentId ?? null,
+      detail: clean(input.detail, MAX_DETAIL, 'A task detail'),
+      ownerAgentId,
       status: 'pending',
       dependsOn,
       blockedReason: null,
@@ -125,15 +143,19 @@ export class TaskBoard {
   /** Edits the fields a person owns. Status changes have their own methods. */
   update(id: Identifier, patch: { title?: string; detail?: string; ownerAgentId?: Identifier | null }): WorkTask {
     const task = this.require(id);
+    if (!patch || typeof patch !== 'object') throw new TaskError('Task update is required');
     if (task.status === 'completed') throw new TaskError('A completed task cannot be edited');
     const next: WorkTask = { ...task, updatedAt: this.clock() };
     if (patch.title !== undefined) {
-      const title = clean(patch.title, MAX_TITLE);
+      const title = clean(patch.title, MAX_TITLE, 'A task title');
       if (!title) throw new TaskError('A task needs a title');
       next.title = title;
     }
-    if (patch.detail !== undefined) next.detail = clean(patch.detail, MAX_DETAIL);
-    if (patch.ownerAgentId !== undefined) next.ownerAgentId = patch.ownerAgentId;
+    if (patch.detail !== undefined) next.detail = clean(patch.detail, MAX_DETAIL, 'A task detail');
+    if (patch.ownerAgentId !== undefined) {
+      const owner = optionalId(patch.ownerAgentId, 'A task owner');
+      next.ownerAgentId = owner ?? null;
+    }
     this.tasks.set(id, next);
     return { ...next };
   }
@@ -176,8 +198,10 @@ export class TaskBoard {
    */
   dispatch(taskId: Identifier, agentId: Identifier): TaskDispatch {
     const task = this.require(taskId);
-    const owner = (agentId ?? '').trim();
-    if (!owner) throw new TaskError('A dispatch names the agent that will do the work');
+    if (typeof agentId !== 'string' || !agentId.trim()) {
+      throw new TaskError('A dispatch names the agent that will do the work');
+    }
+    const owner = agentId.trim();
     if (task.status === 'dispatched' || this.activeDispatch(taskId)) {
       throw new TaskError('This task is already dispatched');
     }
@@ -208,6 +232,7 @@ export class TaskBoard {
    */
   complete(taskId: Identifier, input: { dispatchId: Identifier; note?: string }): WorkTask {
     const task = this.require(taskId);
+    if (!input || typeof input !== 'object') throw new TaskError('A completion report is required');
     const dispatch = this.dispatches.get(input.dispatchId);
     if (!dispatch || dispatch.taskId !== taskId) throw new TaskError('That dispatch does not belong to this task');
     const active = this.activeDispatch(taskId);
@@ -216,7 +241,7 @@ export class TaskBoard {
     }
     if (task.status === 'completed') throw new TaskError('This task is already complete');
     const ts = this.clock();
-    const note = clean(input.note, MAX_NOTE) || null;
+    const note = clean(input.note, MAX_NOTE, 'A result note') || null;
     this.dispatches.set(dispatch.id, { ...dispatch, status: 'completed', endedAt: ts, note });
     const next: WorkTask = {
       ...task,
@@ -239,12 +264,13 @@ export class TaskBoard {
    */
   fail(taskId: Identifier, input: { dispatchId: Identifier; reason?: string }): WorkTask {
     const task = this.require(taskId);
+    if (!input || typeof input !== 'object') throw new TaskError('A failure report is required');
     const dispatch = this.dispatches.get(input.dispatchId);
     if (!dispatch || dispatch.taskId !== taskId) throw new TaskError('That dispatch does not belong to this task');
     const active = this.activeDispatch(taskId);
     if (!active || active.id !== dispatch.id) throw new TaskError('That dispatch is no longer the active one');
     const ts = this.clock();
-    const reason = clean(input.reason, MAX_NOTE) || 'the attempt failed';
+    const reason = clean(input.reason, MAX_NOTE, 'A failure reason') || 'the attempt failed';
     this.dispatches.set(dispatch.id, { ...dispatch, status: 'failed', endedAt: ts, note: reason });
     const attempts = this.listDispatches(taskId).filter((d) => d.status === 'failed').length;
     const exhausted = attempts >= this.maxAttempts;
@@ -265,12 +291,12 @@ export class TaskBoard {
     const ts = this.clock();
     const active = this.activeDispatch(taskId);
     if (active) {
-      this.dispatches.set(active.id, { ...active, status: 'abandoned', endedAt: ts, note: clean(reason, MAX_NOTE) || null });
+      this.dispatches.set(active.id, { ...active, status: 'abandoned', endedAt: ts, note: clean(reason, MAX_NOTE, 'A block reason') || null });
     }
     const next: WorkTask = {
       ...task,
       status: 'blocked',
-      blockedReason: clean(reason, MAX_NOTE) || 'waiting for a person',
+      blockedReason: clean(reason, MAX_NOTE, 'A block reason') || 'waiting for a person',
       updatedAt: ts,
     };
     this.tasks.set(taskId, next);
