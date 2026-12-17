@@ -57,23 +57,9 @@ import { ModelAgentAdapter } from '../core/models/model-adapter.ts';
 import { priceForModel } from '../core/models/pricing.ts';
 import type { CredentialStore, ProviderConfig } from '../core/models/types.ts';
 
-export interface HostConfig {
+/** Files, directories and persisted settings the host reads or writes. */
+export interface HostStorageConfig {
   dbPath?: string;
-  adapter?: AgentAdapter;
-  clock?: () => number;
-  appName?: string;
-  appVersion?: string;
-  pairingCodeFactory?: () => string;
-  credentials?: CredentialStore;
-  fetchImpl?: typeof fetch;
-  /** injected in tests so no real process is spawned */
-  agentInstaller?: AgentInstaller;
-  /** extra catalog entries, as JSON text; malformed input is reported, not fatal */
-  catalogDocument?: string;
-  /** path to a catalog file to read at startup */
-  catalogPath?: string;
-  /** optional diagnostic sink; the desktop shell wires this to the startup log */
-  log?: (step: string, detail?: string) => void;
   /**
    * Absolute path of the credential file. When absent, secrets live in memory only
    * and a restart requires re-entering the key. When present, they persist there.
@@ -89,6 +75,10 @@ export interface HostConfig {
   secretsCodec?: SecretsCodec;
   /** directory that owns the private runtime */
   runtimeDir?: string;
+  /** extra catalog entries, as JSON text; malformed input is reported, not fatal */
+  catalogDocument?: string;
+  /** path to a catalog file to read at startup */
+  catalogPath?: string;
   /**
    * Extra directories to search for node/npm before PATH.
    *
@@ -99,8 +89,27 @@ export interface HostConfig {
   toolchainDirs?: string[];
   /** root for per-agent worktrees; defaults to a directory beside the database */
   worktreeRoot?: string;
+}
+
+/** Dependencies and side-effect hooks injected by the shell or by tests. */
+export interface HostServiceConfig {
+  adapter?: AgentAdapter;
+  clock?: () => number;
+  pairingCodeFactory?: () => string;
+  credentials?: CredentialStore;
+  fetchImpl?: typeof fetch;
+  /** injected in tests so no real process is spawned */
+  agentInstaller?: AgentInstaller;
   /** injectable process runner for git, so tests never spawn one */
   worktreeRunner?: CommandRunner;
+}
+
+/** Identity and advisory presentation hooks. None of these affect round logic. */
+export interface HostPresentationConfig {
+  appName?: string;
+  appVersion?: string;
+  /** optional diagnostic sink; the desktop shell wires this to the startup log */
+  log?: (step: string, detail?: string) => void;
   /**
    * Presentation hook for a finished round. The desktop shell plugs the native
    * notification in here; headless runs simply leave it out. It is advisory and
@@ -108,6 +117,8 @@ export interface HostConfig {
    */
   notify?: (summary: RoundEndedSummary) => void;
 }
+
+export interface HostConfig extends HostStorageConfig, HostServiceConfig, HostPresentationConfig {}
 
 export interface HostSnapshot {
   agents: Agent[];
