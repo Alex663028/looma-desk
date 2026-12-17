@@ -32,7 +32,8 @@ test('H1a: newId is random, not a predictable counter', () => {
     }
     // Two ids drawn in the same millisecond share only prefix and timestamp; the
     // suffix is 96 bits from the CSPRNG, so it must not be numeric sequence-like.
-    const suffix = (id: string) => id.split('-').at(-1)!;
+    // The random suffix is itself base64url, which may contain `-`; take it by size.
+    const suffix = (id: string) => id.slice(-16);
     assert.notEqual(suffix(ids[0]!), String(Number(suffix(ids[0]!)) + 1));
     assert.ok(ids.slice(0, 20).every((id) => !/^\d+$/.test(suffix(id))), 'suffix is base64url, not a counter');
   } finally {
