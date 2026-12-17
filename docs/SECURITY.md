@@ -96,9 +96,12 @@ Values injected into the shell are escaped with `scriptSafe()`: `<`, `>`, `&` an
 two Unicode line separators become `\u…`. `JSON.stringify` alone does not escape `</`,
 so a value containing `</script>` would otherwise close the injected block.
 
-Error responses never echo an exception message to the caller; the detail goes to the
-server log. A message can name a file path or a SQL fragment, and the response may be
-read by any local client.
+Error responses never echo an exception message to the caller unless the error opts in
+with `safeToDisplay: true` (caller mistakes such as an invalid skill document).
+`displayableError()` in `src/host/http-util.ts` truncates that message to 400 characters,
+and `classifyError()` in `src/host/error-format.ts` emits every other failure with a
+fixed message and code. The detail goes to the server log: a message can name a file path
+or a SQL fragment, and the response may be read by any local client.
 
 ### The token and the log
 
@@ -320,5 +323,11 @@ around instead of crashing Chromium's singleton lock.
 
 ```sh
 node scripts/smoke-security-live.mjs   # token, rate limit and budget over the wire
+node scripts/doc-lint.mjs              # claims, cited paths and links still match the tree
 pnpm test                              # behaviour tests, including the above
 ```
+
+Security claims in this document are mapped to implementation files and test titles in
+`docs/security-claims.json`. `scripts/doc-lint.mjs`, also run by `pnpm run quality:all`,
+fails when a mapped section, source file, test file, test title, relative link or
+repository path named here drifts from the tree.

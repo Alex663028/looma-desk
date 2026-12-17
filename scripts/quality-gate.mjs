@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { spawnSync } from 'node:child_process';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { lintDocs } from './doc-lint.mjs';
 
 export const BASELINE_FILE = 'docs/quality/ratchet-baseline.json';
 export const RULES_FILE = 'docs/compliance/FORBIDDEN-PATTERNS.json';
@@ -442,6 +443,16 @@ export function runQualityGate(argv = process.argv.slice(2), io = console) {
     const result = runTypecheck(root, projects);
     if (!result.ok) failed = true;
     else if (projects.length > 0) io.log(`PASS  focused typecheck  ${projects.length} project(s)`);
+  }
+
+  const docsResult = lintDocs(root);
+  if (!docsResult.skipped) {
+    if (docsResult.ok) {
+      io.log(`PASS  docs lint  ${docsResult.stats.docs} docs, ${docsResult.stats.claims} security claims`);
+    } else {
+      for (const finding of docsResult.findings) io.log(`FAIL  docs lint  ${finding}`);
+      failed = true;
+    }
   }
 
   if (!failed) {

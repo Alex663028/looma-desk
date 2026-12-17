@@ -1220,7 +1220,7 @@ A real runtime artifact and probes remain a delivery gap, not a completed featur
   to `THIRD_PARTY_NOTICES.md`; the gate then passed.
 - `verify:source`, fresh packaging, strict artifact/checksum verification, the full
   clean-checkout `pnpm run verify:release` and the installer/portable boot probes are now
-  **done** for this tree (see [VERIFICATION.md](../VERIFICATION.md) § "Release artifacts
+  **done** for this tree (see [VERIFICATION.md](../../VERIFICATION.md) § "Release artifacts
   rebuilt from this tree"): the repair was committed as `5e826dd`, the three artifacts were
   rebuilt from that commit, the strict bundle/checksum gates and `sha256sum -c` pass, the
   extracted ZIP, the portable executable and a silent install → smoke → silent uninstall all

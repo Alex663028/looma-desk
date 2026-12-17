@@ -1,0 +1,148 @@
+{
+  "version": 1,
+  "description": "Maps security properties in docs/SECURITY.md to their implementation and verifying tests. Update this file when changing a mapped property or its tests.",
+  "claims": [
+    {
+      "id": "local-api-token",
+      "section": "Local API",
+      "sources": [
+        "src/host/web-server.ts",
+        "src/host/local-auth.ts"
+      ],
+      "tests": [
+        { "file": "tests/security-context.test.ts", "pattern": "auth: tokens are long, unique and URL-safe" },
+        { "file": "tests/security-context.test.ts", "pattern": "auth: comparison rejects wrong, empty and missing tokens" },
+        { "file": "tests/security-context.test.ts", "pattern": "auth: an unconfigured token refuses rather than opening up" },
+        { "file": "tests/local-api-surface.test.ts", "pattern": "web: every exposed channel refuses a request without the token" }
+      ]
+    },
+    {
+      "id": "token-in-fragment",
+      "section": "Where the token lives",
+      "sources": [
+        "src/host/web-server.ts",
+        "src/shell/startup-log.ts"
+      ],
+      "tests": [
+        { "file": "tests/local-api-surface.test.ts", "pattern": "web: an unauthenticated GET of the app shell does not contain the API token" },
+        { "file": "tests/local-api-surface.test.ts", "pattern": "web: the token delivered in a URL fragment is readable by the renderer" },
+        { "file": "tests/local-api-surface.test.ts", "pattern": "web: a tokenised URL is redacted before it can be logged" }
+      ]
+    },
+    {
+      "id": "origin-validation",
+      "section": "Origin validation",
+      "sources": [
+        "src/host/web-server.ts"
+      ],
+      "tests": [
+        { "file": "tests/local-api-surface.test.ts", "pattern": "web: a request whose Host is not this server is refused" },
+        { "file": "tests/local-api-surface.test.ts", "pattern": "web: an API call from a foreign Origin is refused despite a valid token" }
+      ]
+    },
+    {
+      "id": "local-api-surface",
+      "section": "Surface",
+      "sources": [
+        "src/host/web-server.ts"
+      ],
+      "tests": [
+        { "file": "tests/local-api-surface.test.ts", "pattern": "web: a channel outside the allow-list is refused even with a valid token" },
+        { "file": "tests/local-api-surface.test.ts", "pattern": "contract: every channel has an explicit local-API and remote decision" }
+      ]
+    },
+    {
+      "id": "response-hygiene",
+      "section": "Response hygiene",
+      "sources": [
+        "src/host/web-server.ts",
+        "src/host/error-format.ts",
+        "src/host/http-util.ts"
+      ],
+      "tests": [
+        { "file": "tests/local-api-surface.test.ts", "pattern": "web: responses carry a content security policy and nosec" },
+        { "file": "tests/local-api-surface.test.ts", "pattern": "web: a failing dispatch does not echo internal detail to the caller" },
+        { "file": "tests/local-api-surface.test.ts", "pattern": "web: an invalid skill document reports the precise reason, not a generic failure" },
+        { "file": "tests/local-api-surface.test.ts", "pattern": "web: a startup notice containing a closing script tag is escaped" }
+      ]
+    },
+    {
+      "id": "pairing-limits",
+      "section": "Pairing",
+      "sources": [
+        "src/host/local-auth.ts"
+      ],
+      "tests": [
+        { "file": "tests/security-context.test.ts", "pattern": "pairing: five failures in a minute lock the client out" },
+        { "file": "tests/local-api-surface.test.ts", "pattern": "pairing: codes are 8 symbols from a confusion-free alphabet" },
+        { "file": "tests/local-api-surface.test.ts", "pattern": "pairing: issuing a new code prunes the replaced and consumed ones" }
+      ]
+    },
+    {
+      "id": "remote-requests",
+      "section": "Remote requests",
+      "sources": [
+        "src/host/secure-gateway.ts",
+        "src/core/remote/remote-access.ts"
+      ],
+      "tests": [
+        { "file": "tests/secure-gateway.test.ts", "pattern": "handshake: a client that proves its key is accepted exactly once" },
+        { "file": "tests/secure-gateway.test.ts", "pattern": "signed requests: an identical request cannot be replayed" },
+        { "file": "tests/secure-gateway.test.ts", "pattern": "gateway: an unsigned request is refused even with a valid session" },
+        { "file": "tests/secure-gateway.test.ts", "pattern": "gateway: budget updates require approval.resolve, not merely group.send" }
+      ]
+    },
+    {
+      "id": "remote-audit-rotation",
+      "section": "Remote requests",
+      "sources": [
+        "src/core/remote/audit-log.ts",
+        "src/core/remote/audit-archive.ts",
+        "src/host/app-host.ts"
+      ],
+      "tests": [
+        { "file": "tests/remote.test.ts", "pattern": "F5: every remote action appears in the exported audit log" },
+        { "file": "tests/audit-archive.test.ts", "pattern": "audit log archives overflow by capacity without dropping it on the floor" },
+        { "file": "tests/audit-archive.test.ts", "pattern": "host rotates audit rows into a JSONL archive beside the database" }
+      ]
+    },
+    {
+      "id": "context-budget",
+      "section": "Context budget",
+      "sources": [
+        "src/core/conversation/context-budget.ts"
+      ],
+      "tests": [
+        { "file": "tests/security-context.test.ts", "pattern": "context: an overlong history is trimmed from the oldest end" },
+        { "file": "tests/security-context.test.ts", "pattern": "context: the recent floor survives even when it alone exceeds the budget" },
+        { "file": "tests/security-context.test.ts", "pattern": "context: trimmed history is summarized instead of silently vanishing" }
+      ]
+    },
+    {
+      "id": "secrets",
+      "section": "Secrets",
+      "sources": [
+        "src/core/models/credentials.ts",
+        "src/host/app-host.ts"
+      ],
+      "tests": [
+        { "file": "tests/credentials.test.ts", "pattern": "credentials: sealed values round-trip and never contain the secret" },
+        { "file": "tests/credentials.test.ts", "pattern": "credentials: the file is written with an owner-only mode where the OS honours it" },
+        { "file": "tests/credentials.test.ts", "pattern": "credentials: redactSecrets never keeps fragments of a secret" }
+      ]
+    },
+    {
+      "id": "backup-export",
+      "section": "Backup and export",
+      "sources": [
+        "src/host/backup.ts"
+      ],
+      "tests": [
+        { "file": "tests/backup.test.ts", "pattern": "backup: a provider header map is never exported" },
+        { "file": "tests/backup.test.ts", "pattern": "backup: credentials inside a provider URL are stripped" },
+        { "file": "tests/backup.test.ts", "pattern": "backup: no credential file or key material is reachable from the archive" },
+        { "file": "tests/backup.test.ts", "pattern": "export: no remote device can pull the whole dataset" }
+      ]
+    }
+  ]
+}
