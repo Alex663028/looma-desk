@@ -3,7 +3,8 @@
 // The main process is compiled to CommonJS (see tsconfig.electron.json), which is
 // the loader Electron fully supports for process APIs. Under CommonJS the API comes
 // from the plain `electron` specifier; the `electron/main` subpath is ESM-only.
-import { app, BrowserWindow, Tray, Menu, nativeImage, shell, dialog, safeStorage, Notification } from 'electron';
+import { app, BrowserWindow, shell, dialog, safeStorage, Notification } from 'electron';
+import type { Tray } from 'electron';
 import { dirname, join } from 'node:path';
 import { mkdirSync, existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { AppHost, type RemoteController } from '../host/app-host.ts';
@@ -12,6 +13,7 @@ import { shouldNotify, formatRoundNotice } from '../core/notifications/policy.ts
 import { WebServer } from '../host/web-server.ts';
 import type { SecureGateway } from '../host/secure-gateway.ts';
 import { createRemoteController } from './remote-controller.ts';
+import { trayFor, trayIconPath } from './tray.ts';
 import { networkInterfaces } from 'node:os';
 import { prepareStartup, reportFatal, alreadyRunningMessage } from './bootstrap-main.ts';
 import { appendSmokeTraceLine } from './smoke-trace.ts';
@@ -547,37 +549,6 @@ function applySandboxPolicy(policy: SandboxPolicy): void {
   app.commandLine.appendSwitch('disable-gpu-sandbox');
 }
 
-function trayIconPath(): string | null {
-  // The packaged app carries the icon beside its resources; in development it comes
-  // from build/.
-  const candidates = app.isPackaged
-    ? [join(process.resourcesPath, 'icon.png')]
-    : [join(app.getAppPath(), 'build', 'icon.png')];
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return null;
-}
-
-function trayFor(context: AppContext): Tray {
-  // An invisible tray is worse than no tray: it hides the app with no way back. Use
-  // the real icon, and if it is missing let the caller skip the tray entirely.
-  const iconPath = trayIconPath();
-  if (!iconPath) throw new Error('no tray icon available');
-  const image = nativeImage.createFromPath(iconPath);
-  if (image.isEmpty()) throw new Error(`tray icon could not be read: ${iconPath}`);
-  // 16px renders crisply in the Windows notification area.
-  const tray = new Tray(image.resize({ width: 16, height: 16 }));
-  tray.setToolTip('Looma Desk');
-  tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Open Looma Desk', click: () => { context.window?.show(); } },
-    { type: 'separator' },
-    { label: 'Quit', click: () => { app.quit(); } },
-  ]));
-  tray.on('click', () => { context.window?.show(); });
-  return tray;
-}
-
 /**
  * Wires the host's remote controller to the desktop gateway implementation.
  *
@@ -735,7 +706,15 @@ export async function bootstrap(): Promise<void> {
   // it stays off unless asked for with LOOMA_TRAY=1.
   if (process.env['LOOMA_TRAY'] === '1') {
     try {
-      ctx.tray = trayFor(ctx);
+      ctx.tray = trayFor({
+        iconPath: trayIconPath({
+          isPackaged: app.isPackaged,
+          resourcesPath: process.resourcesPath,
+          appPath: app.getAppPath(),
+        }),
+        onOpen: () => { ctx?.window?.show(); },
+        onQuit: () => { app.quit(); },
+      });
       note('tray created');
     } catch (e) {
       note('tray failed', e instanceof Error ? e.message : String(e));
