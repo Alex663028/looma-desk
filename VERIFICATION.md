@@ -26,11 +26,19 @@ version they ran on.
   343 compliance files).
 - Source and tags pushed to the private GitHub repository `Alex663028/looma-desk`;
   release artifacts stay local (unsigned, not uploaded as a GitHub Release).
-- The first CI run on GitHub's Windows runner failed six installer tests because the
-  runner exports `npm_config_prefix=C://npm//prefix` and the tests constructed
-  `AgentInstaller` without an `env`, so the preview line legitimately gained
-  `--prefix=...`. Those tests now pass `env: {}` (hermetic); re-verified locally with
-  the same variable injected (127/127 in the five affected files).
+- The first CI runs on the new remote exposed three environment assumptions that local
+  runs had hidden, each fixed and re-verified by CI:
+  - six installer tests failed because GitHub's Windows runner exports
+    `npm_config_prefix=C:\npm\prefix` and the tests constructed `AgentInstaller`
+    without an `env`, so the preview line legitimately gained `--prefix=...`; those
+    tests now pass `env: {}` (hermetic; 127/127 locally with the variable injected);
+  - `verify:icon` ran before `build:icon` on a fresh checkout (`build/` is gitignored),
+    so the Icon step now follows Build in `.github/workflows/ci.yml`;
+  - the `package` job failed because Electron 45 downloads its binary lazily on first
+    `require()` and electron-builder expects `node_modules/electron/dist` to exist; the
+    four `dist*` scripts now run electron's idempotent `install.js` after `clean:release`.
+- CI run `50623766801` on `c69398d` is green: `verify` (Windows), `package` (Windows,
+  `dist:dir` + bundle gate), `cross-platform` (ubuntu-latest and macos-latest).
 
 | Check | Command | Result |
 |---|---|---|
