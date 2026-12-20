@@ -26,6 +26,11 @@ version they ran on.
   343 compliance files).
 - Source and tags pushed to the private GitHub repository `Alex663028/looma-desk`;
   release artifacts stay local (unsigned, not uploaded as a GitHub Release).
+- The first CI run on GitHub's Windows runner failed six installer tests because the
+  runner exports `npm_config_prefix=C://npm//prefix` and the tests constructed
+  `AgentInstaller` without an `env`, so the preview line legitimately gained
+  `--prefix=...`. Those tests now pass `env: {}` (hermetic); re-verified locally with
+  the same variable injected (127/127 in the five affected files).
 
 | Check | Command | Result |
 |---|---|---|

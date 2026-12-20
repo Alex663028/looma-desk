@@ -452,7 +452,7 @@ test('installer: a successful install reports the version it found', async () =>
     if (command === 'npm' && command === 'npm') return { code: 0, stdout: '10.0.0' };
     return { code: 0, stdout: '1.2.3' };
   });
-  const installer = new AgentInstaller({ runner, catalog: [pkg()], platform: 'linux' });
+  const installer = new AgentInstaller({ runner, catalog: [pkg()], platform: 'linux', env: {} });
   const outcome = await installer.install('test');
   assert.equal(outcome.ok, true);
   assert.equal(outcome.version, '1.2.3');

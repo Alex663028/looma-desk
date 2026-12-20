@@ -236,7 +236,7 @@ test('installer: an unreadable prefix answer falls back to npm default rather th
     if (command === 'npm' && args[0] === 'prefix') return { code: 0, stdout: 'not a path\n' };
     return { code: 0, stdout: '' };
   });
-  const installer = new AgentInstaller({ runner, catalog: [pkg()], platform: 'linux' });
+  const installer = new AgentInstaller({ runner, catalog: [pkg()], platform: 'linux', env: {} });
   const outcome = await installer.install('test');
   assert.equal(outcome.command, 'npm install --global test-cli');
 });

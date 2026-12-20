@@ -40,7 +40,7 @@ function fakeRunner(): CommandRunner {
 }
 
 test('agents channels: preflight, plan, install, update and remove pass through the host', async () => {
-  const installer = new AgentInstaller({ runner: fakeRunner(), catalog: [testPkg] });
+  const installer = new AgentInstaller({ runner: fakeRunner(), catalog: [testPkg], env: {} });
   const h = new AppHost({ dbPath: ':memory:', agentInstaller: installer });
   try {
     const listed = await h.dispatch(IPC_CHANNELS.agentCatalogList, undefined) as { entries: { id: string }[] };

@@ -212,7 +212,7 @@ test('installer: install runs the exact command it previewed', async () => {
     'install --global': { code: 0 },
     '--version': { stdout: '2.0.0' },
   });
-  const installer = new AgentInstaller({ runner, catalog: [pkg()] });
+  const installer = new AgentInstaller({ runner, catalog: [pkg()], env: {} });
   const outcome = await installer.install('test');
   assert.equal(outcome.ok, true);
   assert.equal(outcome.command, 'npm install --global test-cli');
@@ -251,7 +251,7 @@ test('installer: an unknown id is refused without running anything', async () =>
 
 test('installer: remove runs the uninstall command', async () => {
   const runner = scriptedRunner({ 'uninstall --global': { code: 0 } });
-  const installer = new AgentInstaller({ runner, catalog: [pkg()] });
+  const installer = new AgentInstaller({ runner, catalog: [pkg()], env: {} });
   const outcome = await installer.remove('test');
   assert.equal(outcome.ok, true);
   // Detection probes the managers first, so find the uninstall rather than assuming

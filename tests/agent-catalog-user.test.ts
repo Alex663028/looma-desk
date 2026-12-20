@@ -245,7 +245,7 @@ test('host: the catalog list channel reports state without running an installer'
 });
 
 test('host: the plan channel returns the exact command without executing it', async () => {
-  const host = new AppHost({ agentInstaller: new AgentInstaller({ runner: noopRunner }) });
+  const host = new AppHost({ agentInstaller: new AgentInstaller({ runner: noopRunner, env: {} }) });
   const plan = await host.dispatch(IPC_CHANNELS.agentCatalogPlan, { id: 'claude-code' }) as {
     install: string; uninstall: string; check: string; needsConfirmation: boolean;
   };
