@@ -117,11 +117,12 @@ jobs:
       - name: Golden journey
         run: pnpm run verify:golden
 
-      - name: Icon
-        run: pnpm run verify:icon
-
       - name: Build (ui, main, icon)
         run: pnpm run build:icon && pnpm run build:ui && pnpm run build:main
+
+      - name: Icon
+        # build/ is gitignored, so the icon has to be generated before it is verified.
+        run: pnpm run verify:icon
 
       - name: Desktop bundle integrity
         run: pnpm run verify:bundle
