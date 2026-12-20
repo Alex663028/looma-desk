@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
 import {
   splitPath, locateCommand, resolveCommand, npmGlobalCandidates, nodeInstallCandidates,
   joinFor, pathSeparatorFor,
@@ -369,6 +371,30 @@ test('lock: the holder is reported for diagnostics', async () => {
   release();
   await held;
   assert.equal(lock.holder('a'), null);
+});
+
+test('lock: a waiting caller still times out when nothing else keeps the process alive', () => {
+  // Regression: the wait timer used to be unref()'d, so a queued caller had no
+  // referenced handle of its own. Node could then drain the event loop and exit
+  // before the timer fired, and the caller never saw LockTimeoutError. Run the
+  // scenario in a child process because the test runner itself keeps handles open.
+  const root = resolve(import.meta.dirname, '..');
+  const script = [
+    "import { PackageLock } from './src/core/agents/package-lock.ts';",
+    "const lock = new PackageLock({ timeoutMs: 50 });",
+    "void lock.run('a', 'install', () => new Promise(() => {}));",
+    "try {",
+    "  await lock.run('a', 'remove', () => Promise.resolve());",
+    "  console.log('NO_TIMEOUT');",
+    "} catch (error) {",
+    "  console.log('TIMEOUT:' + error.name);",
+    "}",
+  ].join('\n');
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: root, encoding: 'utf8', timeout: 10_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /TIMEOUT:LockTimeoutError/);
 });
 
 // --- installer integration ---------------------------------------------------

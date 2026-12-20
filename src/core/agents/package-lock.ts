@@ -64,8 +64,13 @@ export class PackageLock {
         if (queue.length === 0) this.waiting.delete(key);
         reject(new LockTimeoutError(key, this.clock() - started));
       }, this.timeoutMs);
-      // A pending install must not keep the process alive on its own.
-      if (typeof timer.unref === 'function') timer.unref();
+      // Keep the timer referenced: while a caller is queued on the lock, this timer
+      // is the only thing that can settle its promise. An unref'd timer lets the
+      // event loop drain first, so the process can exit with the caller still
+      // waiting instead of reporting LockTimeoutError (observed as cancelled tests
+      // under Node 22). The holder's own work keeps the process alive while the
+      // lock is legitimately held; the timer is cleared as soon as the lock is
+      // handed over or the caller times out.
 
       const waiter: Waiter = { resolve, reject, timer };
       const queue = this.waiting.get(key) ?? [];
