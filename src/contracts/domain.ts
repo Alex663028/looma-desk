@@ -4,6 +4,13 @@ export type Identifier = string;
 export type Timestamp = number;
 export type Milliseconds = number;
 
+/**
+ * Version reported by the headless host and the MCP client. The packaged desktop shell
+ * reads it from package.json through Electron instead; a test keeps the two in step so
+ * a release cannot ship two different answers to "which version is this?".
+ */
+export const APP_VERSION = '0.5.1';
+
 export type AgentState =
   | 'idle'
   | 'running'

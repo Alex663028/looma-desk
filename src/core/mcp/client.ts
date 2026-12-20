@@ -12,6 +12,7 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import { basename } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { McpCallResult, McpServerManifestFields, McpToolInfo } from '../../contracts/domain.ts';
+import { APP_VERSION } from '../../contracts/domain.ts';
 import { isSafeArgument } from '../agents/catalog.ts';
 
 export const MCP_PROTOCOL_VERSION = '2025-06-18';
@@ -338,7 +339,7 @@ async function handshake(session: McpSession): Promise<void> {
   const result = await session.request('initialize', {
     protocolVersion: MCP_PROTOCOL_VERSION,
     capabilities: {},
-    clientInfo: { name: 'looma-desk', version: '0.5.0' },
+    clientInfo: { name: 'looma-desk', version: APP_VERSION },
   });
   if (!isPlainObject(result)) {
     throw new McpError('bad-response', 'the MCP server returned an invalid initialize result');

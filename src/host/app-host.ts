@@ -12,6 +12,7 @@ import type {
   Identifier,
   AgentModelBinding,
 } from '../contracts/domain.ts';
+import { APP_VERSION } from '../contracts/domain.ts';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { IpcChannel, ToolchainStatus } from '../contracts/ipc.ts';
@@ -246,7 +247,7 @@ export class AppHost {
   constructor(config: HostConfig = {}) {
     this.clock = config.clock ?? now;
     this.appName = config.appName ?? 'Looma Desk';
-    this.appVersion = config.appVersion ?? '0.5.0';
+    this.appVersion = config.appVersion ?? APP_VERSION;
     this.db = new LocalDatabase(config.dbPath ?? ':memory:', this.clock);
     this.db.open();
     this.dbPath = config.dbPath ?? ':memory:';

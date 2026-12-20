@@ -8,6 +8,7 @@
 // `node:sqlite` before `app-host.ts` (which needs it) is even linked.
 import './preflight.ts';
 import { setCoreLocale } from '../core/i18n.ts';
+import { APP_VERSION } from '../contracts/domain.ts';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -101,7 +102,7 @@ if (credentialSetup) {
 
 const host = new AppHost({
   dbPath,
-  appVersion: '0.5.0',
+  appVersion: APP_VERSION,
   // A private runtime beside the database, matching the desktop shell.
   runtimeDir: join(dirname(dbPath), 'runtime'),
   catalogPath: join(dirname(dbPath), 'agent-catalog.json'),

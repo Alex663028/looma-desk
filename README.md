@@ -293,7 +293,7 @@ Two GitHub Actions workflows do this automatically:
 To cut a release:
 
 ```bash
-git tag v0.5.0 && git push origin v0.5.0
+git tag v0.5.1 && git push origin v0.5.1
 ```
 
 Both workflows run on `windows-latest`, not Linux: the test suite contains

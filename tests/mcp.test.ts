@@ -173,7 +173,11 @@ test('mcp: on Windows a real .cmd shim opens a session through cmd.exe', { skip:
   try {
     copyFileSync(STUB, join(dir, 'stub.mjs'));
     const shim = join(dir, 'stub.cmd');
-    writeFileSync(shim, `@echo off\r\n"${NODE}" "%~dp0stub.mjs" %*\r\n`);
+    // cmd.exe reads a batch file in the console's OEM code page, so a UTF-8 path that
+    // contains non-ASCII characters (a Node install under `C:\Users\张三\...`) is
+    // mangled before the executable is even started. Switching to UTF-8 on the first
+    // line makes the rest of the file readable on every Windows locale.
+    writeFileSync(shim, `@echo off\r\nchcp 65001 >nul\r\n"${NODE}" "%~dp0stub.mjs" %*\r\n`);
     const registry = new McpRegistry();
     registry.install({ id: 'shim', command: shim, args: ['normal'] });
     const tools = await registry.tools('shim');
