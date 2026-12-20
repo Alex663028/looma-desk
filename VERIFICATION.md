@@ -37,8 +37,12 @@ version they ran on.
   - the `package` job failed because Electron 45 downloads its binary lazily on first
     `require()` and electron-builder expects `node_modules/electron/dist` to exist; the
     four `dist*` scripts now run electron's idempotent `install.js` after `clean:release`.
-- CI run `50623766801` on `c69398d` is green: `verify` (Windows), `package` (Windows,
-  `dist:dir` + bundle gate), `cross-platform` (ubuntu-latest and macos-latest).
+  - the Release workflow built all three artifacts but electron-builder then attempted
+    its own implicit publish on the tag and failed without `GH_TOKEN`; the four `dist*`
+    scripts now pass `--publish never`, leaving publishing to the workflow's own
+    `softprops/action-gh-release` step.
+- CI (`verify`, `package`, `cross-platform` on ubuntu-latest and macos-latest) and the
+  Release workflow both pass on the `v0.5.3` tag commit.
 
 | Check | Command | Result |
 |---|---|---|
