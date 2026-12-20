@@ -156,7 +156,9 @@ test('store: saving toolchain dirs reports the host answer, including clearing',
 
   await store.setToolchainDirs([]);
 
-  assert.ok(calls.some((c) => c.channel === IPC_CHANNELS.toolchainSetDirs && (c.payload as { dirs: string[] }).dirs.length === 0), 'an empty list is sent, not skipped');
+  const sentEmpty = calls.some((c) => c.channel === IPC_CHANNELS.toolchainSetDirs
+    && (c.payload as { dirs: string[] }).dirs.length === 0);
+  assert.ok(sentEmpty, 'an empty list is sent, not skipped');
   assert.equal(store.state.toolchainBusy, false, 'the busy flag must clear');
   assert.deepEqual(store.state.toolchain?.dirs, [], 'the saved list is cleared');
   assert.equal(store.state.catalogResult?.id, 'toolchain', 'the outcome is shown');

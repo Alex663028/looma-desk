@@ -22,7 +22,7 @@ import { extname, join, normalize } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { IpcChannel } from '../contracts/ipc.ts';
 import { IPC_CHANNELS } from '../contracts/ipc.ts';
-import { HostError, type AppHost } from './app-host.ts';
+import type { AppHost } from './app-host.ts';
 import { ERROR_CODES, classifyError, errorBody, errorCodeForStatus } from './error-format.ts';
 import { authorizeLocalRequest, PairRateLimiter, TOKEN_HEADER } from './local-auth.ts';
 import { BodyTooLargeError, isInsideDir, readJsonBody } from './http-util.ts';
@@ -559,9 +559,9 @@ export class WebServer {
       this.send(res, 404, errorBody(ERROR_CODES.NOT_FOUND, 'not found'));
     } catch (e) {
       const classified = classifyError(e, {
-        // HostError and JSON parse errors are expected caller mistakes whose own
-        // message stays in the log; known domain validation errors take the same path.
-        isRequestError: (error) => error instanceof HostError || error instanceof SyntaxError,
+        // JSON parse errors are caller mistakes whose own message stays in the log;
+        // HostError and known domain validation errors are classified centrally.
+        isRequestError: (error) => error instanceof SyntaxError,
       });
       if (classified.code === ERROR_CODES.PAYLOAD_TOO_LARGE) {
         // Answer first, then drop the socket: leaving it open lets the client keep

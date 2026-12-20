@@ -468,7 +468,13 @@ body {
 .chart__axis { stroke: var(--border-default); stroke-width: 1; }
 .chart__label { fill: var(--text-tertiary); font-size: var(--text-2xs); font-family: var(--font-mono); }
 .chart__legend { display: flex; gap: var(--space-4); font-size: var(--text-xs); color: var(--text-tertiary); }
-.chart__swatch { display: inline-block; width: var(--chart-swatch-size); height: var(--chart-swatch-size); border-radius: var(--radius-xs); margin-right: var(--space-1); }
+.chart__swatch {
+  display: inline-block;
+  width: var(--chart-swatch-size);
+  height: var(--chart-swatch-size);
+  border-radius: var(--radius-xs);
+  margin-right: var(--space-1);
+}
 
 /* ==== stats ================================================================ */
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(var(--stat-min), 1fr)); gap: var(--space-4); margin: 0; }

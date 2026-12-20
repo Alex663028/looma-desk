@@ -10,8 +10,10 @@ import {
   classifyError,
   errorBody,
   errorCodeForStatus,
+  isKnownRequestError,
 } from '../src/host/error-format.ts';
 import { PersistenceError } from '../src/host/persistence-error.ts';
+import { HostError } from '../src/host/host-error.ts';
 import { BodyTooLargeError } from '../src/host/http-util.ts';
 import { TriggerError } from '../src/core/triggers/trigger-store.ts';
 
@@ -140,6 +142,18 @@ test('classification: expected request rejections stay generic, never their own 
   assert.equal(surface.message, 'request failed');
   assert.equal(surface.withheld, true);
   assert.match(surface.logDetail, /internal id/);
+});
+
+test('classification: HostError is a known request error without per-surface options', () => {
+  const secret = 'Unknown agent id=agent-internal-7';
+  assert.equal(isKnownRequestError(new HostError(secret)), true);
+  const classified = classifyError(new HostError(secret));
+  assert.equal(classified.code, ERROR_CODES.BAD_REQUEST);
+  assert.equal(classified.status, 400);
+  assert.equal(classified.message, 'request failed');
+  assert.equal(classified.withheld, true);
+  assert.equal(classified.logDetail, secret);
+  assert.doesNotMatch(classified.message, /agent-internal-7/);
 });
 
 test('classification: unrecognized failures are internal 500 and their detail only goes to logs', () => {

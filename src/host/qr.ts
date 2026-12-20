@@ -49,8 +49,10 @@ export function qrToSvg(matrix: QrMatrix, options: { moduleSize?: number; quietZ
       parts.push(`M${(x + quiet) * moduleSize} ${(y + quiet) * moduleSize}h${moduleSize}v${moduleSize}h-${moduleSize}z`);
     }
   }
+  const svgOpen = `<svg xmlns="http://www.w3.org/2000/svg" width="${dimension}" height="${dimension}"`
+    + ` viewBox="0 0 ${dimension} ${dimension}" shape-rendering="crispEdges" role="img" aria-label="Pairing code">`;
   return [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${dimension}" height="${dimension}" viewBox="0 0 ${dimension} ${dimension}" shape-rendering="crispEdges" role="img" aria-label="Pairing code">`,
+    svgOpen,
     `<rect width="${dimension}" height="${dimension}" fill="#ffffff"/>`,
     `<path fill="#000000" d="${parts.join('')}"/>`,
     '</svg>',

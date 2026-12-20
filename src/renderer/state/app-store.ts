@@ -78,7 +78,10 @@ export class AppStore {
 
   async refresh(): Promise<void> {
     try {
-      const [agents, groups, skills, memories, usage, remote, providers, models, presets, devices, worktrees, plugins, triggers, rateWindows, mcpServers, taskRows, injectionRows] = await Promise.all([
+      const [
+        agents, groups, skills, memories, usage, remote, providers, models, presets,
+        devices, worktrees, plugins, triggers, rateWindows, mcpServers, taskRows, injectionRows,
+      ] = await Promise.all([
         this.invoke(IPC_CHANNELS.agentList, undefined),
         this.invoke(IPC_CHANNELS.groupList, undefined),
         this.invoke(IPC_CHANNELS.skillList, undefined),

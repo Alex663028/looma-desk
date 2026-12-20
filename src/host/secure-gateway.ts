@@ -15,7 +15,7 @@ import type { AddressInfo } from 'node:net';
 import { createHash } from 'node:crypto';
 import type { AuditCapability, AuditRecord, RemoteCapability, Identifier } from '../contracts/domain.ts';
 import { IPC_CHANNELS, type IpcChannel } from '../contracts/ipc.ts';
-import { HostError, type AppHost } from './app-host.ts';
+import type { AppHost } from './app-host.ts';
 import { ERROR_CODES, classifyError, errorBody } from './error-format.ts';
 import type { RemoteAccess } from '../core/remote/remote-access.ts';
 import { ServerHandshake, HandshakeError } from '../core/remote/handshake.ts';
@@ -527,11 +527,11 @@ export class SecureGateway {
     } catch (e) {
       const classified = classifyError(e, {
         // JSON syntax, handshake and gateway parse errors are caller mistakes whose
-        // message was already composed for the caller. HostError stays generic.
+        // message was already composed for the caller. HostError is a known request
+        // error and stays generic through the central classification.
         isCallerError: (error) => error instanceof HandshakeError
           || error instanceof SecureGatewayError
           || error instanceof SyntaxError,
-        isRequestError: (error) => error instanceof HostError,
       });
       if (classified.code === ERROR_CODES.PAYLOAD_TOO_LARGE) {
         this.audit(

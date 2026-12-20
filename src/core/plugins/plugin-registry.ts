@@ -175,7 +175,11 @@ export class PluginRegistry {
    * written by an older build (or edited by hand) must not be able to run a command
    * that a fresh install would reject. Bindings to a dropped plugin go with it.
    */
-  restore(records: readonly unknown[], bindings: readonly unknown[], options: { agentExists?: (agentId: Identifier) => boolean } = {}): { records: number; bindings: number } {
+  restore(
+    records: readonly unknown[],
+    bindings: readonly unknown[],
+    options: { agentExists?: (agentId: Identifier) => boolean } = {},
+  ): { records: number; bindings: number } {
     this.close();
     this.records.clear();
     this.bindings.clear();

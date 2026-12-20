@@ -64,6 +64,7 @@ import { ModelRegistry } from '../core/models/registry.ts';
 import { ModelAgentAdapter } from '../core/models/model-adapter.ts';
 import { priceForModel } from '../core/models/pricing.ts';
 import type { CredentialStore, ProviderConfig } from '../core/models/types.ts';
+import { HostError } from './host-error.ts';
 
 /** Files, directories and persisted settings the host reads or writes. */
 export interface HostStorageConfig {
@@ -141,7 +142,10 @@ export interface HostSnapshot {
   ledgerHardStops: string[];
 }
 
-export class HostError extends Error {}
+// Re-exported so existing importers (`import { HostError } from '../app-host.ts'`)
+// keep working; the class itself lives in `host-error.ts` to keep the error
+// classifier free of a cycle through this module.
+export { HostError };
 
 /**
  * Optional hook owned by whoever can bring up TLS (serve.ts or the Electron main

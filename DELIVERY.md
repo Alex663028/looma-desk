@@ -24,10 +24,13 @@ What this is, how to run it, what has been verified, and what is honestly not do
   2026-12-20 versioning pass bumps the release to 0.5.1, tags it locally instead of
   reusing the stale `v0.5.0` tag, makes the headless host, the MCP client and
   `package.json` report one version, and fixes the MCP shim test on non-ASCII Windows
-  paths. 336 files scanned by the compliance gate; rebuild and release only from a
-  clean commit.
-- **Code:** 193 source files · 78 test files.
-- **Tests:** 1033 run, 1033 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-20) ·
+  paths. The 2026-12-20 polish pass classifies `HostError` centrally (so every HTTP
+  surface answers it with a generic 400), clears the last recorded quality debt (the
+  ratchet baseline now records zero files), and adds scheduler, agent-channel and task
+  channel tests; the release is 0.5.2. 339 files scanned by the compliance gate; rebuild
+  and release only from a clean commit.
+- **Code:** 194 source files · 80 test files.
+- **Tests:** 1046 run, 1046 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-20) ·
   five TypeScript projects typecheck clean (`base`, `renderer`, `desktop`, `electron`/host,
   and `node` for the two ESM entry points).
 - **Runtime:** state needs `node:sqlite` — Node 24 for source runs, Electron 45.4.1
@@ -62,8 +65,8 @@ For the desktop shell, `pnpm run desktop` builds the renderer and main process, 
 launches Electron. Use `packaging/launch-compat.cmd` on the reference Windows machine to
 clear inherited `ELECTRON_RUN_AS_NODE=1` and stale certificate variables first.
 
-The distributables in `release/` — `Looma Desk-0.5.1-portable.exe`,
-`Looma Desk-0.5.1-x64.zip` and `Looma Desk-0.5.1-x64.exe` — were rebuilt on 2026-12-20
+The distributables in `release/` — `Looma Desk-0.5.2-portable.exe`,
+`Looma Desk-0.5.2-x64.zip` and `Looma Desk-0.5.2-x64.exe` — were rebuilt on 2026-12-20
 from the clean commit containing this document, and `release/SHA256SUMS.txt` was
 regenerated from those bytes. If the tree changes, run `pnpm run dist:release` from a
 clean checkout and regenerate `release/SHA256SUMS.txt` again. `dist:release` writes
@@ -152,8 +155,8 @@ exited 0. Commands and dated evidence are in [VERIFICATION.md](VERIFICATION.md).
 
 | Claim | Current evidence |
 |---|---|
-| Source gate | `pnpm run verify` with Node v26.12.1 — **PASS**: compliance over 336 files / 15 declared dependencies / 8 built-in agent catalog entries; runtime; 1033/1033 tests; five typechecks; icon |
-| Behaviour suite | **1033/1033 passed**, 0 failed/skipped/cancelled/todo |
+| Source gate | `pnpm run verify` with Node v24.18.0 — **PASS**: compliance over 339 files / 15 declared dependencies / 8 built-in agent catalog entries; runtime; 1046/1046 tests; five typechecks; icon |
+| Behaviour suite | **1046/1046 passed**, 0 failed/skipped/cancelled/todo |
 | Orca-inspired capabilities | Task ownership and dispatch refuse stale or duplicate reports and block after three failures; provider session resume is used only when declared and falls back to full context on an invalid handle, with a one-line status comment; worktree read-only status/diff views refuse symlink escapes and pass `--no-optional-locks --no-ext-diff --no-textconv`; out-of-process plugins have a closed capability set and distinct refusal codes; scheduled/webhook triggers store only a secret digest and never replay missed slots; 429 rate windows honour `Retry-After` and survive restart. Earlier passes add context compaction, native notifications, worktree isolation, streaming deltas and provider failover. 104 tests across the seven feature suites plus the earlier compaction, engine-aggregation and real-HTTP failover cases |
 | MCP tool servers, tasks and memory management | Manifest validation refuses duplicate ids, non-absolute or missing commands, malformed args/env and out-of-range timeouts; every list/call opens one short-lived process with a filtered environment, bounded output and a timeout; Windows `.cmd`/`.bat` shims launch through `cmd.exe` and arguments containing `& \| < > ^ % "` or newlines are refused before spawning; session tracking survives disable-then-re-enable races. Malformed task create/update input raises a displayable `TaskError` (HTTP 400 on the local API) instead of a `TypeError`; task restore rejects bad rows. Memory expiry is pruned on restore (adopted so the next save deletes the rows), on every save and during `recallFor`, while edit, scoped clear, export and injection audit paging stay available. All 48 tests in `tests/mcp.test.ts` (17), `tests/tasks.test.ts` (17) and `tests/memory-upgrade.test.ts` (14) pass |
 | Live agent activity | The engine brackets each awaited adapter call; the host refcounts per agent and exposes a read-only view; the UI shows a working badge without overwriting the configured state. Four regression tests cover success, adapter failure, a throwing observer and the cleared view |
@@ -174,7 +177,7 @@ acceptance evidence.
 
 1. **Nothing is pushed or published.** `release/` holds artifacts rebuilt from the
    clean commit containing this file (2026-12-20), and `release/SHA256SUMS.txt`
-   describes those bytes. The annotated tag `v0.5.1` points at that commit locally;
+   describes those bytes. The annotated tag `v0.5.2` points at that commit locally;
    the repository still has no remote, so neither the tag nor the bytes have been
    uploaded. Rebuild with `pnpm run dist:release` from a clean checkout if the tree
    changes and regenerate `release/SHA256SUMS.txt`. Because electron-builder output is
@@ -219,7 +222,7 @@ This is an independent implementation. The capability specification was frozen i
 
 - `scripts/compliance-check.mjs` fails on forbidden identifiers, unattested or disallowed
   dependencies, missing records, or a built-in catalogue entry the product may not point
-  people at. The current gate passes over 336 files, 15 declared dependencies and eight
+  people at. The current gate passes over 339 files, 15 declared dependencies and eight
   catalogue entries.
 - `scripts/similarity-check.mjs --against <upstream-tree>` provides byte-identity and
   shared-shingle evidence for an after-the-fact review; it is not run while writing code.

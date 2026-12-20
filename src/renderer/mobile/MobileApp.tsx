@@ -27,6 +27,22 @@ type Phase = 'checking' | 'unsupported' | 'pair' | 'connecting' | 'ready' | 'err
 
 type Credentials = Pick<MobileSession, 'deviceId' | 'token'>;
 
+interface MobileUsage {
+  total: { tokensIn: number; tokensOut: number; cost: number };
+  byGroup?: Record<string, { tokensIn: number; tokensOut: number; cost: number }>;
+  byAgent?: Record<string, { tokensIn: number; tokensOut: number; cost: number }>;
+}
+
+/** The display name for a message's author: "you", the agent's name, or the system. */
+function authorLabel(message: Message, agents: Agent[]): string {
+  if (message.author.kind === 'human') return t('groups.you');
+  if (message.author.kind === 'agent') {
+    const agentId = message.author.agentId;
+    return agents.find((a) => a.id === agentId)?.displayName ?? t('mobile.agentFallback');
+  }
+  return t('groups.system');
+}
+
 export function MobileApp(): React.ReactElement {
   // The view-model translates on every call; subscribing here makes an in-place
   // language switch recompute the current screen as well as the shell controls.
@@ -45,7 +61,7 @@ export function MobileApp(): React.ReactElement {
   const [agents, setAgents] = React.useState<Agent[]>([]);
   const [groups, setGroups] = React.useState<Group[]>([]);
   const [messages, setMessages] = React.useState<Record<Identifier, Message[]>>({});
-  const [usage, setUsage] = React.useState<{ total: { tokensIn: number; tokensOut: number; cost: number }; byGroup?: Record<string, { tokensIn: number; tokensOut: number; cost: number }>; byAgent?: Record<string, { tokensIn: number; tokensOut: number; cost: number }> }>({ total: { tokensIn: 0, tokensOut: 0, cost: 0 }, byGroup: {} });
+  const [usage, setUsage] = React.useState<MobileUsage>({ total: { tokensIn: 0, tokensOut: 0, cost: 0 }, byGroup: {} });
   const [audit, setAudit] = React.useState<AuditRecord[]>([]);
   const [selected, setSelected] = React.useState<Identifier | null>(null);
   const [draft, setDraft] = React.useState('');
@@ -416,7 +432,7 @@ export function MobileApp(): React.ReactElement {
             selectedMessages.map((m) => (
               <article key={m.id} className={`m-msg m-msg--${m.author.kind}`}>
                 <div className="m-msg__head">
-                  <span>{m.author.kind === 'human' ? t('groups.you') : m.author.kind === 'agent' ? agents.find((a) => a.id === (m.author as { agentId: Identifier }).agentId)?.displayName ?? t('mobile.agentFallback') : t('groups.system')}</span>
+                  <span>{authorLabel(m, agents)}</span>
                   <time>{formatRelativeTime(m.createdAt, now)}</time>
                 </div>
                 <p>{m.body}</p>

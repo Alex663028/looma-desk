@@ -118,7 +118,11 @@ export function runComplianceCheck(root = repoRoot()) {
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
   const r = runComplianceCheck();
-  console.log(`Compliance gate: scanned ${r.scanned} files, ${r.declaredDependencies.length} declared dependencies, ${r.catalogEntries} built-in agent catalog entries`);
+  const deps = r.declaredDependencies.length;
+  console.log(
+    `Compliance gate: scanned ${r.scanned} files, ${deps} declared dependencies, `
+    + `${r.catalogEntries} built-in agent catalog entries`,
+  );
   if (r.ok) console.log("PASS — no forbidden identifiers, no forbidden/unattested dependencies, all required files present");
   else {
     console.log(`FAIL — ${r.findings.length} finding(s):`);

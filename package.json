@@ -1,6 +1,6 @@
 {
   "name": "looma-desk",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": true,
   "type": "module",
   "description": "Local-first desktop control plane for a team of AI agents",

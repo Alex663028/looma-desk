@@ -71,7 +71,10 @@ export class AgentRoster {
     return [...this.agents.values()].filter((a) => includeArchived || a.state !== 'archived');
   }
 
-  update(id: Identifier, patch: Partial<Pick<Agent, 'displayName' | 'persona' | 'model' | 'tools' | 'skills' | 'memoryScope' | 'budgetLimit' | 'avatarRef'>>): Agent {
+  update(
+    id: Identifier,
+    patch: Partial<Pick<Agent, 'displayName' | 'persona' | 'model' | 'tools' | 'skills' | 'memoryScope' | 'budgetLimit' | 'avatarRef'>>,
+  ): Agent {
     const agent = this.require(id);
     const next: Agent = { ...agent, ...patch, updatedAt: now() };
     if (patch.displayName !== undefined) {

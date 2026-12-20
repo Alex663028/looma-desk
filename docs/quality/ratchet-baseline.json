@@ -1,48 +1,5 @@
 {
   "version": 1,
   "description": "Existing debt tolerated by scripts/quality-gate.mjs; counts may only decrease.",
-  "debt": {
-    "scripts/build-main.mjs": {
-      "long-line": 1
-    },
-    "scripts/compliance-check.mjs": {
-      "long-line": 1
-    },
-    "src/contracts/ipc.ts": {
-      "long-line": 1
-    },
-    "src/core/plugins/plugin-registry.ts": {
-      "long-line": 1
-    },
-    "src/core/roster/agent-roster.ts": {
-      "long-line": 1
-    },
-    "src/host/qr.ts": {
-      "long-line": 1
-    },
-    "src/renderer/mobile/MobileApp.tsx": {
-      "long-line": 2
-    },
-    "src/renderer/state/app-store.ts": {
-      "long-line": 1
-    },
-    "src/renderer/styles.css": {
-      "long-line": 1
-    },
-    "src/renderer/view-model/diagnostics.ts": {
-      "long-line": 2
-    },
-    "src/shell/sandbox-policy.ts": {
-      "long-line": 1
-    },
-    "tests/rate-windows.test.ts": {
-      "long-line": 1
-    },
-    "tests/store-feedback.test.ts": {
-      "long-line": 1
-    },
-    "tests/tasks.test.ts": {
-      "long-line": 1
-    }
-  }
+  "debt": {}
 }

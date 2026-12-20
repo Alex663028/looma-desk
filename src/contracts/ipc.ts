@@ -470,7 +470,10 @@ export interface IpcResponseMap {
     servedBy: { providerId: Identifier; model: string } | null;
   };
   'looma:group.stop': { stopped: boolean };
-  'looma:group.update-budget': { groupId: Identifier; maxTokens: number | null; maxCost: number | null; maxTurns: number | null; timeoutMs: number | null; blocked: boolean };
+  'looma:group.update-budget': {
+    groupId: Identifier; maxTokens: number | null; maxCost: number | null;
+    maxTurns: number | null; timeoutMs: number | null; blocked: boolean;
+  };
   'looma:group.stream': { agentId: Identifier; text: string } | null;
   'looma:skill.list': Skill[];
   'looma:skill.install': Skill;

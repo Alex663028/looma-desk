@@ -3,7 +3,7 @@
 > **Path note.** Every `release\win-unpacked\...` path below is *build output*: it
 > appears only after `pnpm run dist:dir` on a machine with the Electron binary
 > installed, and it is git-ignored. A checkout that ships only the installers has
-> `release\Looma Desk-0.5.1-portable.exe` and `release\Looma Desk-0.5.1-x64.exe`
+> `release\Looma Desk-0.5.2-portable.exe` and `release\Looma Desk-0.5.2-x64.exe`
 > instead — use those, or run `dist:dir` first.
 
 ## Confirmed cause on this machine: the Chromium sandbox cannot start

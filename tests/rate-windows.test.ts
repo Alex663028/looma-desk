@@ -379,7 +379,14 @@ test('rate windows: with no fallback the primary is still tried', async () => {
     registry,
     client: stubClient(async () => { called += 1; return okResponse('primary'); }),
     modelFor: () => ({ providerId: primary.id, model: 'primary-model' }),
-    coolingFor: () => ({ providerId: primary.id, model: 'primary-model', until: Date.now() + 30_000, source: 'retry-after', status: 429, observedAt: Date.now() }),
+    coolingFor: () => ({
+      providerId: primary.id,
+      model: 'primary-model',
+      until: Date.now() + 30_000,
+      source: 'retry-after',
+      status: 429,
+      observedAt: Date.now(),
+    }),
   });
   const reply = await adapter.invoke(invocation());
   assert.equal(reply.body, 'primary');

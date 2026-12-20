@@ -177,7 +177,10 @@ test('task: restore drops rows that could not be used', () => {
   const b = board();
   const restored = b.restore({
     tasks: [
-      { id: 't1', groupId: 'g', title: 'Keep me', status: 'ready', dependsOn: [], detail: '', ownerAgentId: null, blockedReason: null, resultNote: null, createdAt: 1, updatedAt: 1, closedAt: null },
+      {
+        id: 't1', groupId: 'g', title: 'Keep me', status: 'ready', dependsOn: [], detail: '',
+        ownerAgentId: null, blockedReason: null, resultNote: null, createdAt: 1, updatedAt: 1, closedAt: null,
+      },
       { id: 't2', groupId: 'g', title: '   ', status: 'ready' },
       { groupId: 'g', title: 'no id', status: 'ready' },
     ],
@@ -444,6 +447,90 @@ test('task: the local HTTP API answers malformed task input with the message, no
     assert.equal(host.tasks.get(task.id)?.title, 'Keep', 'the rejected edit left the task untouched');
   } finally {
     await server.stop();
+    host.close();
+  }
+});
+
+test('task channels: update, dispatch, complete, block, unblock, list and remove through the host', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'looma-tasks-'));
+  const host = new AppHost({ dbPath: join(dir, 'state.sqlite'), adapter: new AnsweringAdapter() });
+  try {
+    const a = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'A', persona: '' }) as { id: string };
+    const b = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'B', persona: '' }) as { id: string };
+    const outsider = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'Outsider', persona: '' }) as { id: string };
+    const group = await host.dispatch(IPC_CHANNELS.groupCreate, { title: 'Room', agentIds: [a.id, b.id] }) as { id: string };
+    const task = await host.dispatch(IPC_CHANNELS.taskCreate, {
+      groupId: group.id, title: 'Draft', detail: 'first pass',
+    }) as { id: string; ownerAgentId: string | null };
+    assert.equal(task.ownerAgentId, null);
+
+    const updated = await host.dispatch(IPC_CHANNELS.taskUpdate, {
+      taskId: task.id, title: 'Draft v2', detail: 'second pass', ownerAgentId: a.id,
+    }) as { title: string; detail: string; ownerAgentId: string | null };
+    assert.equal(updated.title, 'Draft v2');
+    assert.equal(updated.detail, 'second pass');
+    assert.equal(updated.ownerAgentId, a.id);
+
+    await assert.rejects(
+      host.dispatch(IPC_CHANNELS.taskUpdate, { taskId: task.id, ownerAgentId: 'ghost' }),
+      /Unknown agent/,
+    );
+    await assert.rejects(
+      host.dispatch(IPC_CHANNELS.taskUpdate, { taskId: task.id, ownerAgentId: outsider.id }),
+      /not a member of this group/,
+    );
+
+    await assert.rejects(
+      host.dispatch(IPC_CHANNELS.taskDispatch, { taskId: task.id, agentId: '  ' }),
+      /names the agent/,
+    );
+    await assert.rejects(
+      host.dispatch(IPC_CHANNELS.taskDispatch, { taskId: task.id, agentId: 'ghost' }),
+      /Unknown agent/,
+    );
+    await assert.rejects(
+      host.dispatch(IPC_CHANNELS.taskDispatch, { taskId: task.id, agentId: outsider.id }),
+      /not a member/,
+    );
+
+    const dispatch = await host.dispatch(IPC_CHANNELS.taskDispatch, {
+      taskId: task.id, agentId: a.id,
+    }) as { id: string; status: string; agentId: string };
+    assert.equal(dispatch.status, 'running');
+    assert.equal(dispatch.agentId, a.id);
+
+    await assert.rejects(host.dispatch(IPC_CHANNELS.taskComplete, { taskId: task.id }), /dispatch id is required/);
+    const completed = await host.dispatch(IPC_CHANNELS.taskComplete, {
+      taskId: task.id, dispatchId: dispatch.id, note: 'shipped',
+    }) as { status: string; resultNote: string | null };
+    assert.equal(completed.status, 'completed');
+    assert.equal(completed.resultNote, 'shipped');
+
+    const dispatches = await host.dispatch(IPC_CHANNELS.taskDispatches, { taskId: task.id }) as {
+      id: string; status: string;
+    }[];
+    assert.equal(dispatches.length, 1);
+    assert.equal(dispatches[0]?.id, dispatch.id);
+    assert.equal(dispatches[0]?.status, 'completed');
+
+    const second = await host.dispatch(IPC_CHANNELS.taskCreate, {
+      groupId: group.id, title: 'Needs a person',
+    }) as { id: string };
+    const blocked = await host.dispatch(IPC_CHANNELS.taskBlock, {
+      taskId: second.id, reason: 'waiting for review',
+    }) as { status: string; blockedReason: string | null };
+    assert.equal(blocked.status, 'blocked');
+    assert.equal(blocked.blockedReason, 'waiting for review');
+    const unblocked = await host.dispatch(IPC_CHANNELS.taskUnblock, { taskId: second.id }) as {
+      status: string; blockedReason: string | null;
+    };
+    assert.equal(unblocked.status, 'ready');
+    assert.equal(unblocked.blockedReason, null);
+
+    const removed = await host.dispatch(IPC_CHANNELS.taskRemove, { taskId: second.id }) as { removed: boolean };
+    assert.equal(removed.removed, true);
+    await assert.rejects(host.dispatch(IPC_CHANNELS.taskRemove, { taskId: second.id }), /Unknown task/);
+  } finally {
     host.close();
   }
 });

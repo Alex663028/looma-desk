@@ -55,7 +55,9 @@ writeFileSync(join(outDir, 'package.json'), JSON.stringify({ type: 'commonjs' },
 // from a dirty tree; a source build records `dirty: true` for the verifier.
 const requireClean = process.argv.includes('--require-clean');
 const buildInfo = writeBuildInfo({ root, requireClean });
-console.log(`build info: dist/build-info.json (commit ${buildInfo.info.commit ? buildInfo.info.commit.slice(0, 12) : 'unknown'}, dirty ${buildInfo.info.dirty === null ? 'unknown' : buildInfo.info.dirty})`);
+const commit = buildInfo.info.commit ? buildInfo.info.commit.slice(0, 12) : 'unknown';
+const dirty = buildInfo.info.dirty === null ? 'unknown' : buildInfo.info.dirty;
+console.log(`build info: dist/build-info.json (commit ${commit}, dirty ${dirty})`);
 
 const { statSync } = await import('node:fs');
 console.log(`main process bundled: dist/electron/main.cjs (${Math.round(statSync(outFile).size / 1024)} KB)`);

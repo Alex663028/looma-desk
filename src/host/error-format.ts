@@ -15,6 +15,7 @@
 // - anything unrecognized is an internal failure: its detail goes to the log only
 //   and the caller receives 500 internal-error with the generic text.
 import { PersistenceError } from './persistence-error.ts';
+import { HostError } from './host-error.ts';
 import { BodyTooLargeError, displayableError } from './http-util.ts';
 import { WorktreeError } from '../core/agents/worktree-manager.ts';
 import { SkillRegistryError } from '../core/capabilities/skill-registry.ts';
@@ -174,7 +175,8 @@ function errorDetail(error: unknown): string {
  * so they keep the generic bad-request message established by the HTTP surfaces.
  */
 export function isKnownRequestError(error: unknown): boolean {
-  return error instanceof ModelError
+  return error instanceof HostError
+    || error instanceof ModelError
     || error instanceof TriggerError
     || error instanceof RosterError
     || error instanceof RegistryError

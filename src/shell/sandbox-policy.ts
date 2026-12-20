@@ -378,7 +378,8 @@ export function retrySandboxAfterFailedStamp(): SandboxPolicy {
   };
 }
 
-/** Combine independent startup warnings so one cannot hide another. */export function mergeStartupNotices(...notices: Array<string | null | undefined>): string | null {
+/** Combine independent startup warnings so one cannot hide another. */
+export function mergeStartupNotices(...notices: Array<string | null | undefined>): string | null {
   const unique = [...new Set(
     notices
       .map((notice) => notice?.trim())

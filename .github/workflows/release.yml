@@ -2,7 +2,7 @@ name: Release
 
 # Builds the distributables and publishes them when a version tag is pushed.
 #
-#   git tag v0.5.1 && git push origin v0.5.1
+#   git tag v0.5.2 && git push origin v0.5.2
 #
 # A tag is the trigger rather than "every push to main" because an artifact is a
 # promise: it gets a version number, a permanent URL and a checksum, and it must

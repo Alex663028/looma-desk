@@ -1,10 +1,9 @@
 # Verification evidence
 
-Runtime for the current pass: Node v26.12.1 on Windows, pnpm 11.22.0,
+Runtime for the current pass (0.5.2): Node v24.18.0 on Windows, pnpm 11.22.0,
 TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3).
-The suite was also run under Node v24 on an ASCII-only path; the versions that
-matter (host runtime and the Electron it packages) are unchanged from earlier
-passes, which are recorded below with the Node version they ran on.
+The 0.5.1 pass below was recorded on Node v26.12.1; earlier passes name the Node
+version they ran on.
 
 > **How to read this file.** Every row is a command that was actually run, and the
 > numbers are copied from its output. A row is only true of the tree it was run
@@ -14,6 +13,44 @@ passes, which are recorded below with the Node version they ran on.
 > after packaging and use `--require-distributables` (or
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
+
+## 2026-12-20 — polish pass: central HostError classification, zero quality debt, channel tests (0.5.2)
+
+- `HostError` moved to `src/host/host-error.ts` and added to `isKnownRequestError`, so
+  every HTTP surface classifies it as a generic 400 without each surface passing its own
+  `isRequestError` predicate. `app-host.ts` re-exports the class so existing imports keep
+  working; `web-server.ts` and `secure-gateway.ts` no longer special-case it.
+- All 16 recorded long-line entries across 14 files were wrapped, and the ratchet
+  baseline (`docs/quality/ratchet-baseline.json`) now records zero debt.
+- New tests cover previously untested paths: `tests/trigger-scheduler.test.ts` (missing
+  group, failed/busy round, tick overlap and guard release, persist failure, timer
+  start/stop and tick-error reporting), `tests/agents-channels.test.ts` (catalog
+  preflight/plan/install/update/remove confirmation gates; runtime status/install/remove
+  with and without a runtime manager), a task-channel test in `tests/tasks.test.ts`, and
+  `HostError` classification tests in `tests/error-format.test.ts` and
+  `tests/app-host.test.ts`.
+- Version bumped to 0.5.2 in `package.json` and `APP_VERSION`; the annotated tag
+  `v0.5.2` points at the clean commit that contains this section.
+
+| Check | Command | Result |
+|---|---|---|
+| Compliance | `node scripts/compliance-check.mjs` | **PASS** — 339 files scanned, 15 declared dependencies, 8 built-in agent catalog entries |
+| Docs lint | `node scripts/doc-lint.mjs` | **PASS** — 16 markdown files, 8 links, 13 code paths, 11 security claims |
+| Quality gate (full tree) | `node scripts/quality-gate.mjs --all` | **PASS** — 344 files scanned, 0 with recorded debt, compliance scan 341 files, five typechecks |
+| Golden journey | `node scripts/golden-journey.mjs` | **PASS** — agents 2, groups 1, replies 2, messages 3, tokensIn 47, schema `looma-desk/backup@1`, 256 ms |
+| Runtime | `node scripts/verify-runtime.mjs` | **PASS** — host Node v24.18.0 with `node:sqlite`, packaged Electron 45.4.1 (Node 24.22.3) |
+| Icon | `node scripts/verify-icon.mjs` | **PASS** — 512x512 PNG, ICO with 7 sizes |
+| Isolated behaviour suite | `node --test tests/*.test.ts` | **PASS — 1046 tests, 1046 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo**, 3.8 s |
+| Coverage | `node --test --experimental-test-coverage` with thresholds 85/75/80 | **PASS** — all files 95.91% lines / 85.39% branches / 93.03% functions; `trigger-scheduler.ts` 100/94.59/100, `handlers/tasks.ts` 100/84.48/100, `handlers/agents.ts` 100/89.13/100 |
+| Typechecks | five `tsc --noEmit` projects (`base`, `renderer`, `desktop`, `electron`, `node`) | **PASS** — all exit 0 |
+| Compiled bundles | `pnpm run verify:source` (Vite renderer, main bundle, `verify-desktop-bundle.mjs`) | **PASS** — main bundle 1478 KB, renderer 5 chunks 465 KB, build info written for the clean tree |
+| Release build | `pnpm run dist:release` from the clean release commit | **PASS** — `Looma Desk-0.5.2-portable.exe` (106 MB), `Looma Desk-0.5.2-x64.exe` NSIS (116 MB), `Looma Desk-0.5.2-x64.zip` (147 MB), `.blockmap` |
+| Release provenance | `node scripts/verify-release.mjs` with `LOOMA_RELEASE_TAG=v0.5.2` | **PASS** — version/tag match, build-info matches HEAD with a clean tree, zip `app.asar` byte-identical to the packaged tree |
+| Packaged boot, from the extracted ZIP | `Looma Desk-0.5.2-x64.zip` unzipped outside the repo, `Looma Desk.exe` with `LOOMA_SMOKE=1` | **PASS** — `SMOKE PASS`, exit 0, host + web server started, renderer served from `resources/renderer` |
+| Checksums | `node scripts/checksum-release.mjs --require-all` → `node scripts/verify-checksums.mjs` | **PASS** — LF/no-BOM manifest, all 3 hashes match |
+
+The artifacts remain unsigned; per the owner's instruction for this pass, code signing
+is out of scope. Authoritative digests live in `release/SHA256SUMS.txt`, not here.
 
 ## 2026-12-20 — versioning and locale-portability pass: release 0.5.1
 

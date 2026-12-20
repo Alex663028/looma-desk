@@ -59,7 +59,12 @@ export function redactDiagnosticText(text: string): string {
     })
     // Assignment-style secrets in host errors or pasted log lines. The optional
     // Bearer prefix keeps the whole credential inside the replaced value.
-    .replace(/((?:api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|session[-_ ]?token|local[-_ ]?token|token|secret|password|pairing[-_ ]?code|authorization)\s*["']?\s*[:=]\s*["']?)((?:Bearer\s+)?[^\s"',;]+)/gi, '$1[redacted]')
+    .replace(new RegExp(
+      '((?:api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|session[-_ ]?token|local[-_ ]?token'
+      + '|token|secret|password|pairing[-_ ]?code|authorization)\\s*["\']?\\s*[:=]\\s*["\']?)'
+      + '((?:Bearer\\s+)?[^\\s"\',;]+)',
+      'gi',
+    ), '$1[redacted]')
     // Common host paths. Quoted paths have an unambiguous end; unquoted paths
     // may contain spaces, so redact through the end of the line rather than
     // exposing a tail such as "Program Files\\...". Redaction is deliberately
@@ -68,7 +73,11 @@ export function redactDiagnosticText(text: string): string {
     .replace(/'([A-Za-z]:[\\/][^'\r\n]+)'/g, "'[redacted path]'")
     .replace(/\\\\[^\\\s]+\\[^\\\s]+(?:\\[^\r\n"'<>;,)\]}]*)?/g, '[redacted path]')
     .replace(/\b[A-Za-z]:[\\/][^\r\n"'<>]*/g, '[redacted path]')
-    .replace(/(^|[\s("'=])\/(?:home|Users|users|root|private|var|tmp|opt|mnt|media|srv|etc|usr|workspace|workspaces)(?:\/[^\r\n"'<>;,)\]}]*)?/gi, (_match, prefix: string) => `${prefix}[redacted path]`)
+    .replace(new RegExp(
+      '(^|[\\s("\'=])\\/(?:home|Users|users|root|private|var|tmp|opt|mnt|media|srv|etc|usr'
+      + '|workspace|workspaces)(?:\\/[^\\r\\n"\'<>;,)\\]}]*)?',
+      'gi',
+    ), (_match, prefix: string) => `${prefix}[redacted path]`)
     .replace(/(^|[\s("'=])~\/(?:[^\r\n"'<>;,)\]}]*)/g, (_match, prefix: string) => `${prefix}[redacted path]`);
 }
 

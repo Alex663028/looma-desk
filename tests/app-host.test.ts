@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { AppHost, HostError } from '../src/host/app-host.ts';
+import { HostError as ClassifierHostError } from '../src/host/host-error.ts';
 import { AgentInstaller, type CommandRunner } from '../src/core/agents/agent-installer.ts';
 import { platformFor, runtimePaths } from '../src/core/agents/runtime.ts';
 import { runHeadlessSmoke } from '../src/host/main.ts';
@@ -15,6 +16,10 @@ import type { AgentAdapter, AgentReply } from '../src/core/adapters/agent-adapte
 function tempDb(): string {
   return join(mkdtempSync(join(tmpdir(), 'looma-host-')), 'state.sqlite');
 }
+
+test('HostError re-exported from the composition root is the classifier class', () => {
+  assert.equal(HostError, ClassifierHostError);
+});
 
 test('M2: dispatch implements the typed IPC contract', async () => {
   const h = new AppHost();
