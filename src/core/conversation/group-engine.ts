@@ -9,7 +9,6 @@ import type {
   SubmitInput,
   TurnPolicy,
   UsageEntry,
-  ContextWindow,
 } from '../../contracts/domain.ts';
 import type { EventSink } from '../../contracts/events.ts';
 import type { AgentAdapter, AgentReply, AgentInvocation, CancelToken } from '../adapters/agent-adapter.ts';
@@ -19,200 +18,38 @@ import { BudgetLedger, BudgetExceededError } from '../ledger/budget-ledger.ts';
 import { selectNextSpeaker, assertPolicy } from './turn-policy.ts';
 import { CollectingEventSink } from '../events.ts';
 import { addUsage, emptyUsage, newId, now } from '../util.ts';
-import { selectContext, type ContextBudgetConfig } from './context-budget.ts';
+import type { ContextBudgetConfig } from './context-budget.ts';
 import { SessionRefStore } from './session-refs.ts';
-import type { AgentStatusLine, AgentWorkState } from '../../contracts/domain.ts';
+import {
+  DEFAULT_BUDGET,
+  DEFAULT_POLICY,
+  GroupEngineError,
+  MAX_ROUND_TURNS,
+  MAX_SEEN_EVENT_IDS_PER_GROUP,
+  RoundBusyError,
+  describeAdapterError,
+  firstLineOf,
+  validateBudget,
+  type CreateGroupInput,
+  type GroupEngineConfig,
+  type RoundOptions,
+} from './group-contract.ts';
+import { buildRoundContext, type RoundContextSummary } from './round-context.ts';
+import { RoundReporter } from './round-reporter.ts';
 
-export class GroupEngineError extends Error {}
-
-/**
- * Raised when a round is requested for a group that already has one in flight.
- *
- * Typed rather than matched by message text: the trigger path turns exactly this
- * condition into a non-error `busy` result, and a reworded message must not turn
- * that normal collision into a recorded failure.
- */
-export class RoundBusyError extends GroupEngineError {
-  constructor() {
-    super('a round is already running for this group');
-    this.name = 'RoundBusyError';
-  }
-}
-
-/**
- * Absolute per-round turn ceiling, independent of the configured budget.
- *
- * A misconfigured policy or a missing maxTurns previously let a round loop
- * forever, burning provider budget one turn at a time. The configured
- * maxTurns/turn-policy limits still apply first; this is the last-resort stop.
- */
-export const MAX_ROUND_TURNS = 200;
-
-/**
- * How many event ids per group are retained for replay idempotency.
- *
- * The map previously grew with the whole conversation (including after restore),
- * so a long-lived group accumulated every event key forever. Bounding it to a
- * recent window keeps duplicate detection useful without unbounded memory.
- */
-export const MAX_SEEN_EVENT_IDS_PER_GROUP = 1_000;
-
-/**
- * Turns an adapter failure into something the person can act on.
- *
- * Duck-typed on `code` rather than importing ModelError: the group engine is
- * transport- and provider-agnostic, and an adapter written elsewhere can report the
- * same shape. Anything unrecognised keeps its message instead of being flattened.
- */
-export function describeAdapterError(error: unknown): string {
-  const code = (error as { code?: unknown } | null)?.code;
-  const message = error instanceof Error ? error.message : String(error);
-  const known: Record<string, string> = {
-    'no-credential': 'no API key is set for this model',
-    auth: 'the provider rejected the API key',
-    'rate-limit': 'the provider is rate limiting; try again shortly',
-    timeout: 'the provider did not answer in time',
-    network: 'the provider could not be reached',
-    'bad-response': 'the provider returned a response that could not be read',
-    configuration: 'the model configuration is incomplete or invalid',
-    cancelled: 'the turn was cancelled',
-  };
-  if (typeof code === 'string' && known[code]) return `${code}: ${known[code]}`;
-  if (typeof code === 'string' && code) return `${code}: ${message}`;
-  return message || 'the runtime refused this turn';
-}
-
-export interface CreateGroupInput {
-  title: string;
-  agentIds: Identifier[];
-  turnPolicy?: Partial<TurnPolicy>;
-  budget?: Partial<GroupBudget>;
-  contextWindow?: ContextWindow;
-  recentLimit?: number;
-}
-
-export interface GroupEngineConfig {
-  adapter: AgentAdapter;
-  /**
-   * Provider session handles, when an adapter can resume one.
-   *
-   * Optional so every existing caller keeps working: without a store the engine
-   * behaves exactly as before and passes no session ref.
-   */
-  sessionRefs?: SessionRefStore;
-  ledger?: BudgetLedger;
-  sink?: EventSink;
-  clock?: () => number;
-  skillsFor?: (agentId: Identifier) => string[];
-  memoriesFor?: (agentId: Identifier, groupId: Identifier, queryText: string) => string[];
-  /**
-   * Called after the human message and after every committed reply.
-   *
-   * The host wires this to its incremental save: without it a whole round lived in
-   * memory only, so a force-kill during a slow provider call lost the question and
-   * every reply already paid for.
-   */
-  onProgress?: () => void;
-  /** how much history to send; see context-budget.ts */
-  contextBudget?: Partial<ContextBudgetConfig>;
-  /**
-   * USD per 1M tokens for the model that will answer for this agent, or null when
-   * the price is unknown. The pre-inference estimate used to be a flat $0.01,
-   * which had nothing to do with what the turn actually costs: a cheap model was
-   * stopped early and an expensive one could overrun a `maxCost` cap unimpeded.
-   */
-  priceFor?: (agentId: Identifier) => { input: number; output: number } | null;
-  /** Exact per-turn output ceiling exposed by the real model adapter. */
-  outputTokensFor?: (agentId: Identifier) => number | null | undefined;
-  /** Token count assumed for the reply when estimating cost. */
-  estimatedOutputTokens?: number;
-  /** Persona text that the real adapter puts in its system prompt. */
-  personaFor?: (agentId: Identifier) => string;
-  /**
-   * Reports when an agent actually enters and leaves an adapter call.
-   *
-   * The roster's `state` is configured by the person; it cannot tell the interface
-   * who is working right now. Bracketing the one awaited call gives the UI a
-   * truthful "working" signal without inferring it from the conversation-wide busy
-   * flag, which stays true between turns and while a stop is unwinding.
-   */
-  onAgentActivity?: (agentId: Identifier, active: boolean) => void;
-  /**
-   * Reports answer text while a model is still producing it.
-   *
-   * `text` is the whole answer so far, not the latest fragment, so a polling view
-   * never has to reassemble a stream it may have missed between ticks.
-   */
-  onAgentDelta?: (agentId: Identifier, text: string) => void;
-  /**
-   * Called once per round, after the round-ended event and after any reply has
-   * been committed. The host uses it for the native notification: the UI may be
-   * hidden, minimized, or behind another app when a long round finishes.
-   */
-  onRoundEnded?: (summary: RoundEndedSummary) => void;
-  /**
-   * Reports what an agent is doing, in one line, for its card.
-   *
-   * The roster's `state` is configured by the person; this is the agent's own
-   * report. Presentation-only: a throwing observer must not fail the turn.
-   */
-  onAgentStatus?: (line: AgentStatusLine) => void;
-}
-
-/** What a finished round looked like to a presentation layer. */
-export interface RoundEndedSummary {
-  groupId: Identifier;
-  groupTitle: string;
-  reason: StopReason;
-  detail: string | null;
-  turns: number;
-  /** the last agent reply in the round, for a one-line preview */
-  lastReply: string | null;
-}
-
-/** Extra controls for one round; both are absent in the normal chat path. */
-export interface RoundOptions {
-  /**
-   * Speak in exactly this order, ignoring the group's turn policy.
-   *
-   * Used by a dispatched task, where the worker is decided by the dispatch rather
-   * than by rotation.
-   */
-  speakers?: Identifier[];
-  /** The task this round is doing; recorded with the status line. */
-  taskId?: Identifier;
-}
-
-const DEFAULT_POLICY: TurnPolicy = {
-  kind: 'round-robin',
-  hostAgentId: null,
-  maxTurnsPerRound: 6,
-  maxRelayDepth: 3,
-};
-
-const DEFAULT_BUDGET: GroupBudget = {
-  maxTokens: null,
-  maxCost: null,
-  maxTurns: null,
-  timeoutMs: null,
-};
-
-/** The first non-empty line of a reply, for a one-line status. */
-function firstLineOf(body: string): string {
-  return body.split(/\r?\n/).find((line) => line.trim()) ?? '';
-}
-
-function validateBudget(budget: GroupBudget): void {
-  for (const key of ['maxTokens', 'maxTurns', 'timeoutMs'] as const) {
-    const value = budget[key];
-    if (value !== null && (!Number.isSafeInteger(value) || value <= 0)) {
-      throw new GroupEngineError(`${key} must be a positive safe integer or null`);
-    }
-  }
-  if (budget.maxCost !== null && (!Number.isFinite(budget.maxCost) || budget.maxCost <= 0)) {
-    throw new GroupEngineError('maxCost must be a positive finite number or null');
-  }
-}
+export {
+  GroupEngineError,
+  MAX_ROUND_TURNS,
+  MAX_SEEN_EVENT_IDS_PER_GROUP,
+  RoundBusyError,
+  describeAdapterError,
+} from './group-contract.ts';
+export type {
+  CreateGroupInput,
+  GroupEngineConfig,
+  RoundEndedSummary,
+  RoundOptions,
+} from './group-contract.ts';
 
 export class GroupEngine {
   groups = new Map<Identifier, Group>();
@@ -233,25 +70,13 @@ export class GroupEngine {
   personaFor: (agentId: Identifier) => string;
   /** Exact per-turn output ceiling exposed by the real model adapter. */
   outputTokensFor?: (agentId: Identifier) => number | null | undefined;
-  onAgentActivity: (agentId: Identifier, active: boolean) => void;
-  onAgentDelta: (agentId: Identifier, text: string) => void;
-  onRoundEnded: (summary: RoundEndedSummary) => void;
-  onAgentStatus: (line: AgentStatusLine) => void;
   /** Provider session handles, or null when nothing here can resume one. */
   sessionRefs: SessionRefStore | null;
   estimatedOutputTokens: number;
-  /** answer text being produced right now, one entry per running group */
-  private live = new Map<Identifier, { agentId: Identifier; text: string }>();
+  /** Presentation observers and live preview text; never part of round logic. */
+  private readonly reporter: RoundReporter;
   /** summary of the most recent context selection, for the UI */
-  lastContext: {
-    dropped: number;
-    estimatedTokens: number;
-    stopReason: string;
-    /** dropped messages folded into the digest */
-    summarized: number;
-    /** estimated tokens of the digest block */
-    digestTokens: number;
-  } | null;
+  lastContext: RoundContextSummary | null;
   /**
    * The request currently running for each group, so stop() can reach it.
    * Each group owns its own cancellation token: the same agent can be mid-turn
@@ -271,43 +96,16 @@ export class GroupEngine {
     this.priceFor = config.priceFor ?? (() => null);
     this.personaFor = config.personaFor ?? (() => '');
     this.outputTokensFor = config.outputTokensFor;
-    this.onAgentActivity = config.onAgentActivity ?? (() => {});
-    this.onAgentDelta = config.onAgentDelta ?? (() => {});
-    this.onRoundEnded = config.onRoundEnded ?? (() => {});
-    this.onAgentStatus = config.onAgentStatus ?? (() => {});
     this.sessionRefs = config.sessionRefs ?? null;
     this.estimatedOutputTokens = config.estimatedOutputTokens ?? 512;
     this.lastContext = null;
-  }
-
-  /**
-   * Activity observers are presentation-only. One that throws must not turn a
-   * legitimate adapter call into a failed round, so failures are swallowed here.
-   */
-  private reportActivity(agentId: Identifier, active: boolean): void {
-    try {
-      this.onAgentActivity(agentId, active);
-    } catch {
-      // ignored by design
-    }
-  }
-
-  /**
-   * Appends a streamed fragment and publishes the whole answer so far.
-   *
-   * Presentation-only, like activity: a throwing observer must not fail a turn that
-   * the provider is billing for.
-   */
-  private reportDelta(groupId: Identifier, agentId: Identifier, delta: string): void {
-    if (!delta) return;
-    const current = this.live.get(groupId);
-    const text = (current && current.agentId === agentId ? current.text : '') + delta;
-    this.live.set(groupId, { agentId, text });
-    try {
-      this.onAgentDelta(agentId, text);
-    } catch {
-      // ignored by design
-    }
+    this.reporter = new RoundReporter({
+      clock: () => this.clock(),
+      onAgentActivity: config.onAgentActivity ?? (() => {}),
+      onAgentDelta: config.onAgentDelta ?? (() => {}),
+      onAgentStatus: config.onAgentStatus ?? (() => {}),
+      onRoundEnded: config.onRoundEnded ?? (() => {}),
+    });
   }
 
   /**
@@ -317,8 +115,7 @@ export class GroupEngine {
    * holding an event stream open across the renderer/host boundary.
    */
   liveFor(groupId: Identifier): { agentId: Identifier; text: string } | null {
-    const current = this.live.get(groupId);
-    return current ? { ...current } : null;
+    return this.reporter.liveFor(groupId);
   }
 
   /** True when the adapter that will answer for this agent can resume a session. */
@@ -331,33 +128,6 @@ export class GroupEngine {
       // is a larger prompt, while the cost of claiming a resume that does not exist
       // is a turn with no history at all.
       return false;
-    }
-  }
-
-  /**
-   * Publishes one status line for an agent's card.
-   *
-   * Presentation-only and bounded: a model reply can be long, and a card that shows
-   * 4 kB of text is not a status. Failures are swallowed because this must never
-   * turn a paid-for turn into an error.
-   */
-  private reportStatus(
-    agentId: Identifier,
-    comment: string | null | undefined,
-    state: AgentWorkState,
-    taskId: Identifier | null,
-  ): void {
-    const text = (comment ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
-    try {
-      this.onAgentStatus({
-        agentId,
-        comment: text || (state === 'in-progress' ? 'working' : 'idle'),
-        state,
-        taskId,
-        at: this.clock(),
-      });
-    } catch {
-      // ignored by design
     }
   }
 
@@ -483,34 +253,15 @@ export class GroupEngine {
     afterMessageId: Identifier | null = null,
   ): { text: string; includedIds: Set<Identifier> } {
     const group = this.require(groupId);
-    const all = this.history(groupId);
-    let candidates = all;
-    if (afterMessageId !== null) {
-      const index = all.findIndex((m) => m.id === afterMessageId);
-      // A stale handle (the transcript was replaced, or the message was pruned) must
-      // not silently send an empty context: it falls back to the full window.
-      if (index >= 0) candidates = all.slice(index + 1);
-    }
-    if (group.contextWindow === 'recent') candidates = candidates.slice(-group.recentLimit);
-    if (group.contextWindow === 'mentions-only') {
-      candidates = candidates.filter((m) => m.mentions.includes(agentId) || m.author.kind === 'human');
-    }
-
-    // Even after the window filter a long conversation can exceed what the model
-    // accepts, so the selection is additionally capped by a token budget. What was
-    // dropped is recorded so the UI can say so rather than silently losing history.
-    const names: Record<string, string> = {};
-    for (const member of group.members) names[member.agentId] = member.agentId;
-    const selection = selectContext(candidates, names, this.contextBudget);
-    this.lastContext = {
-      dropped: selection.dropped,
-      estimatedTokens: selection.estimatedTokens,
-      stopReason: selection.stopReason,
-      summarized: selection.summarized,
-      digestTokens: selection.digestTokens,
-    };
-    // Remote-origin content is inert: it is included as plain text only, never parsed.
-    return { text: selection.text, includedIds: new Set(selection.messages.map((m) => m.id)) };
+    const context = buildRoundContext(
+      group,
+      this.history(groupId),
+      agentId,
+      afterMessageId,
+      this.contextBudget,
+    );
+    this.lastContext = context.summary;
+    return { text: context.text, includedIds: context.includedIds };
   }
 
   /**
@@ -724,7 +475,7 @@ export class GroupEngine {
         // memory used to lose the keyword comparison and nothing was ever injected.
         memories: this.memoriesFor(nextSpeaker, groupId, humanInput.body),
         remainingTokens: this.ledger.remainingTokens(groupId),
-        onDelta: (delta) => this.reportDelta(groupId, nextSpeaker, delta),
+        onDelta: (delta) => this.reporter.delta(groupId, nextSpeaker, delta),
         ...(resumeSupported ? { sessionRef: resume?.ref ?? null } : {}),
         ...(options.taskId ? { taskId: options.taskId } : {}),
       };
@@ -763,10 +514,10 @@ export class GroupEngine {
       this.active.set(groupId, active);
       // A retried or new turn starts its preview empty rather than appending to the
       // previous speaker's unfinished text.
-      this.live.delete(groupId);
+      this.reporter.clearLive(groupId);
       let reply: AgentReply;
-      this.reportActivity(nextSpeaker, true);
-      this.reportStatus(nextSpeaker, null, 'in-progress', options.taskId ?? null);
+      this.reporter.activity(nextSpeaker, true);
+      this.reporter.status(nextSpeaker, null, 'in-progress', options.taskId ?? null);
       try {
         reply = await this.adapter.invoke(invocation, token);
       } catch (e) {
@@ -781,10 +532,10 @@ export class GroupEngine {
         break;
       } finally {
         if (this.active.get(groupId) === active) this.active.delete(groupId);
-        if (this.live.get(groupId)?.agentId === nextSpeaker) this.live.delete(groupId);
+        this.reporter.releaseLive(groupId, nextSpeaker);
         // Balance the `true` above on every exit path: success, adapter error,
         // timeout and stop all unwind through here.
-        this.reportActivity(nextSpeaker, false);
+        this.reporter.activity(nextSpeaker, false);
       }
       if (reply.blocked) {
         stopDetail = 'the runtime refused this turn';
@@ -831,7 +582,12 @@ export class GroupEngine {
           // An unusable handle costs a larger prompt next turn, not this reply.
         }
       }
-      this.reportStatus(nextSpeaker, reply.statusComment ?? firstLineOf(reply.body), 'completed', options.taskId ?? null);
+      this.reporter.status(
+        nextSpeaker,
+        reply.statusComment ?? firstLineOf(reply.body),
+        'completed',
+        options.taskId ?? null,
+      );
       if (reply.servedByFallback) failovers += 1;
       if (reply.servedBy) servedBy = { providerId: reply.servedBy.providerId, model: reply.servedBy.model };
       turns += 1;
@@ -858,7 +614,7 @@ export class GroupEngine {
       this.active.delete(groupId);
       // A stream that never settled must not leave a preview behind for the next
       // round to inherit.
-      this.live.delete(groupId);
+      this.reporter.clearLive(groupId);
     }
 
     this.clearStop(groupId);
@@ -866,18 +622,14 @@ export class GroupEngine {
 
     // Presentation-only, like activity: a failing notification must not turn a
     // round that actually succeeded into a thrown error.
-    try {
-      this.onRoundEnded({
-        groupId,
-        groupTitle: group.title,
-        reason,
-        detail: reason === 'adapter-blocked' ? stopDetail : null,
-        turns,
-        lastReply,
-      });
-    } catch {
-      // ignored by design
-    }
+    this.reporter.roundEnded({
+      groupId,
+      groupTitle: group.title,
+      reason,
+      detail: reason === 'adapter-blocked' ? stopDetail : null,
+      turns,
+      lastReply,
+    });
 
     return {
       groupId,
