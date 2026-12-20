@@ -261,6 +261,8 @@ and the verification commands for each platform.
 ```bash
 pnpm run verify       # source gate: compliance, runtime, quality gate, golden journey, tests, five typechecks, icon
 pnpm run verify:source # also builds UI/main and checks dist/ (no release artifacts needed)
+pnpm run lint         # whole-tree style/compliance/ratchet check without typechecks
+pnpm run test:coverage # behaviour suite with coverage thresholds (core, host, shell, contracts)
 pnpm run dist:dir     # unpacked app in release/win-unpacked
 pnpm run dist         # zip + portable
 pnpm run dist:nsis    # NSIS installer

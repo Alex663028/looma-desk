@@ -33,6 +33,8 @@
     "quality:all": "node scripts/quality-gate.mjs --all",
     "clean:release": "node scripts/clean-release.mjs",
     "test": "node --test tests/*.test.ts",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-exclude=\"src/renderer/**\" --test-coverage-lines=85 --test-coverage-branches=75 --test-coverage-functions=80 tests/*.test.ts",
+    "lint": "node scripts/quality-gate.mjs --all --no-typecheck",
     "compliance": "node scripts/compliance-check.mjs",
     "docs:lint": "node scripts/doc-lint.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.base.json",
