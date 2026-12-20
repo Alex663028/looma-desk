@@ -44,7 +44,10 @@ import { McpRegistry } from '../core/mcp/registry.ts';
 import type {
   AgentStatusLine, TaskDispatch, Trigger, WorkTask,
 } from '../contracts/domain.ts';
-import { nodeInstallCandidates, resolveCommand } from '../core/agents/binary-locator.ts';
+import { nodeInstallCandidates } from '../core/agents/binary-locator.ts';
+import {
+  buildToolchainReport, hasNodeInDir, persistToolchainDirsFile, readRememberedToolchainDirs,
+} from './toolchain.ts';
 import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, chmodSync } from 'node:fs';
 import { newId, now } from '../core/util.ts';
 import { buildBackup, backupFilename, isEmptyBackup, uniqueBackupName } from './backup.ts';
@@ -708,11 +711,11 @@ export class AppHost {
       .filter((dir) => dir.length > 0);
     const remembered = fromConfig.length > 0
       ? [...new Set(fromConfig)]
-      : this.readRememberedToolchainDirs();
+      : readRememberedToolchainDirs(dirname(this.dbPath));
 
     // Auto-detect first, so a portable Node on a drive root works with no setup.
     const detected = nodeInstallCandidates(process.platform, process.env)
-      .filter((dir) => !remembered.includes(dir) && this.hasNode(dir));
+      .filter((dir) => !remembered.includes(dir) && hasNodeInDir(dir));
     return [...remembered, ...detected];
   }
 
@@ -789,88 +792,14 @@ export class AppHost {
     try { chmodSync(file, 0o600); } catch { /* Windows ignores POSIX modes */ }
   }
 
-  /** Remembers the toolchain directories beside the database. */
-  private readRememberedToolchainDirs(): string[] {
-    try {
-      const file = join(dirname(this.dbPath), 'toolchain-dirs.json');
-      if (!existsSync(file)) return [];
-      const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown;
-      if (!Array.isArray(parsed)) return [];
-      return [...new Set(parsed.map((dir) => String(dir).trim()).filter((dir) => dir.length > 0))];
-    } catch {
-      // A broken settings file must not stop the app; PATH still works.
-      return [];
-    }
-  }
-
-  /** true when a node executable is reachable from this directory. */
-  private hasNode(dir: string): boolean {
-    try {
-      return existsSync(join(dir, process.platform === 'win32' ? 'node.exe' : 'node'));
-    } catch {
-      return false;
-    }
-  }
-
-  /** Resolves a package manager command to its absolute path, for the status card. */
-  private managerPath(managerId: string): string | null {
-    // searchDirs(), not toolchainDirs: a manager that lives inside the private
-    // runtime is found through its bin directory, and the card must name the path
-    // the installer will actually execute.
-    const report = resolveCommand(
-      managerId, this.agentInstaller.env['PATH'] ?? '', this.agentInstaller.platform,
-      this.agentInstaller.env, this.agentInstaller.searchDirs(),
-    );
-    return report.path;
-  }
-
-  /**
-   * Builds the toolchain card's payload: where the executables are, and which
-   * versions answer.
-   *
-   * Both toolchain channels return this, so the shape lives in one place. When the
-   * two cases each listed their own fields, the renderer could read a field one of
-   * them no longer produced.
-   */
+  /** Builds the toolchain card's payload; see `toolchain.ts`. */
   async toolchainReport(): Promise<ToolchainStatus> {
-    // `node` is resolved for its path and probed for its version, so the card can
-    // show both where it lives and whether it answers.
-    const nodeProbe = await this.agentInstaller.runner.run('node', ['--version'], 10_000);
-    const nodeReport = resolveCommand(
-      'node', this.agentInstaller.env['PATH'] ?? '', this.agentInstaller.platform,
-      this.agentInstaller.env, this.agentInstaller.searchDirs(),
-    );
-    const detection = await this.agentInstaller.manager();
-    const found = detection.found[0];
-    // The message names everything searched, including the private runtime's bin
-    // directory; otherwise "not found" would be shown beside a path it missed.
-    const searched = this.agentInstaller.searchDirs();
-    const reason = nodeProbe.notFound && !found
-      ? `node 与 npm 均未找到。已搜索目录：${searched.join('；') || '（无，仅 PATH）'}。`
-      : null;
-    return {
-      dirs: this.toolchainDirs,
-      node: nodeReport.path,
-      nodeVersion: nodeProbe.notFound ? null : (nodeProbe.stdout.trim() || nodeProbe.stderr.trim() || null),
-      // The manager that answered, named as itself: a machine with pnpm but no
-      // npm must not have its pnpm labelled as npm in the card.
-      managerId: detection.manager?.id ?? null,
-      managerLabel: detection.manager?.label ?? null,
-      npm: found ? this.managerPath(found.id) : null,
-      npmVersion: found ? (found.version ?? null) : null,
-      reason,
-    };
+    return buildToolchainReport(this.agentInstaller, this.toolchainDirs);
   }
 
   /** Writes the toolchain directories so the next launch remembers them. */
   persistToolchainDirs(dirs: string[]): void {
-    try {
-      const file = join(dirname(this.dbPath), 'toolchain-dirs.json');
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, JSON.stringify(dirs, null, 2), 'utf8');
-    } catch (e) {
-      this.log('toolchain persist failed', e instanceof Error ? e.message : String(e));
-    }
+    persistToolchainDirsFile(dirname(this.dbPath), dirs, this.log);
   }
 
   /**
