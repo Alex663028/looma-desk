@@ -5,6 +5,7 @@ import type { Identifier, InjectionLog, MemoryRecord, MemoryScope, UsageEntry } 
 import { MemoryError } from '../../core/recall/memory-service.ts';
 import { addUsage, emptyUsage } from '../../core/util.ts';
 import type { AppHost } from '../app-host.ts';
+import { fieldsOf, optionalString, requireString } from './fields.ts';
 import type { HandlerTable } from './registry.ts';
 
 const MEMORY_INJECTION_PAGE_MAX = 500;
@@ -14,15 +15,18 @@ export const knowledgeHandlers: HandlerTable = {
   [IPC_CHANNELS.skillList]: (host) => (host as AppHost).skills.list(),
 
   [IPC_CHANNELS.skillInstall]: (host, payload) => {
-    const p = payload as { document: string; source: string };
-    return (host as AppHost).skills.install(p.document, p.source);
+    const p = fieldsOf(payload);
+    return (host as AppHost).skills.install(requireString(p, 'document'), optionalString(p, 'source') ?? '');
   },
 
   [IPC_CHANNELS.memoryList]: (host) => (host as AppHost).memory.list(),
 
   [IPC_CHANNELS.memoryWrite]: (host, payload) => {
-    const p = payload as { text: string; scope: string };
-    return (host as AppHost).memory.write({ text: p.text, scope: p.scope as MemoryRecord['scope'] });
+    const p = fieldsOf(payload);
+    return (host as AppHost).memory.write({
+      text: requireString(p, 'text'),
+      scope: requireString(p, 'scope') as MemoryRecord['scope'],
+    });
   },
 
   [IPC_CHANNELS.memoryForget]: (host, payload) => {
@@ -59,15 +63,14 @@ export const knowledgeHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.memoryClear]: (host, payload) => {
-    const p = (payload ?? {}) as {
-      scope?: MemoryScope;
-      ownerId?: Identifier;
-      groupId?: Identifier;
-    };
+    const p = fieldsOf(payload);
+    const scope = optionalString(p, 'scope');
+    const ownerId = optionalString(p, 'ownerId');
+    const groupId = optionalString(p, 'groupId');
     const filter: { scope?: MemoryScope; ownerId?: Identifier; groupId?: Identifier } = {};
-    if (p.scope !== undefined) filter.scope = p.scope;
-    if (p.ownerId !== undefined) filter.ownerId = p.ownerId;
-    if (p.groupId !== undefined) filter.groupId = p.groupId;
+    if (scope !== undefined) filter.scope = scope as MemoryScope;
+    if (ownerId !== undefined) filter.ownerId = ownerId;
+    if (groupId !== undefined) filter.groupId = groupId;
     return { removed: (host as AppHost).memory.clear(filter) };
   },
 
@@ -84,10 +87,11 @@ export const knowledgeHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.memoryInjections]: (host, payload) => {
-    const p = (payload ?? {}) as { limit?: unknown };
+    const p = fieldsOf(payload);
     let limit = MEMORY_INJECTION_PAGE_DEFAULT;
-    if (typeof p.limit === 'number' && Number.isFinite(p.limit)) {
-      limit = Math.min(MEMORY_INJECTION_PAGE_MAX, Math.max(1, Math.floor(p.limit)));
+    const requested = p['limit'];
+    if (typeof requested === 'number' && Number.isFinite(requested)) {
+      limit = Math.min(MEMORY_INJECTION_PAGE_MAX, Math.max(1, Math.floor(requested)));
     }
     const indexed = (host as AppHost).memory.injections.map((log: InjectionLog, index: number) => ({ log, index }));
     indexed.sort((a, b) => b.log.at - a.log.at || b.index - a.index);

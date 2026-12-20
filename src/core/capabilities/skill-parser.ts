@@ -57,6 +57,7 @@ function asArray(v: string | string[] | undefined): string[] {
 
 // Minimal, dependency-free frontmatter parser for the project's own skill format.
 export function parseSkillDocument(raw: string): ParsedSkill {
+  if (typeof raw !== 'string') throw new SkillDocumentError('document must be a string');
   const text = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').trimStart();
   if (!text.startsWith('---\n')) {
     throw new SkillDocumentError('document must start with a "---" frontmatter delimiter');

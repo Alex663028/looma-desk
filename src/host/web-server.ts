@@ -373,7 +373,14 @@ export class WebServer {
   }
 
   private async readJson(req: IncomingMessage, limit = 512 * 1024): Promise<Record<string, unknown>> {
-    return readJsonBody(req, limit);
+    const value: unknown = await readJsonBody(req, limit);
+    // `readJsonBody` returns whatever JSON parses to. A body of `null`, a list or a
+    // bare string used to reach `body.channel` and throw a TypeError the classifier
+    // reported as a 500; the remote gateway already rejects non-objects with a 400.
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      throw new SyntaxError('request body must be a JSON object');
+    }
+    return value as Record<string, unknown>;
   }
 
   /**

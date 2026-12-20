@@ -372,8 +372,10 @@ persistence layer or the remote surface.
   rate windows; the 2026-12-14 re-review hardened them. The 2026-12-15 follow-up
   adds a changed-file quality gate with a debt ratchet, a hidden-renderer CDP
   check and a golden end-to-end journey. The 2026-12-17 pass adds MCP tool servers,
-  the task board panel and expanded memory management; 334 files are scanned by the
-  compliance gate (339 by the quality gate). The quality gate now ignores comment
+  the task board panel and expanded memory management; the 2026-12-20 defect pass
+  validates host payload fields, forwards the full group turn policy on create and
+  rejects non-boolean trigger flags. 336 files are scanned by the compliance gate
+  (341 by the quality gate). The quality gate now ignores comment
   prose when looking for explicit `any`, a test keeps every contract channel in
   exactly one of the local API allow-list or its explicit exclusions, and unchanged
   live-stream polls no longer notify subscribers.

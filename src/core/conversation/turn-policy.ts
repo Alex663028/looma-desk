@@ -1,4 +1,5 @@
 import type { Identifier, GroupMember, TurnPolicy } from '../../contracts/domain.ts';
+import { GroupEngineError } from './group-contract.ts';
 
 export interface SpeakerSelectionInput {
   policy: TurnPolicy;
@@ -48,9 +49,19 @@ export function selectNextSpeaker(input: SpeakerSelectionInput): Identifier | nu
 }
 
 export function assertPolicy(policy: TurnPolicy): void {
-  if (policy.maxTurnsPerRound < 1) throw new Error('Turn policy requires at least one turn');
-  if (policy.maxRelayDepth < 0) throw new Error('Relay depth cannot be negative');
-  if (policy.kind === 'host' && policy.hostAgentId === null) {
-    throw new Error('Host policy requires a host agent');
+  // A non-number (or NaN) passed every `<` comparison and left the round with no
+  // usable turn ceiling; require a real integer instead. GroupEngineError marks
+  // these as caller mistakes, so a bad policy over the API answers 400, not 500.
+  if (!Number.isSafeInteger(policy.maxTurnsPerRound) || policy.maxTurnsPerRound < 1) {
+    throw new GroupEngineError('Turn policy requires at least one turn');
+  }
+  if (!Number.isSafeInteger(policy.maxRelayDepth) || policy.maxRelayDepth < 0) {
+    throw new GroupEngineError('Relay depth cannot be negative');
+  }
+  if (policy.kind !== 'round-robin' && policy.kind !== 'mention' && policy.kind !== 'host' && policy.kind !== 'relay') {
+    throw new GroupEngineError(`Unknown turn policy: ${String(policy.kind)}`);
+  }
+  if (policy.kind === 'host' && (typeof policy.hostAgentId !== 'string' || !policy.hostAgentId)) {
+    throw new GroupEngineError('Host policy requires a host agent');
   }
 }

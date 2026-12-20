@@ -5,8 +5,11 @@
 // they can be tested without a host. What belongs here is the check that the group a
 // caller names actually exists, and the shape of the answer.
 import { IPC_CHANNELS } from '../../contracts/ipc.ts';
-import type { Identifier } from '../../contracts/domain.ts';
+import { ChannelPayloadError } from '../channel-policy.ts';
 import { HostError, type AppHost } from '../app-host.ts';
+import {
+  fieldsOf, optionalBoolean, optionalNumber, optionalString, requireString, requireText,
+} from './fields.ts';
 import type { HandlerTable } from './registry.ts';
 
 function requireTrigger(host: AppHost, triggerId: unknown) {
@@ -19,20 +22,25 @@ function requireTrigger(host: AppHost, triggerId: unknown) {
 export const triggersHandlers: HandlerTable = {
   [IPC_CHANNELS.triggerList]: (host, payload) => {
     const h = host as AppHost;
-    return h.triggers.list((payload as { groupId?: Identifier } | undefined)?.groupId);
+    return h.triggers.list(optionalString(fieldsOf(payload), 'groupId'));
   },
 
   [IPC_CHANNELS.triggerCreate]: (host, payload) => {
     const h = host as AppHost;
-    const p = payload as {
-      groupId: Identifier; prompt: string; kind: 'interval' | 'webhook'; intervalMs?: number;
-    };
-    if (!h.engine.groups.has(p.groupId)) throw new HostError('Unknown group');
+    const p = fieldsOf(payload);
+    const groupId = requireText(p, 'groupId');
+    const prompt = requireString(p, 'prompt');
+    const kind = p['kind'];
+    if (kind !== 'interval' && kind !== 'webhook') {
+      throw new ChannelPayloadError('"kind" must be "interval" or "webhook"');
+    }
+    const intervalMs = optionalNumber(p, 'intervalMs');
+    if (!h.engine.groups.has(groupId)) throw new HostError('Unknown group');
     const created = h.triggers.create({
-      groupId: p.groupId,
-      prompt: p.prompt,
-      kind: p.kind,
-      ...(p.intervalMs !== undefined ? { intervalMs: p.intervalMs } : {}),
+      groupId,
+      prompt,
+      kind,
+      ...(intervalMs !== undefined ? { intervalMs } : {}),
     });
     return {
       trigger: created.trigger,
@@ -46,26 +54,30 @@ export const triggersHandlers: HandlerTable = {
 
   [IPC_CHANNELS.triggerUpdate]: (host, payload) => {
     const h = host as AppHost;
-    const p = payload as { triggerId: Identifier; prompt?: string; intervalMs?: number; enabled?: boolean };
-    requireTrigger(h, p.triggerId);
-    return h.triggers.update(p.triggerId, {
-      ...(p.prompt !== undefined ? { prompt: p.prompt } : {}),
-      ...(p.intervalMs !== undefined ? { intervalMs: p.intervalMs } : {}),
-      ...(p.enabled !== undefined ? { enabled: p.enabled } : {}),
+    const p = fieldsOf(payload);
+    const triggerId = requireText(p, 'triggerId');
+    requireTrigger(h, triggerId);
+    const prompt = optionalString(p, 'prompt');
+    const intervalMs = optionalNumber(p, 'intervalMs');
+    const enabled = optionalBoolean(p, 'enabled');
+    return h.triggers.update(triggerId, {
+      ...(prompt !== undefined ? { prompt } : {}),
+      ...(intervalMs !== undefined ? { intervalMs } : {}),
+      ...(enabled !== undefined ? { enabled } : {}),
     });
   },
 
   [IPC_CHANNELS.triggerRemove]: (host, payload) => {
     const h = host as AppHost;
-    const p = payload as { triggerId: Identifier };
-    requireTrigger(h, p.triggerId);
-    return { removed: h.triggers.remove(p.triggerId) };
+    const triggerId = requireText(fieldsOf(payload), 'triggerId');
+    requireTrigger(h, triggerId);
+    return { removed: h.triggers.remove(triggerId) };
   },
 
   [IPC_CHANNELS.triggerRun]: (host, payload) => {
     const h = host as AppHost;
-    const p = payload as { triggerId: Identifier };
-    requireTrigger(h, p.triggerId);
-    return h.fireTrigger(p.triggerId);
+    const triggerId = requireText(fieldsOf(payload), 'triggerId');
+    requireTrigger(h, triggerId);
+    return h.fireTrigger(triggerId);
   },
 };

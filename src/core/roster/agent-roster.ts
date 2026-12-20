@@ -28,7 +28,8 @@ export class AgentRoster {
   }
 
   create(input: NewAgentInput): Agent {
-    const displayName = input.displayName.trim();
+    if (!input || typeof input !== 'object') throw new RosterError('Agent input is required');
+    const displayName = typeof input.displayName === 'string' ? input.displayName.trim() : '';
     if (!displayName) throw new RosterError('Agent display name is required');
     for (const a of this.agents.values()) {
       if (!a.displayName || a.state === 'archived') continue;
@@ -41,7 +42,7 @@ export class AgentRoster {
       id: newId('agent'),
       displayName,
       avatarRef: input.avatarRef ?? null,
-      persona: input.persona,
+      persona: typeof input.persona === 'string' ? input.persona : '',
       model: input.model,
       tools: input.tools ?? { allowed: [], denied: [] },
       skills: input.skills ?? [],

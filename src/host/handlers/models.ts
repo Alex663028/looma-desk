@@ -6,7 +6,11 @@ import { probeProvider } from '../../core/models/chat-client.ts';
 import { discoverModels, normaliseBaseUrl, type DiscoveryProtocol } from '../../core/models/discovery.ts';
 import { PROVIDER_PRESETS, isLoopback } from '../../core/models/registry.ts';
 import type { ProviderConfig } from '../../core/models/types.ts';
+import { ChannelPayloadError } from '../channel-policy.ts';
 import { HostError, type AppHost } from '../app-host.ts';
+import {
+  fieldsOf, optionalBoolean, optionalNullableString, optionalString, requireString, requireText,
+} from './fields.ts';
 import type { HandlerTable } from './registry.ts';
 
 /**
@@ -19,6 +23,28 @@ import type { HandlerTable } from './registry.ts';
 function describeDiscoveryError(error: unknown): string {
   if (error instanceof ModelError) return `${error.code}: ${error.message}`;
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Reads a (providerId, model) pair that names either a real target or nothing.
+ *
+ * Both fields are nullable on purpose: null/absent means "clear". One present and the
+ * other absent is a caller mistake that used to reach `getModel(undefined, ...)`.
+ */
+function bindingTarget(p: Record<string, unknown>): { providerId: Identifier | null; model: string | null } {
+  const providerId = optionalNullableString(p, 'providerId') ?? null;
+  const model = optionalNullableString(p, 'model') ?? null;
+  if ((providerId === null) !== (model === null)) {
+    throw new ChannelPayloadError('"providerId" and "model" must both be set or both be null');
+  }
+  return { providerId, model };
+}
+
+/** The agent a binding belongs to; an unknown id would be a row nobody can see. */
+function requireAgent(host: AppHost, p: Record<string, unknown>): Identifier {
+  const agentId = requireText(p, 'agentId');
+  if (!host.roster.get(agentId)) throw new HostError('Unknown agent');
+  return agentId;
 }
 
 export const modelHandlers: HandlerTable = {
@@ -41,58 +67,54 @@ export const modelHandlers: HandlerTable = {
 
   [IPC_CHANNELS.providerAdd]: (host, payload) => {
     const h = host as AppHost;
-    const p = payload as {
-      label: string; protocol: string; baseUrl: string;
-      credentialRef?: string | null; local?: boolean;
-    };
+    const p = fieldsOf(payload);
+    const label = requireString(p, 'label');
+    const protocol = requireString(p, 'protocol');
+    const baseUrl = requireString(p, 'baseUrl');
+    const credentialRef = optionalNullableString(p, 'credentialRef');
+    const local = optionalBoolean(p, 'local');
     const created = h.registry.addProvider({
-      label: p.label,
-      protocol: p.protocol as WireProtocol,
-      baseUrl: p.baseUrl,
-      credentialRef: p.credentialRef ?? null,
-      local: p.local,
+      label,
+      protocol: protocol as WireProtocol,
+      baseUrl,
+      ...(credentialRef !== undefined ? { credentialRef } : {}),
+      ...(local !== undefined ? { local } : {}),
     });
     return { providerId: created.id };
   },
 
   [IPC_CHANNELS.providerRemove]: (host, payload) => {
     const h = host as AppHost;
-    const p = payload as { providerId: Identifier };
+    const providerId = requireText(fieldsOf(payload), 'providerId');
     // Read the ref before the row goes away: the credential outlives the provider
     // otherwise, and with a persistent store that leaves a live API key sealed on
     // disk for an endpoint nobody can see any more.
-    const ref = h.registry.providers.get(p.providerId)?.credentialRef ?? null;
+    const ref = h.registry.providers.get(providerId)?.credentialRef ?? null;
     for (const [agentId, b] of h.bindings) {
-      if (b.providerId === p.providerId) {
+      if (b.providerId === providerId) {
         h.bindings.delete(agentId);
-      } else if (b.fallback?.providerId === p.providerId) {
+      } else if (b.fallback?.providerId === providerId) {
         // Keep the agent's primary; only the now-dangling second choice goes.
         h.bindings.set(agentId, { providerId: b.providerId, model: b.model });
       }
     }
-    const removed = h.registry.removeProvider(p.providerId);
+    const removed = h.registry.removeProvider(providerId);
     const releasedRef = ref ? h.releaseCredentialIfUnused(ref) : null;
     return { removed, releasedCredentialRef: releasedRef };
   },
 
   [IPC_CHANNELS.providerTest]: async (host, payload) => {
     const h = host as AppHost;
-    const p = payload as {
-      providerId?: Identifier;
-      model: string;
-      baseUrl?: string;
-      apiKey?: string;
-      credentialRef?: string | null;
-      protocol?: string;
-    };
-    const model = (p.model ?? '').trim();
+    const p = fieldsOf(payload);
+    const providerId = optionalString(p, 'providerId');
+    const model = (optionalString(p, 'model') ?? '').trim();
     if (!model) {
       return { ok: false, detail: 'configuration: Model id is required.', latencyMs: 0, priceKnown: false };
     }
     // A saved provider tests through exactly the same path as a real turn: its
     // stored key is resolved by the client and never crosses the renderer again.
-    if (p.providerId) {
-      const provider = h.registry.getProvider(p.providerId);
+    if (providerId) {
+      const provider = h.registry.getProvider(providerId);
       return probeProvider(h.chatClient, provider, model);
     }
     // Draft test: URL + key typed into the add form, nothing saved. The URL goes
@@ -100,21 +122,23 @@ export const modelHandlers: HandlerTable = {
     // never reach an endpoint that saving would refuse.
     let baseUrl: string;
     try {
-      baseUrl = normaliseBaseUrl(p.baseUrl ?? '');
+      baseUrl = normaliseBaseUrl(optionalString(p, 'baseUrl') ?? '');
     } catch (error) {
       const detail = describeDiscoveryError(error);
       return { ok: false, detail, latencyMs: 0, priceKnown: false };
     }
     const local = isLoopback(baseUrl);
-    let apiKey = (p.apiKey ?? '').trim() || undefined;
-    if (!apiKey && p.credentialRef) apiKey = h.credentials.get(p.credentialRef) ?? undefined;
+    const credentialRef = optionalNullableString(p, 'credentialRef') ?? null;
+    let apiKey = (optionalString(p, 'apiKey') ?? '').trim() || undefined;
+    if (!apiKey && credentialRef) apiKey = h.credentials.get(credentialRef) ?? undefined;
     if (!apiKey && !local) {
       return { ok: false, detail: 'no-credential: A key is required to test this provider.', latencyMs: 0, priceKnown: false };
     }
+    const protocol = optionalString(p, 'protocol');
     const provider: ProviderConfig = {
       id: 'draft',
       label: new URL(baseUrl).hostname || 'draft',
-      protocol: p.protocol === 'anthropic-messages' ? 'anthropic-messages' : 'openai-chat',
+      protocol: protocol === 'anthropic-messages' ? 'anthropic-messages' : 'openai-chat',
       baseUrl,
       credentialRef: null,
       headers: {},
@@ -129,9 +153,9 @@ export const modelHandlers: HandlerTable = {
 
   [IPC_CHANNELS.modelList]: (host, payload) => {
     const h = host as AppHost;
-    const p = payload as { providerId?: Identifier } | undefined;
+    const providerId = optionalString(fieldsOf(payload), 'providerId');
     return {
-      models: h.registry.listModels(p?.providerId).map((m) => ({
+      models: h.registry.listModels(providerId).map((m) => ({
         providerId: m.providerId,
         model: m.model,
         label: m.label,
@@ -157,22 +181,31 @@ export const modelHandlers: HandlerTable = {
 
   [IPC_CHANNELS.modelAdd]: (host, payload) => {
     const h = host as AppHost;
-    const p = payload as { providerId: Identifier; model: string; label?: string };
-    const info = h.registry.addModel({ providerId: p.providerId, model: p.model, label: p.label });
+    const p = fieldsOf(payload);
+    const providerId = requireText(p, 'providerId');
+    const model = requireString(p, 'model');
+    const label = optionalString(p, 'label');
+    const info = h.registry.addModel({
+      providerId,
+      model,
+      ...(label !== undefined ? { label } : {}),
+    });
     return { providerId: info.providerId, model: info.model };
   },
 
   [IPC_CHANNELS.modelRemove]: (host, payload) => {
     const h = host as AppHost;
-    const p = payload as { providerId: Identifier; model: string };
-    const removed = h.registry.removeModel(p.providerId, p.model);
+    const p = fieldsOf(payload);
+    const providerId = requireText(p, 'providerId');
+    const model = requireString(p, 'model');
+    const removed = h.registry.removeModel(providerId, model);
     if (removed) {
       // A binding that outlives its model looks configured but fails every turn.
       // Drop the primary binding, or just the fallback when that is the one gone.
       for (const [agentId, b] of h.bindings) {
-        if (b.providerId === p.providerId && b.model === p.model) {
+        if (b.providerId === providerId && b.model === model) {
           h.bindings.delete(agentId);
-        } else if (b.fallback && b.fallback.providerId === p.providerId && b.fallback.model === p.model) {
+        } else if (b.fallback && b.fallback.providerId === providerId && b.fallback.model === model) {
           h.bindings.set(agentId, { providerId: b.providerId, model: b.model });
         }
       }
@@ -182,18 +215,18 @@ export const modelHandlers: HandlerTable = {
 
   [IPC_CHANNELS.modelDiscover]: async (host, payload) => {
     const h = host as AppHost;
-    const p = payload as {
-      baseUrl?: string; apiKey?: string; credentialRef?: string | null;
-      providerId?: Identifier; protocol?: string;
-    };
+    const p = fieldsOf(payload);
+    const providerId = optionalString(p, 'providerId');
     // Discovering for an existing provider reuses its saved URL and key, so the
     // person can re-fetch a list later without retyping a secret we never show.
-    const existing = p.providerId ? h.registry.getProvider(p.providerId) : null;
-    let apiKey = p.apiKey;
+    const existing = providerId ? h.registry.getProvider(providerId) : null;
+    let apiKey = optionalString(p, 'apiKey');
     if (!apiKey && existing?.credentialRef) apiKey = h.credentials.get(existing.credentialRef) ?? undefined;
-    if (!apiKey && p.credentialRef) apiKey = h.credentials.get(p.credentialRef) ?? undefined;
-    const protocol = p.protocol === 'openai-chat' || p.protocol === 'anthropic-messages'
-      ? (p.protocol as DiscoveryProtocol)
+    const credentialRef = optionalNullableString(p, 'credentialRef') ?? null;
+    if (!apiKey && credentialRef) apiKey = h.credentials.get(credentialRef) ?? undefined;
+    const protocolInput = optionalString(p, 'protocol');
+    const protocol = protocolInput === 'openai-chat' || protocolInput === 'anthropic-messages'
+      ? (protocolInput as DiscoveryProtocol)
       : existing
         ? existing.protocol
         : 'auto';
@@ -205,7 +238,7 @@ export const modelHandlers: HandlerTable = {
     // malformed request; the person needs to see which one it was.
     try {
       const result = await discoverModels(
-        { baseUrl: p.baseUrl ?? existing?.baseUrl ?? '', apiKey, protocol },
+        { baseUrl: optionalString(p, 'baseUrl') ?? existing?.baseUrl ?? '', apiKey, protocol },
         { fetchImpl: h.fetchImpl },
       );
       return { ok: true, models: result.models, protocol: result.protocol, detail: '' };
@@ -222,63 +255,69 @@ export const modelHandlers: HandlerTable = {
 
   [IPC_CHANNELS.credentialSet]: (host, payload) => {
     const h = host as AppHost;
-    const p = payload as { ref: string; secret: string };
-    h.credentials.set(p.ref, p.secret);
+    const p = fieldsOf(payload);
+    const ref = requireText(p, 'ref');
+    const secret = requireString(p, 'secret');
+    h.credentials.set(ref, secret);
     // Never echo the secret back, not even a prefix.
     return { ok: true, persistent: h.credentials.persistent === true };
   },
 
   [IPC_CHANNELS.credentialClear]: (host, payload) => {
     const h = host as AppHost;
-    const p = payload as { ref: string };
-    h.credentials.remove(p.ref);
+    const ref = requireText(fieldsOf(payload), 'ref');
+    h.credentials.remove(ref);
     return { ok: true, persistent: h.credentials.persistent === true };
   },
 
   [IPC_CHANNELS.agentBindModel]: (host, payload) => {
     const h = host as AppHost;
-    const p = payload as { agentId: Identifier; providerId: Identifier | null; model: string | null };
-    if (p.providerId === null || p.model === null) {
-      h.bindings.delete(p.agentId);
+    const p = fieldsOf(payload);
+    const agentId = requireAgent(h, p);
+    const { providerId, model } = bindingTarget(p);
+    if (providerId === null || model === null) {
+      h.bindings.delete(agentId);
     } else {
       // Throws when the model is not registered, so a binding cannot point at nothing.
-      h.registry.getModel(p.providerId, p.model);
+      h.registry.getModel(providerId, model);
       // Changing the primary keeps a distinct fallback: it is a separate choice,
       // not part of the primary. A fallback equal to the new primary is dropped.
-      const existing = h.bindings.get(p.agentId);
+      const existing = h.bindings.get(agentId);
       const fallback = existing?.fallback
-        && !(existing.fallback.providerId === p.providerId && existing.fallback.model === p.model)
+        && !(existing.fallback.providerId === providerId && existing.fallback.model === model)
         ? existing.fallback
         : null;
-      h.bindings.set(p.agentId, {
-        providerId: p.providerId,
-        model: p.model,
+      h.bindings.set(agentId, {
+        providerId,
+        model,
         ...(fallback ? { fallback } : {}),
       });
     }
-    return { agentId: p.agentId, providerId: p.providerId, model: p.model };
+    return { agentId, providerId, model };
   },
 
   [IPC_CHANNELS.agentBindFallback]: (host, payload) => {
     const h = host as AppHost;
-    const p = payload as { agentId: Identifier; providerId: Identifier | null; model: string | null };
-    const current = h.bindings.get(p.agentId);
+    const p = fieldsOf(payload);
+    const agentId = requireAgent(h, p);
+    const { providerId, model } = bindingTarget(p);
+    const current = h.bindings.get(agentId);
     // A fallback without a primary has nothing to fall back from.
     if (!current) throw new HostError('bind a primary model before choosing a fallback');
-    if (p.providerId === null || p.model === null) {
-      h.bindings.set(p.agentId, { providerId: current.providerId, model: current.model });
+    if (providerId === null || model === null) {
+      h.bindings.set(agentId, { providerId: current.providerId, model: current.model });
     } else {
-      h.registry.getModel(p.providerId, p.model);
-      if (p.providerId === current.providerId && p.model === current.model) {
+      h.registry.getModel(providerId, model);
+      if (providerId === current.providerId && model === current.model) {
         throw new HostError('the fallback must be a different model from the primary');
       }
-      h.bindings.set(p.agentId, {
+      h.bindings.set(agentId, {
         providerId: current.providerId,
         model: current.model,
-        fallback: { providerId: p.providerId, model: p.model },
+        fallback: { providerId, model },
       });
     }
-    return { agentId: p.agentId, providerId: p.providerId, model: p.model };
+    return { agentId, providerId, model };
   },
 
   [IPC_CHANNELS.agentBindings]: (host) => {

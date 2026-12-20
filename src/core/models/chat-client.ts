@@ -432,21 +432,31 @@ export async function probeProvider(
   price?: PriceEntry | null,
   apiKey?: string,
 ): Promise<{ ok: boolean; detail: string; latencyMs: number; priceKnown: boolean }> {
-  const started = Date.now();
+  // The client's clock, not Date.now(): the host injects one clock everywhere, and
+  // the 429 window inside chat() is already measured with it. A frozen test clock
+  // must give a latency consistent with the timestamps the same call reported.
+  const now = (): number => client.clock();
+  const started = now();
   try {
     const r = await client.chat(provider, {
       model,
       messages: [{ role: 'user', content: 'ping' }],
       maxTokens: 8,
     }, { maxRetries: 0, price, apiKey });
+    const latencyMs = Math.max(0, now() - started);
     return {
       ok: true,
-      detail: `${r.model} answered in ${Date.now() - started}ms`,
-      latencyMs: Date.now() - started,
+      detail: `${r.model} answered in ${latencyMs}ms`,
+      latencyMs,
       priceKnown: price !== undefined ? price !== null : r.usage.costEstimated,
     };
   } catch (e) {
     const err = e as ModelErrorClass;
-    return { ok: false, detail: `${err.code}: ${err.message}`, latencyMs: Date.now() - started, priceKnown: false };
+    return {
+      ok: false,
+      detail: `${err.code}: ${err.message}`,
+      latencyMs: Math.max(0, now() - started),
+      priceKnown: false,
+    };
   }
 }

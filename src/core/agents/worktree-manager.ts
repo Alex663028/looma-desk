@@ -187,6 +187,9 @@ export class WorktreeManager {
     if (!input.repoPath || !isAbsolute(input.repoPath)) {
       throw new WorktreeError('The repository path must be absolute');
     }
+    if (input.baseRef !== undefined && input.baseRef !== null && typeof input.baseRef !== 'string') {
+      throw new WorktreeError('The base ref must be a string');
+    }
     const baseRef = (input.baseRef ?? 'HEAD').trim() || 'HEAD';
     if (!SAFE_REF.test(baseRef) || baseRef.startsWith('-')) {
       throw new WorktreeError('Unsupported base ref');

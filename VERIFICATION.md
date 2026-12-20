@@ -12,6 +12,44 @@ TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3)
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
 
+## 2026-12-20 — defect pass: payload validation, group turn policy, trigger flag
+
+A code-defect pass hardened the boundary between IPC payloads and the domain layer and
+fixed five logic defects:
+
+- `groupCreate` dropped `turnPolicy`, `budget`, `contextWindow` and `recentLimit`, so a
+  request for a `host` policy silently ran as `round-robin`. The handler now forwards
+  them, and `createGroup` defaults an unset `hostAgentId` to the first member before
+  `assertPolicy` runs instead of rejecting it.
+- `triggerUpdate` stored a non-boolean `enabled` (for example `"no"`) and the scheduler
+  still treated the trigger as enabled; `trigger-store.update` now rejects anything that
+  is not a boolean, and `checkInterval` rejects non-numbers.
+- `groupSubmit` / `groupRunRound` reject a missing `eventId` or a non-string `body`
+  instead of collapsing every message onto one idempotency key.
+- `probeProvider` measures latency with `client.clock()` instead of `Date.now()`, so a
+  frozen clock reports 0 ms.
+- Host handlers validate payload fields through `src/host/handlers/fields.ts`
+  (`ChannelPayloadError`, HTTP 400 with the field name) instead of trusting `as` casts;
+  domain inputs (`registry`, credential stores, `AgentRoster.create`,
+  `WorktreeManager.create`, `parseSkillDocument`) reject wrong types with their own
+  error classes; `web-server.readJson` rejects non-object bodies with 400.
+
+`tests/input-validation.test.ts` adds 20 regression cases.
+
+| Check | Command | Result |
+|---|---|---|
+| Compliance | `node scripts/compliance-check.mjs` | **PASS** — 336 files scanned, 15 declared dependencies, 8 built-in agent catalog entries |
+| Docs lint | `node scripts/doc-lint.mjs` | **PASS** — 16 markdown files, 8 links, 13 code paths, 11 security claims |
+| Quality gate (full tree) | `node scripts/quality-gate.mjs --all` | **PASS** — 341 files scanned, 14 with recorded debt, compliance scan 338 files, five typechecks |
+| Golden journey | `node scripts/golden-journey.mjs` | **PASS** — agents 2, groups 1, replies 2, messages 3, tokensIn 47, schema `looma-desk/backup@1`, 239 ms |
+| Runtime | `node scripts/verify-runtime.mjs` | **PASS** — host Node v24.18.0 with `node:sqlite`, packaged Electron 45.4.1 (Node 24.22.3) |
+| Icon | `node scripts/verify-icon.mjs` | **PASS** — 512x512 PNG, ICO with 7 sizes |
+| Isolated behaviour suite | `node --test tests/*.test.ts` | **PASS — 1032 tests, 1032 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo**, 3.7 s |
+| Typechecks | five `tsc --noEmit` projects (`base`, `renderer`, `desktop`, `electron`, `node`) | **PASS** — all exit 0 |
+| Compiled bundles | `node scripts/verify-desktop-bundle.mjs --require-distributables` | **PASS** — main bundle 1477 KB, renderer 5 chunks 465 KB, bundle gate 26/26 |
+| Release provenance | `node scripts/verify-release.mjs` | **PASS** — build-info matches HEAD, zip/portable/NSIS present, `app.asar` byte-identical to the unpacked tree |
+| Checksums | `node scripts/checksum-release.mjs --require-all` → `node scripts/verify-checksums.mjs` | **PASS** — LF/no-BOM manifest, all 3 hashes match |
+
 ## 2026-12-20 — repair pass: lock timer, counts, residue cleanup, release rebuild
 
 This pass re-verified the tree on Node v24.18.0 (the project requires Node 24+; under

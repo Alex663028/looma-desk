@@ -6,6 +6,19 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 
 export class CredentialError extends Error {}
 
+/** Validates the store key and secret shared by both credential backends. */
+function cleanRef(ref: unknown): string {
+  if (typeof ref !== 'string' || !ref.trim()) throw new CredentialError('credential ref must be a non-empty string');
+  return ref;
+}
+
+function cleanSecret(secret: unknown): string {
+  if (typeof secret !== 'string') throw new CredentialError('secret must be a string');
+  const clean = secret.trim();
+  if (!clean) throw new CredentialError('secret must not be empty');
+  return clean;
+}
+
 /** In-memory store. The default: nothing is written to disk. */
 export class MemoryCredentialStore implements CredentialStore {
   secrets = new Map<string, string>();
@@ -16,9 +29,7 @@ export class MemoryCredentialStore implements CredentialStore {
   }
 
   set(ref: string, secret: string): void {
-    const clean = secret.trim();
-    if (!clean) throw new CredentialError('secret must not be empty');
-    this.secrets.set(ref, clean);
+    this.secrets.set(cleanRef(ref), cleanSecret(secret));
   }
 
   remove(ref: string): void {
@@ -88,9 +99,8 @@ export class PersistentCredentialStore implements CredentialStore {
   }
 
   set(ref: string, secret: string): void {
-    const clean = secret.trim();
-    if (!clean) throw new CredentialError('secret must not be empty');
-    const all = { ...this.load(), [ref]: clean };
+    const key = cleanRef(ref);
+    const all = { ...this.load(), [key]: cleanSecret(secret) };
     this.cache = all;
     this.write(all);
   }

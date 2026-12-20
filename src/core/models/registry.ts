@@ -72,7 +72,7 @@ export class ModelRegistry {
   }
 
   addProvider(input: NewProviderInput): ProviderConfig {
-    const label = input.label.trim();
+    const label = typeof input.label === 'string' ? input.label.trim() : '';
     if (!label) throw new RegistryError('Provider label is required');
     if (input.protocol !== 'openai-chat' && input.protocol !== 'anthropic-messages') {
       throw new RegistryError(`Unsupported protocol: ${String(input.protocol)}`);
@@ -127,7 +127,7 @@ export class ModelRegistry {
     overridePrice?: { input: number; output: number } | null;
   }): ModelInfo {
     this.getProvider(input.providerId);
-    const model = input.model.trim();
+    const model = typeof input.model === 'string' ? input.model.trim() : '';
     if (!model) throw new RegistryError('Model id is required');
     const price = input.overridePrice ?? null;
     const info: ModelInfo = {

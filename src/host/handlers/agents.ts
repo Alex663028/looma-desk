@@ -6,6 +6,7 @@ import {
 import { canProceed as preflightCanProceed, summarize as summarizePreflight } from '../../core/agents/preflight.ts';
 import { t } from '../../core/i18n.ts';
 import { HostError, type AppHost } from '../app-host.ts';
+import { fieldsOf, optionalBoolean, optionalString, requireText, stringArray } from './fields.ts';
 import type { HandlerTable } from './registry.ts';
 
 export const agentsHandlers: HandlerTable = {
@@ -39,7 +40,7 @@ export const agentsHandlers: HandlerTable = {
 
   [IPC_CHANNELS.agentCatalogPlan]: async (host, payload) => {
     const h = host as AppHost;
-    const { id } = payload as { id: string };
+    const id = requireText(fieldsOf(payload), 'id');
     const pkg = h.agentInstaller.catalog.find((p) => p.id === id);
     if (!pkg) throw new HostError(`Unknown package: ${id}`);
     // The displayed line must be the one the installer will run, so it comes from
@@ -66,8 +67,10 @@ export const agentsHandlers: HandlerTable = {
 
   [IPC_CHANNELS.agentCatalogInstall]: async (host, payload) => {
     const h = host as AppHost;
-    const { id, confirm } = payload as { id: string; confirm?: boolean };
-    const pkg = h.agentInstaller.catalog.find((p) => p.id === id);
+    const p = fieldsOf(payload);
+    const id = requireText(p, 'id');
+    const confirm = optionalBoolean(p, 'confirm');
+    const pkg = h.agentInstaller.catalog.find((pkgEntry) => pkgEntry.id === id);
     if (!pkg) throw new HostError(`Unknown package: ${id}`);
     // The dialog lived only in the renderer, so any local API client that held the
     // token could install an unverified package (and run its postinstall) without
@@ -83,8 +86,10 @@ export const agentsHandlers: HandlerTable = {
 
   [IPC_CHANNELS.agentCatalogUpdate]: async (host, payload) => {
     const h = host as AppHost;
-    const { id, confirm } = payload as { id: string; confirm?: boolean };
-    const pkg = h.agentInstaller.catalog.find((p) => p.id === id);
+    const p = fieldsOf(payload);
+    const id = requireText(p, 'id');
+    const confirm = optionalBoolean(p, 'confirm');
+    const pkg = h.agentInstaller.catalog.find((pkgEntry) => pkgEntry.id === id);
     if (!pkg) throw new HostError(`Unknown package: ${id}`);
     if (requiresConfirmation(pkg) && confirm !== true) {
       throw new HostError(`Confirmation is required before updating ${pkg.name}`);
@@ -94,7 +99,9 @@ export const agentsHandlers: HandlerTable = {
 
   [IPC_CHANNELS.agentCatalogRemove]: async (host, payload) => {
     const h = host as AppHost;
-    const { id, confirm } = payload as { id: string; confirm?: boolean };
+    const p = fieldsOf(payload);
+    const id = requireText(p, 'id');
+    const confirm = optionalBoolean(p, 'confirm');
     if (confirm !== true) {
       throw new HostError('Confirmation is required before removing a package');
     }
@@ -125,7 +132,7 @@ export const agentsHandlers: HandlerTable = {
     if (!h.runtimeManager) {
       return { ok: false, detail: t('runtime.unsupportedPlatform'), version: null, path: null };
     }
-    const { version } = (payload ?? {}) as { version?: string };
+    const version = optionalString(fieldsOf(payload), 'version');
     h.log('runtime install start', version ?? 'latest-lts');
     const result = await h.runtimeManager.install(version);
     h.log('runtime install', result.ok ? `ok ${result.version}` : result.detail.slice(0, 200));
@@ -139,7 +146,7 @@ export const agentsHandlers: HandlerTable = {
   [IPC_CHANNELS.runtimeRemove]: (host, payload) => {
     const h = host as AppHost;
     if (!h.runtimeManager) return { ok: false, detail: t('runtime.unsupportedPlatform') };
-    const { version } = payload as { version: string };
+    const version = requireText(fieldsOf(payload), 'version');
     const result = h.runtimeManager.remove(version);
     // The removed runtime may have been the only toolchain; its directory must
     // stop being searched and the cached detection must be dropped.
@@ -152,7 +159,7 @@ export const agentsHandlers: HandlerTable = {
 
   [IPC_CHANNELS.toolchainSetDirs]: async (host, payload) => {
     const h = host as AppHost;
-    const { dirs } = payload as { dirs: string[] };
+    const dirs = stringArray(fieldsOf(payload), 'dirs');
     const next = [...new Set(dirs.map((dir) => dir.trim()).filter((dir) => dir.length > 0))];
     h.toolchainDirs = next;
     h.persistToolchainDirs(next);

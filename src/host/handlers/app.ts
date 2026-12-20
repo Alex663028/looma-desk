@@ -1,8 +1,9 @@
 // App metadata and the agent roster.
 import type { AppInfo } from '../../contracts/ipc.ts';
 import { IPC_CHANNELS, IPC_CONTRACT_VERSION } from '../../contracts/ipc.ts';
-import type { Agent, Identifier } from '../../contracts/domain.ts';
+import type { Agent } from '../../contracts/domain.ts';
 import type { AppHost } from '../app-host.ts';
+import { fieldsOf, optionalString, requireString, requireText } from './fields.ts';
 import type { HandlerTable } from './registry.ts';
 
 const DEFAULT_MODEL = { provider: 'local', model: 'bundled-runtime', parameters: {} };
@@ -24,16 +25,18 @@ export const appHandlers: HandlerTable = {
   [IPC_CHANNELS.agentActivity]: (host) => ({ active: (host as AppHost).activeAgentIds() }),
 
   [IPC_CHANNELS.agentCreate]: (host, payload) => {
-    const p = payload as { displayName: string; persona: string };
+    const p = fieldsOf(payload);
     return (host as AppHost).roster.create({
-      displayName: p.displayName,
-      persona: p.persona,
+      displayName: requireText(p, 'displayName'),
+      persona: optionalString(p, 'persona') ?? '',
       model: DEFAULT_MODEL,
     });
   },
 
   [IPC_CHANNELS.agentTransition]: (host, payload) => {
-    const p = payload as { agentId: Identifier; to: string };
-    return (host as AppHost).roster.transition(p.agentId, p.to as Agent['state']);
+    const p = fieldsOf(payload);
+    const agentId = requireText(p, 'agentId');
+    const to = requireString(p, 'to');
+    return (host as AppHost).roster.transition(agentId, to as Agent['state']);
   },
 };

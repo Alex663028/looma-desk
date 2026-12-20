@@ -39,8 +39,11 @@ export function digestSecret(secret: string): string {
   return `${SECRET_PREFIX}${createHash('sha256').update(secret, 'utf8').digest('hex')}`;
 }
 
-function clean(value: string | undefined, max: number): string {
-  return (value ?? '').trim().slice(0, max);
+function clean(value: unknown, max: number): string {
+  // A non-string (a number prompt or group id from a hand-written request) used to
+  // throw `value.trim is not a function`; treat it as absent and let the caller's
+  // required-field check report it.
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
 }
 
 export interface CreateTriggerInput {
@@ -85,7 +88,7 @@ export class TriggerStore {
   }
 
   create(input: CreateTriggerInput): CreateTriggerResult {
-    const groupId = (input.groupId ?? '').trim();
+    const groupId = clean(input.groupId, 200);
     if (!groupId) throw new TriggerError('A trigger belongs to a conversation');
     const prompt = clean(input.prompt, MAX_PROMPT);
     if (!prompt) throw new TriggerError('A trigger needs an instruction to post');
@@ -156,6 +159,9 @@ export class TriggerStore {
       next.intervalMs = this.checkInterval(patch.intervalMs);
     }
     if (patch.enabled !== undefined) {
+      // A truthy string ("false", "no") was stored verbatim on the record: the
+      // scheduler kept treating it as enabled while the type said boolean.
+      if (typeof patch.enabled !== 'boolean') throw new TriggerError('enabled must be true or false');
       if (patch.enabled !== current.enabled) {
         next.enabled = patch.enabled;
         if (current.kind === 'interval' && next.intervalMs !== null) {
@@ -328,7 +334,10 @@ export class TriggerStore {
   }
 
   private checkInterval(value: number | null | undefined): number {
-    const interval = Number(value);
+    if (typeof value !== 'number') {
+      throw new TriggerError('An interval must be a whole number of milliseconds');
+    }
+    const interval = value;
     if (!Number.isFinite(interval) || !Number.isInteger(interval)) {
       throw new TriggerError('An interval must be a whole number of milliseconds');
     }

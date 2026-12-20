@@ -132,11 +132,27 @@ export class GroupEngine {
   }
 
   createGroup(input: CreateGroupInput): Group {
+    if (!input || typeof input !== 'object') throw new GroupEngineError('Group input is required');
+    if (typeof input.title !== 'string') throw new GroupEngineError('Group title is required');
     const title = input.title.trim();
     if (!title) throw new GroupEngineError('Group title is required');
+    if (!Array.isArray(input.agentIds) || input.agentIds.some((id) => typeof id !== 'string' || !id)) {
+      throw new GroupEngineError('agentIds must be a list of agent ids');
+    }
     const unique = [...new Set(input.agentIds)];
     if (unique.length < 2 || unique.length > 6) {
       throw new GroupEngineError('A group requires between 2 and 6 distinct agents');
+    }
+    if (input.contextWindow !== undefined && !['all', 'recent', 'mentions-only'].includes(input.contextWindow)) {
+      throw new GroupEngineError('contextWindow must be all, recent or mentions-only');
+    }
+    if (input.recentLimit !== undefined && (!Number.isSafeInteger(input.recentLimit) || input.recentLimit < 1)) {
+      throw new GroupEngineError('recentLimit must be a positive integer');
+    }
+    for (const [field, value] of [['turnPolicy', input.turnPolicy], ['budget', input.budget]] as const) {
+      if (value !== undefined && (typeof value !== 'object' || value === null || Array.isArray(value))) {
+        throw new GroupEngineError(`${field} must be an object`);
+      }
     }
     const ts = this.clock();
     const policyInput = input.turnPolicy ?? {};
@@ -146,15 +162,19 @@ export class GroupEngine {
       maxTurnsPerRound: policyInput.maxTurnsPerRound ?? unique.length,
       ...policyInput,
     };
+    // A host policy that does not name its host defaults to the first member. This
+    // has to happen before assertPolicy, which refuses a host policy with no host:
+    // running it afterwards made the default unreachable and rejected every
+    // `{ kind: 'host' }` request.
+    if (policy.kind === 'host' && policy.hostAgentId === null) {
+      policy.hostAgentId = unique[0] ?? null;
+    }
     assertPolicy(policy);
     const members: GroupMember[] = unique.map((agentId, i) => ({
       agentId,
       joinedAt: ts,
       role: i === 0 && policy.kind === 'host' ? 'host' : 'member',
     }));
-    if (policy.kind === 'host' && policy.hostAgentId === null) {
-      policy.hostAgentId = members[0]?.agentId ?? null;
-    }
     const budget = { ...DEFAULT_BUDGET, ...input.budget };
     validateBudget(budget);
     const group: Group = {
@@ -193,6 +213,15 @@ export class GroupEngine {
   // Idempotent by eventId: returning the already-stored message, never appending twice.
   submit(groupId: Identifier, input: SubmitInput): Message {
     const group = this.require(groupId);
+    // A missing event id collapsed every such message onto the key `group::undefined`:
+    // the second one looked like a replay and was silently dropped. A missing body
+    // stored a message whose text was `undefined`.
+    if (typeof input.eventId !== 'string' || !input.eventId.trim()) {
+      throw new GroupEngineError('A message needs an event id');
+    }
+    if (typeof input.body !== 'string') {
+      throw new GroupEngineError('A message needs a text body');
+    }
     const key = `${groupId}::${input.eventId}`;
     const existing = this.seenEventIds.get(key);
     if (existing) return existing;
