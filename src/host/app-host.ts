@@ -45,6 +45,7 @@ import type {
   AgentStatusLine, TaskDispatch, Trigger, WorkTask,
 } from '../contracts/domain.ts';
 import { nodeInstallCandidates } from '../core/agents/binary-locator.ts';
+import { t } from '../core/i18n.ts';
 import {
   buildToolchainReport, hasNodeInDir, persistToolchainDirsFile, readRememberedToolchainDirs,
 } from './toolchain.ts';
@@ -884,14 +885,14 @@ export class AppHost {
       try {
         text = readFileSync(path, 'utf8');
       } catch (e) {
-        return [`读不到目录文件：${e instanceof Error ? e.message : String(e)}`];
+        return [t('catalog.err.readFailed', { message: e instanceof Error ? e.message : String(e) })];
       }
     }
     if (text === undefined) return [];
     try {
       return this.agentInstaller.mergeUserCatalog(JSON.parse(text));
     } catch (e) {
-      return [`目录文件不是合法的 JSON：${e instanceof Error ? e.message : String(e)}`];
+      return [t('catalog.err.invalidJson', { message: e instanceof Error ? e.message : String(e) })];
     }
   }
 

@@ -24,6 +24,7 @@ import { randomToken } from '../core/remote/device-identity.ts';
 import type { PrivateIdentity, PublicIdentity } from '../core/remote/device-identity.ts';
 import { PairRateLimiter } from './local-auth.ts';
 import { BodyTooLargeError, isInsideDir, readJsonBody } from './http-util.ts';
+import { setCoreLocale } from '../core/i18n.ts';
 
 export class SecureGatewayError extends Error {}
 
@@ -252,6 +253,8 @@ export class SecureGateway {
         this.send(res, 503, errorBody(ERROR_CODES.SERVICE_UNAVAILABLE, 'remote disabled'));
         return;
       }
+      const acceptLanguage = req.headers['accept-language'];
+      setCoreLocale(Array.isArray(acceptLanguage) ? acceptLanguage[0] : acceptLanguage);
       this.pruneSessions();
       this.pruneRateLimits();
       let url = (req.url ?? '/').split('?')[0] ?? '/';

@@ -7,6 +7,7 @@
 //
 // Everything here is a pure function of the release metadata, so the URL, naming and
 // checksum rules are testable without a network or a 30 MB download.
+import { t } from '../i18n.ts';
 
 export interface PlatformSpec {
   /** nodejs.org platform segment */
@@ -168,9 +169,9 @@ export interface RuntimeStatus {
 /** Human-readable status for the store panel. */
 export function describeRuntime(status: RuntimeStatus): string {
   switch (status.kind) {
-    case 'downloaded': return `已下载运行时 ${status.version ?? ''}`.trim();
-    case 'shipped': return `内置运行时 ${status.version ?? ''}`.trim();
-    case 'system': return `使用系统 Node.js ${status.version ?? ''}`.trim();
-    default: return '没有可用的 Node.js 运行时';
+    case 'downloaded': return t('runtime.desc.downloaded', { version: status.version ?? '' }).trim();
+    case 'shipped': return t('runtime.desc.shipped', { version: status.version ?? '' }).trim();
+    case 'system': return t('runtime.desc.system', { version: status.version ?? '' }).trim();
+    default: return t('runtime.desc.none');
   }
 }

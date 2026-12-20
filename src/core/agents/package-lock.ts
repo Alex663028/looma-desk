@@ -3,6 +3,7 @@
 // Two global installs running at once write into the same directory: npm's staging
 // directory collides, one of them fails with a confusing error, and the install tree
 // can be left half-written. A per-key lock makes the second caller wait instead.
+import { t } from '../i18n.ts';
 
 export interface LockOptions {
   /** how long a queued caller waits before giving up */
@@ -13,7 +14,7 @@ export interface LockOptions {
 
 export class LockTimeoutError extends Error {
   constructor(key: string, waitedMs: number) {
-    super(`「${key}」正在被另一个操作占用，已等待 ${Math.round(waitedMs / 1000)} 秒`);
+    super(t('lock.busy', { key, seconds: Math.round(waitedMs / 1000) }));
     this.name = 'LockTimeoutError';
   }
 }

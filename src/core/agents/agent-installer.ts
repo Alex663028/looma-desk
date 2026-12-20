@@ -16,6 +16,7 @@ import {
   type AgentPackage, type CatalogEntryStatus,
 } from './catalog.ts';
 import { ProcessRunner, envValue, type CommandResult, type CommandRunner } from './process-runner.ts';
+import { t } from '../i18n.ts';
 
 export { ProcessRunner, type CommandResult, type CommandRunner };
 
@@ -510,7 +511,7 @@ export class AgentInstaller {
           state,
           installedVersion: installed === '' ? null : installed,
           latestVersion: latest,
-          detail: state === 'unreadable' ? '已安装，但版本号不可读' : '',
+          detail: state === 'unreadable' ? t('installer.unreadableVersion') : '',
         };
       }),
     );
@@ -519,7 +520,7 @@ export class AgentInstaller {
   /** Installs one package. Returns what ran and whether it worked. */
   async install(id: string): Promise<InstallOutcome> {
     const pkg = findPackage(id) ?? this.catalog.find((p) => p.id === id) ?? null;
-    if (!pkg) return { ok: false, command: '', detail: `目录中没有 ${id}`, version: null };
+    if (!pkg) return { ok: false, command: '', detail: t('installer.notInCatalog', { id }), version: null };
 
     // A package with no automatic installer is refused before anything is probed:
     // there is no point asking the toolchain about work it cannot do.
@@ -527,7 +528,7 @@ export class AgentInstaller {
       return {
         ok: false,
         command: '',
-        detail: `「${pkg.name}」没有自动安装方式，请按官方文档手动安装。`,
+        detail: t('installer.noAutoInstall', { name: pkg.name }),
         version: null,
       };
     }
@@ -563,7 +564,7 @@ export class AgentInstaller {
       return {
         ok: false,
         command: plan.display,
-        detail: (result.stderr || result.stdout || '安装失败').trim().slice(0, 500),
+        detail: (result.stderr || result.stdout || t('installer.installFailed')).trim().slice(0, 500),
         version: null,
       };
     }
@@ -571,7 +572,7 @@ export class AgentInstaller {
     return {
       ok: true,
       command: plan.display,
-      detail: version ? `已安装 ${version}` : '安装完成',
+      detail: version ? t('installer.installedVersion', { version }) : t('installer.installDone'),
       version,
     };
   }
@@ -584,13 +585,13 @@ export class AgentInstaller {
   /** Removes one package. */
   async remove(id: string): Promise<InstallOutcome> {
     const pkg = findPackage(id) ?? this.catalog.find((p) => p.id === id) ?? null;
-    if (!pkg) return { ok: false, command: '', detail: `目录中没有 ${id}`, version: null };
+    if (!pkg) return { ok: false, command: '', detail: t('installer.notInCatalog', { id }), version: null };
 
     if (pkg.kind !== 'npm' || !pkg.packageName) {
       return {
         ok: false,
         command: '',
-        detail: `「${pkg.name}」没有自动卸载方式，请按官方文档手动卸载。`,
+        detail: t('installer.noAutoUninstall', { name: pkg.name }),
         version: null,
       };
     }
@@ -611,12 +612,12 @@ export class AgentInstaller {
       return {
         ok: false,
         command: plan.display,
-        detail: (result.stderr || result.stdout || '卸载失败').trim().slice(0, 500),
+        detail: (result.stderr || result.stdout || t('installer.uninstallFailed')).trim().slice(0, 500),
         version: null,
       };
     }
     this.cleanupManagedDirs(plan);
-    return { ok: true, command: plan.display, detail: '已卸载', version: null };
+    return { ok: true, command: plan.display, detail: t('installer.uninstalled'), version: null };
   }
 
   /**

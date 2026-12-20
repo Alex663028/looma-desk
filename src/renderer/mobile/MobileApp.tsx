@@ -2,7 +2,7 @@ import React from 'react';
 import '../styles.css';
 import './mobile.css';
 import type { Agent, Group, Message, Identifier, AuditRecord } from '../../contracts/domain.ts';
-import { t } from '../view-model/i18n.ts';
+import { getLocale, t } from '../view-model/i18n.ts';
 import { changeLocale, useLocale } from '../view-model/use-locale.ts';
 import { browserStorage } from '../view-model/browser-storage.ts';
 import {
@@ -140,7 +140,11 @@ export function MobileApp(): React.ReactElement {
     );
     const res = await fetch('/invoke', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-session-token': credentials.token },
+      headers: {
+        'content-type': 'application/json',
+        'accept-language': getLocale(),
+        'x-session-token': credentials.token,
+      },
       body: JSON.stringify({
         channel, payload,
         request: { deviceId: credentials.deviceId, nonce, issuedAt, digest, signature },

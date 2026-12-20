@@ -6,6 +6,7 @@
 // command for the manager you actually have".
 import { join } from 'node:path';
 import { formatCommand } from './catalog.ts';
+import { t } from '../i18n.ts';
 
 export type ManagerId = 'npm' | 'pnpm' | 'yarn';
 
@@ -232,6 +233,6 @@ export async function detectManager(
     source: found.length > 0 ? 'system' : null,
     suggestion: found.length > 0
       ? ''
-      : '没有找到 npm、pnpm 或 yarn。安装 Node.js 会一起装好 npm：https://nodejs.org',
+      : t('manager.notFound'),
   };
 }

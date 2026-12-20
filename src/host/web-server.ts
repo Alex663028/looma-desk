@@ -26,6 +26,7 @@ import { HostError, type AppHost } from './app-host.ts';
 import { ERROR_CODES, classifyError, errorBody, errorCodeForStatus } from './error-format.ts';
 import { authorizeLocalRequest, PairRateLimiter, TOKEN_HEADER } from './local-auth.ts';
 import { BodyTooLargeError, isInsideDir, readJsonBody } from './http-util.ts';
+import { setCoreLocale } from '../core/i18n.ts';
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -470,6 +471,10 @@ export class WebServer {
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
+      // The renderer sends its interface language on every call; unknown or absent
+      // values leave the default (Chinese) in place.
+      const acceptLanguage = req.headers['accept-language'];
+      setCoreLocale(Array.isArray(acceptLanguage) ? acceptLanguage[0] : acceptLanguage);
       const url = (req.url ?? '/').split('?')[0] ?? '/';
 
       // The health probe is deliberately open — a supervisor cannot present a

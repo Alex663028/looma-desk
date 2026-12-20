@@ -27,6 +27,10 @@ pnpm start                 # http://127.0.0.1:4310
 pnpm start:remote          # also starts the TLS remote gateway + pairing QR
 ```
 
+The interface defaults to Chinese. The renderer sends its language on every request
+(`Accept-Language`), so catalog, installer, preflight and runtime messages follow the
+interface toggle; a headless run can set `LOOMA_LOCALE=en` instead.
+
 Desktop:
 
 ```sh

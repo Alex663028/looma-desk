@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { resolveCommand } from '../core/agents/binary-locator.ts';
 import type { AgentInstaller } from '../core/agents/agent-installer.ts';
 import type { ToolchainStatus } from '../contracts/ipc.ts';
+import { t } from '../core/i18n.ts';
 
 /** File beside the database that remembers the directories the person configured. */
 export function toolchainDirsFile(dataDir: string): string {
@@ -88,7 +89,9 @@ export async function buildToolchainReport(
   // directory; otherwise "not found" would be shown beside a path it missed.
   const searched = agentInstaller.searchDirs();
   const reason = nodeProbe.notFound && !found
-    ? `node 与 npm 均未找到。已搜索目录：${searched.join('；') || '（无，仅 PATH）'}。`
+    ? t('toolchain.notFound', {
+      searched: searched.join(t('toolchain.dirSeparator')) || t('toolchain.noneSearched'),
+    })
     : null;
   return {
     dirs,

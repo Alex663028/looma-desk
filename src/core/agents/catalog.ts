@@ -5,6 +5,7 @@
 // function of the catalog entry, and the caller shows the resulting command before
 // anything runs. That makes the dangerous part auditable and the interesting part
 // testable.
+import { t } from '../i18n.ts';
 
 export type PackageKind = 'npm' | 'manual';
 
@@ -73,7 +74,9 @@ export const CATALOG: AgentPackage[] = [
     id: 'claude-code',
     name: 'Claude Code',
     publisher: 'Anthropic',
-    description: 'Anthropic 的终端编码智能体。',
+    // Getters keep built-in text resolved in the active locale at read time, so a
+    // language switch is reflected on the next catalog read without rebuilding.
+    get description() { return t('catalog.desc.claudeCode'); },
     kind: 'npm',
     packageName: '@anthropic-ai/claude-code',
     binary: 'claude',
@@ -88,7 +91,7 @@ export const CATALOG: AgentPackage[] = [
     id: 'codex',
     name: 'Codex CLI',
     publisher: 'OpenAI',
-    description: 'OpenAI 的终端编码智能体。',
+    get description() { return t('catalog.desc.codex'); },
     kind: 'npm',
     packageName: '@openai/codex',
     binary: 'codex',
@@ -103,7 +106,7 @@ export const CATALOG: AgentPackage[] = [
     id: 'gemini',
     name: 'Gemini CLI',
     publisher: 'Google',
-    description: 'Google 的终端 AI 助手。',
+    get description() { return t('catalog.desc.gemini'); },
     kind: 'npm',
     packageName: '@google/gemini-cli',
     binary: 'gemini',
@@ -118,7 +121,7 @@ export const CATALOG: AgentPackage[] = [
     id: 'opencode',
     name: 'OpenCode',
     publisher: 'OpenCode',
-    description: '开源的终端智能体，可接多种模型服务商。',
+    get description() { return t('catalog.desc.opencode'); },
     kind: 'npm',
     packageName: 'opencode-ai',
     binary: 'opencode',
@@ -132,7 +135,7 @@ export const CATALOG: AgentPackage[] = [
     id: 'qwen',
     name: 'Qwen Code',
     publisher: 'Qwen Team (Alibaba)',
-    description: 'Qwen 团队的终端编码智能体。',
+    get description() { return t('catalog.desc.qwen'); },
     kind: 'npm',
     packageName: '@qwen-code/qwen-code',
     binary: 'qwen',
@@ -147,7 +150,7 @@ export const CATALOG: AgentPackage[] = [
     id: 'kimi',
     name: 'Kimi Code',
     publisher: 'Moonshot AI',
-    description: '月之暗面的终端智能体。',
+    get description() { return t('catalog.desc.kimi'); },
     kind: 'npm',
     packageName: '@moonshot-ai/kimi-code',
     binary: 'kimi',
@@ -163,7 +166,7 @@ export const CATALOG: AgentPackage[] = [
     id: 'pi',
     name: 'Pi',
     publisher: 'Mario Zechner (badlogic)',
-    description: '开源的终端编码智能体（pi-mono 项目）。',
+    get description() { return t('catalog.desc.pi'); },
     kind: 'npm',
     packageName: '@mariozechner/pi-coding-agent',
     binary: 'pi',
@@ -178,7 +181,7 @@ export const CATALOG: AgentPackage[] = [
     id: 'codebuddy',
     name: 'CodeBuddy',
     publisher: 'Tencent',
-    description: '腾讯的终端 AI 助手。',
+    get description() { return t('catalog.desc.codebuddy'); },
     kind: 'npm',
     packageName: '@tencent-ai/codebuddy-code',
     binary: 'codebuddy',
@@ -192,29 +195,29 @@ export const CATALOG: AgentPackage[] = [
     id: 'grok',
     name: 'Grok CLI',
     publisher: 'xAI',
-    description: 'xAI 的 Grok 命令行客户端。',
+    get description() { return t('catalog.desc.grok'); },
     kind: 'manual',
     packageName: null,
     binary: 'grok',
     versionArgs: ['--version'],
-    license: '未知',
+    get license() { return t('catalog.license.unknown'); },
     homepage: null,
     verified: false,
-    notes: '未找到 xAI 官方发布的 npm 包。请先核对官方文档，确认安装方式后再手动安装。',
+    get notes() { return t('catalog.notes.grok'); },
   },
   {
     id: 'dsh',
     name: 'DeepSeek Harness',
     publisher: 'DeepSeek',
-    description: '本机正在使用的智能体运行时。',
+    get description() { return t('catalog.desc.dsh'); },
     kind: 'manual',
     packageName: null,
     binary: 'dsh',
     versionArgs: ['--version'],
-    license: '见发行说明',
+    get license() { return t('catalog.license.releaseNotes'); },
     homepage: null,
     verified: false,
-    notes: '通常随桌面版一起安装，不需要单独装。这里只做检测与版本显示。',
+    get notes() { return t('catalog.notes.dsh'); },
   },
 ];
 
@@ -232,7 +235,7 @@ export function findPackage(id: string): AgentPackage | null {
  */
 export function validateEntry(raw: unknown): { entry: AgentPackage | null; error: string | null } {
   if (typeof raw !== 'object' || raw === null) {
-    return { entry: null, error: '目录项必须是一个对象' };
+    return { entry: null, error: t('catalog.err.notObject') };
   }
   const value = raw as Record<string, unknown>;
   const text = (key: string): string | null => {
@@ -241,32 +244,32 @@ export function validateEntry(raw: unknown): { entry: AgentPackage | null; error
   };
 
   const id = text('id');
-  if (!id) return { entry: null, error: '缺少 id' };
+  if (!id) return { entry: null, error: t('catalog.err.missingId') };
   if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) {
-    return { entry: null, error: `id「${id}」只能用小写字母、数字和连字符` };
+    return { entry: null, error: t('catalog.err.badId', { id }) };
   }
 
   const name = text('name');
-  if (!name) return { entry: null, error: `「${id}」缺少 name` };
+  if (!name) return { entry: null, error: t('catalog.err.missingName', { id }) };
 
   const binary = text('binary');
-  if (!binary) return { entry: null, error: `「${id}」缺少 binary（用于检测是否已安装的，不能为空）` };
+  if (!binary) return { entry: null, error: t('catalog.err.missingBinary', { id }) };
   // A binary is a command name, never a path with shell metacharacters.
   if (/[\\/\s]/.test(binary)) {
-    return { entry: null, error: `「${id}」的 binary 只能是命令名，不能是路径` };
+    return { entry: null, error: t('catalog.err.binaryPath', { id }) };
   }
   if (!isSafeArgument(binary)) {
-    return { entry: null, error: `「${id}」的 binary 含 shell 特殊字符，不能作为命令名` };
+    return { entry: null, error: t('catalog.err.binaryUnsafe', { id }) };
   }
 
   const kindRaw = text('kind') ?? 'manual';
   const kind: PackageKind = kindRaw === 'npm' ? 'npm' : 'manual';
   const packageName = kind === 'npm' ? text('packageName') : null;
   if (kind === 'npm' && !packageName) {
-    return { entry: null, error: `「${id}」是 npm 类型，必须提供 packageName` };
+    return { entry: null, error: t('catalog.err.npmNeedsPackage', { id }) };
   }
   if (packageName && !/^(@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(packageName)) {
-    return { entry: null, error: `「${id}」的 packageName「${packageName}」看起来不是合法的包名` };
+    return { entry: null, error: t('catalog.err.badPackageName', { id, packageName }) };
   }
 
   // versionArgs reach an installer and end up on a command line, so they get the
@@ -278,7 +281,7 @@ export function validateEntry(raw: unknown): { entry: AgentPackage | null; error
   if (rawArgs.some((arg) => !isSafeArgument(arg))) {
     return {
       entry: null,
-      error: `「${id}」的 versionArgs 含命令行特殊字符（" & | < > ^ % 或换行），这些字符无法安全转义，请改为普通参数如 ["--version"]`,
+      error: t('catalog.err.unsafeVersionArgs', { id }),
     };
   }
 
@@ -286,17 +289,17 @@ export function validateEntry(raw: unknown): { entry: AgentPackage | null; error
     entry: {
       id,
       name,
-      publisher: text('publisher') ?? '未注明',
+      publisher: text('publisher') ?? t('catalog.defaultPublisher'),
       description: text('description') ?? '',
       kind,
       packageName,
       binary,
       versionArgs: rawArgs.length > 0 ? rawArgs : ['--version'],
-      license: text('license') ?? '未注明',
+      license: text('license') ?? t('catalog.defaultLicense'),
       homepage: text('homepage'),
       // A file cannot vouch for itself.
       verified: false,
-      notes: text('notes') ?? '来自你的自定义目录，未经验证。确认命令来自官方文档再执行。',
+      notes: text('notes') ?? t('catalog.defaultNotes'),
     },
     error: null,
   };
@@ -323,17 +326,17 @@ export function mergeCatalog(builtIn: AgentPackage[], document: unknown): Catalo
       : null;
 
   if (raw === null) {
-    return { entries, errors: ['目录文件必须是一个数组，或含 agents 数组的对象'] };
+    return { entries, errors: [t('catalog.err.docShape')] };
   }
 
   for (const [index, item] of raw.entries()) {
     const { entry, error } = validateEntry(item);
     if (!entry) {
-      errors.push(`第 ${index + 1} 项：${error}`);
+      errors.push(t('catalog.err.entryPrefix', { index: index + 1, error: error ?? '' }));
       continue;
     }
     if (entries.some((e) => e.id === entry.id)) {
-      errors.push(`第 ${index + 1} 项：id「${entry.id}」与内置条目重名，已跳过`);
+      errors.push(t('catalog.err.duplicateId', { index: index + 1, id: entry.id }));
       continue;
     }
     entries.push(entry);
@@ -486,10 +489,10 @@ export function requiresConfirmation(pkg: AgentPackage): boolean {
 /** The warning to show next to a package, or null when there is nothing to say. */
 export function packageWarning(pkg: AgentPackage): string | null {
   if (!pkg.verified) {
-    return pkg.notes ?? '这个安装方式未经验证，请先核对官方文档。';
+    return pkg.notes ?? t('catalog.warn.unverified');
   }
   if (pkg.kind === 'manual') {
-    return '没有自动安装方式，请按官方文档手动安装。';
+    return t('catalog.warn.manual');
   }
   return null;
 }

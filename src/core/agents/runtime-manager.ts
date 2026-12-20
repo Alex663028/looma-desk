@@ -14,6 +14,7 @@ import {
 import {
   extractRuntimeArchive, listRuntimeArchiveEntries, validateRuntimeEntries,
 } from './runtime-extract.ts';
+import { t } from '../i18n.ts';
 
 export interface FetchResult {
   ok: boolean;
@@ -142,10 +143,10 @@ export class RuntimeManager {
         kind: 'downloaded',
         version: installed.version,
         path: installed.paths.node,
-        detail: '使用应用自己下载的运行时。',
+        detail: t('runtimeMgr.detail.downloaded'),
       };
     }
-    return { kind: 'none', version: null, path: null, detail: '还没有下载运行时。' };
+    return { kind: 'none', version: null, path: null, detail: t('runtimeMgr.detail.none') };
   }
 
   /** Resolves the newest LTS version from the official index. */
@@ -169,12 +170,17 @@ export class RuntimeManager {
    */
   async install(version?: string): Promise<InstallResult> {
     if (!this.spec) {
-      return { ok: false, detail: `不支持的平台：${this.deps.platform}/${this.deps.arch}`, version: null, path: null };
+      return {
+        ok: false,
+        detail: t('runtimeMgr.err.unsupportedPlatform', { platform: this.deps.platform, arch: this.deps.arch }),
+        version: null,
+        path: null,
+      };
     }
     const resolved = version ?? (await this.latestLts());
     const release = resolved ? normalizeRelease(resolved) : null;
     if (!release) {
-      return { ok: false, detail: '无法确定要下载的 Node.js 版本（网络不可达？）', version: null, path: null };
+      return { ok: false, detail: t('runtimeMgr.err.releaseUnknown'), version: null, path: null };
     }
 
     const file = archiveName(release, this.spec);
@@ -185,20 +191,30 @@ export class RuntimeManager {
     try {
       const sums = await this.fetch(shasumsUrl(release));
       if (!sums.ok) {
-        return { ok: false, detail: `下载校验文件失败（HTTP ${sums.status}）`, version: release, path: null };
+        return {
+          ok: false,
+          detail: t('runtimeMgr.err.sumsHttp', { status: sums.status }),
+          version: release,
+          path: null,
+        };
       }
       const text = sums.text ?? new TextDecoder().decode(sums.body);
       expected = parseShasums(text, file);
     } catch (e) {
       return {
         ok: false,
-        detail: `无法获取校验文件：${e instanceof Error ? e.message : String(e)}`,
+        detail: t('runtimeMgr.err.sumsFetch', { message: e instanceof Error ? e.message : String(e) }),
         version: release,
         path: null,
       };
     }
     if (!expected) {
-      return { ok: false, detail: `校验文件里没有 ${file} 的记录，已中止`, version: release, path: null };
+      return {
+        ok: false,
+        detail: t('runtimeMgr.err.sumsNoEntry', { file }),
+        version: release,
+        path: null,
+      };
     }
 
     // 2. The archive.
@@ -206,10 +222,20 @@ export class RuntimeManager {
     try {
       archive = await this.fetch(distUrl(release, file));
     } catch (e) {
-      return { ok: false, detail: `下载失败：${e instanceof Error ? e.message : String(e)}`, version: release, path: null };
+      return {
+        ok: false,
+        detail: t('runtimeMgr.err.download', { message: e instanceof Error ? e.message : String(e) }),
+        version: release,
+        path: null,
+      };
     }
     if (!archive.ok) {
-      return { ok: false, detail: `下载失败（HTTP ${archive.status}）`, version: release, path: null };
+      return {
+        ok: false,
+        detail: t('runtimeMgr.err.downloadHttp', { status: archive.status }),
+        version: release,
+        path: null,
+      };
     }
 
     // 3. Verify before anything is written or executed.
@@ -218,7 +244,7 @@ export class RuntimeManager {
       this.log('runtime checksum mismatch', `${expected} != ${actual}`);
       return {
         ok: false,
-        detail: `校验和不匹配，已中止安装。期望 ${expected.slice(0, 16)}…，实际 ${actual.slice(0, 16)}…`,
+        detail: t('runtimeMgr.err.checksum', { expected: expected.slice(0, 16), actual: actual.slice(0, 16) }),
         version: release,
         path: null,
       };
@@ -246,7 +272,12 @@ export class RuntimeManager {
         await extractRuntimeArchive(archivePath, this.deps.root, expectedRoot, { entries });
       }
     } catch (e) {
-      return { ok: false, detail: `解压失败：${e instanceof Error ? e.message : String(e)}`, version: release, path: null };
+      return {
+        ok: false,
+        detail: t('runtimeMgr.err.extract', { message: e instanceof Error ? e.message : String(e) }),
+        version: release,
+        path: null,
+      };
     } finally {
       // The downloaded bytes were already verified and written; a failed attempt
       // must not leave a 30 MB archive behind for every retry to accumulate.
@@ -256,37 +287,47 @@ export class RuntimeManager {
     // 5. Prove it runs.
     const paths = runtimePaths(this.deps.root, release, this.spec, join);
     if (!existsSync(paths.node)) {
-      return { ok: false, detail: '解压后没有找到 node 可执行文件', version: release, path: null };
+      return { ok: false, detail: t('runtimeMgr.err.noNode'), version: release, path: null };
     }
     if (this.deps.run) {
       try {
         const probe = await this.deps.run(paths.node, ['--version']);
         if (probe.code !== 0) {
-          return { ok: false, detail: `运行时无法启动（退出码 ${probe.code}）`, version: release, path: paths.node };
+          return {
+            ok: false,
+            detail: t('runtimeMgr.err.probeCode', { code: probe.code }),
+            version: release,
+            path: paths.node,
+          };
         }
         this.log('runtime verified', probe.stdout.trim());
       } catch (e) {
-        return { ok: false, detail: `运行时无法启动：${e instanceof Error ? e.message : String(e)}`, version: release, path: paths.node };
+        return {
+          ok: false,
+          detail: t('runtimeMgr.err.probe', { message: e instanceof Error ? e.message : String(e) }),
+          version: release,
+          path: paths.node,
+        };
       }
     }
 
-    return { ok: true, detail: `已安装 Node.js ${release}`, version: release, path: paths.node };
+    return { ok: true, detail: t('runtimeMgr.ok.installed', { release }), version: release, path: paths.node };
   }
 
   /** Deletes the downloaded runtime. */
   remove(version: string): { ok: boolean; detail: string } {
-    if (!this.spec) return { ok: false, detail: '不支持的平台' };
+    if (!this.spec) return { ok: false, detail: t('runtimeMgr.err.unsupported') };
     const release = normalizeRelease(version);
-    if (!release) return { ok: false, detail: `版本号无效：${version}` };
+    if (!release) return { ok: false, detail: t('runtimeMgr.err.badVersion', { version }) };
     const dir = join(this.deps.root, extractedDirName(release, this.spec));
-    if (!existsSync(dir)) return { ok: false, detail: '没有这个版本的运行时' };
+    if (!existsSync(dir)) return { ok: false, detail: t('runtimeMgr.err.noSuchVersion') };
     try {
       // Only remove a directory we created and recognise.
-      if (!/node-v\d+\.\d+\.\d+-/.test(dir)) return { ok: false, detail: '拒绝删除非运行时目录' };
+      if (!/node-v\d+\.\d+\.\d+-/.test(dir)) return { ok: false, detail: t('runtimeMgr.err.refuseDelete') };
       rmSync(dir, { recursive: true, force: true });
-      return { ok: true, detail: '已删除运行时' };
+      return { ok: true, detail: t('runtimeMgr.ok.removed') };
     } catch (e) {
-      return { ok: false, detail: `删除失败：${e instanceof Error ? e.message : String(e)}` };
+      return { ok: false, detail: t('runtimeMgr.err.removeFailed', { message: e instanceof Error ? e.message : String(e) }) };
     }
   }
 

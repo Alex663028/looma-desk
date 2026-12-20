@@ -158,6 +158,13 @@ export function App(): React.ReactElement {
     }
   }, []);
 
+  // The host localizes catalog/runtime text from Accept-Language, so reload the
+  // store pane after a language switch to replace text already on screen.
+  const switchLocale = React.useCallback((next: 'zh' | 'en'): void => {
+    changeLocale(next, browserStorage());
+    if (paneRef.current === 'store') void store.loadStore();
+  }, []);
+
   // Surface store errors as toasts instead of a permanent banner.
   const lastError = React.useRef<string | null>(null);
   const lastRemoteError = React.useRef<string | null>(null);
@@ -377,8 +384,8 @@ export function App(): React.ReactElement {
               <button type="button" aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>{t('theme.light')}</button>
             </div>
             <div className="theme-toggle" role="group" aria-label={t('settings.language')}>
-              <button type="button" aria-pressed={locale === 'zh'} onClick={() => changeLocale('zh', browserStorage())}>中文</button>
-              <button type="button" aria-pressed={locale === 'en'} onClick={() => changeLocale('en', browserStorage())}>EN</button>
+              <button type="button" aria-pressed={locale === 'zh'} onClick={() => switchLocale('zh')}>中文</button>
+              <button type="button" aria-pressed={locale === 'en'} onClick={() => switchLocale('en')}>EN</button>
             </div>
             <Button variant="ghost" onClick={() => setInspectorOpen((v) => !v)}>
               {inspectorOpen ? t('app.hidePanel') : t('app.showPanel')}

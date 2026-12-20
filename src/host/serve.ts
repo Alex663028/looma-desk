@@ -7,6 +7,7 @@
 // `./preflight.ts` must stay the first import: it verifies that this runtime carries
 // `node:sqlite` before `app-host.ts` (which needs it) is even linked.
 import './preflight.ts';
+import { setCoreLocale } from '../core/i18n.ts';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -31,6 +32,8 @@ function arg(flag: string): string | undefined {
   return i >= 0 ? process.argv[i + 1] : undefined;
 }
 const hasFlag = (flag: string): boolean => process.argv.includes(flag);
+// Headless runs have no renderer to send Accept-Language; LOOMA_LOCALE covers them.
+setCoreLocale(process.env['LOOMA_LOCALE']);
 
 const port = Number(arg('--port') ?? 4310);
 const staticDir = arg('--static') ?? join(repoRoot, 'dist', 'renderer');

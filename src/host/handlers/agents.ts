@@ -4,6 +4,7 @@ import {
   packageWarning, planVersionCheck, requiresConfirmation,
 } from '../../core/agents/catalog.ts';
 import { canProceed as preflightCanProceed, summarize as summarizePreflight } from '../../core/agents/preflight.ts';
+import { t } from '../../core/i18n.ts';
 import { HostError, type AppHost } from '../app-host.ts';
 import type { HandlerTable } from './registry.ts';
 
@@ -106,7 +107,13 @@ export const agentsHandlers: HandlerTable = {
   [IPC_CHANNELS.runtimeStatus]: async (host) => {
     const h = host as AppHost;
     if (!h.runtimeManager) {
-      return { kind: 'none', version: null, path: null, detail: '当前平台不支持自带运行时。', latestLts: null };
+      return {
+        kind: 'none',
+        version: null,
+        path: null,
+        detail: t('runtime.unsupportedPlatform'),
+        latestLts: null,
+      };
     }
     const status = await h.runtimeManager.status();
     const latestLts = status.kind === 'none' ? await h.runtimeManager.latestLts() : null;
@@ -116,7 +123,7 @@ export const agentsHandlers: HandlerTable = {
   [IPC_CHANNELS.runtimeInstall]: async (host, payload) => {
     const h = host as AppHost;
     if (!h.runtimeManager) {
-      return { ok: false, detail: '当前平台不支持自带运行时。', version: null, path: null };
+      return { ok: false, detail: t('runtime.unsupportedPlatform'), version: null, path: null };
     }
     const { version } = (payload ?? {}) as { version?: string };
     h.log('runtime install start', version ?? 'latest-lts');
@@ -131,7 +138,7 @@ export const agentsHandlers: HandlerTable = {
 
   [IPC_CHANNELS.runtimeRemove]: (host, payload) => {
     const h = host as AppHost;
-    if (!h.runtimeManager) return { ok: false, detail: '当前平台不支持自带运行时。' };
+    if (!h.runtimeManager) return { ok: false, detail: t('runtime.unsupportedPlatform') };
     const { version } = payload as { version: string };
     const result = h.runtimeManager.remove(version);
     // The removed runtime may have been the only toolchain; its directory must
@@ -152,7 +159,7 @@ export const agentsHandlers: HandlerTable = {
     // Re-point the existing installer rather than rebuilding it: a rebuild would
     // silently drop the injected env, platform, catalog and log.
     h.agentInstaller.setExtraDirs(next);
-    h.log('toolchain dirs set', next.join('；') || '（清空，回到仅 PATH）');
+    h.log('toolchain dirs set', next.join(t('list.separator')) || t('toolchain.dirsClearedLog'));
     // Report the state now, so the person sees the effect without a refresh.
     return { ok: true, ...(await h.toolchainReport()) };
   },

@@ -5,6 +5,7 @@
 // *before* anything is installed, because discovering "npm is missing" after a
 // 300-second timeout is a bad experience.
 import { parseVersion, compareVersions } from './catalog.ts';
+import { t } from '../i18n.ts';
 
 export type CheckOutcome = 'ok' | 'warn' | 'fail';
 
@@ -72,8 +73,8 @@ export function preflight(input: PreflightInput): Check[] {
     checks.push({
       id: 'node',
       outcome: 'fail',
-      title: '没有找到 Node.js',
-      detail: '安装智能体需要 Node.js。请先安装官方 LTS 版本，然后重新打开 Looma Desk。',
+      title: t('preflight.nodeMissing.title'),
+      detail: t('preflight.nodeMissing.detail'),
     });
   } else {
     const major = majorOf(input.node.version);
@@ -81,8 +82,8 @@ export function preflight(input: PreflightInput): Check[] {
       checks.push({
         id: 'node',
         outcome: 'warn',
-        title: '读不到 Node.js 版本',
-        detail: `命令有输出但无法解析：${input.node.output.slice(0, 120)}`,
+        title: t('preflight.nodeUnreadable.title'),
+        detail: t('preflight.nodeUnreadable.detail', { output: input.node.output.slice(0, 120) }),
       });
     } else if (packageFloor && compareVersions(input.node.version!, packageFloor) < 0) {
       // The package itself declares this floor; failing here is better than
@@ -90,8 +91,8 @@ export function preflight(input: PreflightInput): Check[] {
       checks.push({
         id: 'node',
         outcome: 'fail',
-        title: `Node.js 版本过低（${input.node.version}）`,
-        detail: `这个智能体需要 Node.js ${packageFloor} 或更高。请升级 Node.js 后再试。`,
+        title: t('preflight.nodeTooLow.title', { version: input.node.version ?? '' }),
+        detail: t('preflight.nodeTooLow.packageDetail', { floor: packageFloor }),
       });
     } else if (major < minimum) {
       // The generic floor still applies when the package declares an older one:
@@ -99,15 +100,15 @@ export function preflight(input: PreflightInput): Check[] {
       checks.push({
         id: 'node',
         outcome: 'fail',
-        title: `Node.js 版本过低（${input.node.version}）`,
-        detail: `这些安装器需要 Node.js ${minimum} 或更高。请升级后再试。`,
+        title: t('preflight.nodeTooLow.title', { version: input.node.version ?? '' }),
+        detail: t('preflight.nodeTooLow.installerDetail', { minimum }),
       });
     } else {
       checks.push({
         id: 'node',
         outcome: 'ok',
         title: `Node.js ${input.node.version}`,
-        detail: '版本满足要求。',
+        detail: t('preflight.nodeOk.detail'),
       });
     }
   }
@@ -117,15 +118,15 @@ export function preflight(input: PreflightInput): Check[] {
     checks.push({
       id: 'npm',
       outcome: 'fail',
-      title: '没有找到 npm',
-      detail: '安装智能体通过 npm 进行。请确认 npm 在 PATH 上（重装 Node.js 通常会一起装好）。',
+      title: t('preflight.npmMissing.title'),
+      detail: t('preflight.npmMissing.detail'),
     });
   } else {
     checks.push({
       id: 'npm',
       outcome: 'ok',
-      title: `npm ${input.npm.version ?? '(版本未知)'}`,
-      detail: '可以执行安装。',
+      title: t('preflight.npmOk.title', { version: input.npm.version ?? t('preflight.npmVersionUnknown') }),
+      detail: t('preflight.npmOk.detail'),
     });
   }
 
@@ -134,8 +135,8 @@ export function preflight(input: PreflightInput): Check[] {
     checks.push({
       id: 'platform',
       outcome: 'warn',
-      title: 'Windows：安装到全局目录',
-      detail: '安装会写入 %APPDATA%\\npm。部分安全软件会拦截，如果失败请查看它的提示。',
+      title: t('preflight.windowsDir.title'),
+      detail: t('preflight.windowsDir.detail'),
     });
   }
 
@@ -155,10 +156,10 @@ export function blockers(checks: Check[]): Check[] {
 /** A one-line summary suitable for a toast. */
 export function summarize(checks: Check[]): string {
   const failed = blockers(checks);
-  if (failed.length > 0) return failed.map((c) => c.title).join('；');
+  if (failed.length > 0) return failed.map((c) => c.title).join(t('list.separator'));
   const warned = checks.filter((check) => check.outcome === 'warn');
-  if (warned.length > 0) return `可以安装（${warned.length} 条提示）`;
-  return '环境检查通过';
+  if (warned.length > 0) return t('preflight.summary.warned', { count: warned.length });
+  return t('preflight.summary.ok');
 }
 
 /** Parses `node --version` / `npm --version` output into a probe. */

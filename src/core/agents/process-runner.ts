@@ -6,6 +6,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { resolveCommand } from './binary-locator.ts';
 import { isSafeArgument } from './catalog.ts';
+import { t } from '../i18n.ts';
 
 export interface CommandResult {
   code: number;
@@ -145,8 +146,7 @@ export class ProcessRunner implements CommandRunner {
       return Promise.resolve({
         code: 1,
         stdout: '',
-        stderr: `拒绝执行：参数含有 shell 特殊字符：${shown}。`
-          + 'cmd.exe 会在引号内重新解析这些字符，无法安全转义。',
+        stderr: t('runner.unsafeArg', { shown }),
         notFound: false,
       });
     }

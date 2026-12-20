@@ -3,7 +3,7 @@
 import type { IpcChannel } from '../../contracts/ipc.ts';
 import type { Invoker } from '../state/app-store.ts';
 import { readLocalToken } from '../view-model/bootstrap.ts';
-import { t } from '../view-model/i18n.ts';
+import { getLocale, t } from '../view-model/i18n.ts';
 
 export interface HttpInvokerOptions {
   baseUrl?: string;
@@ -28,6 +28,8 @@ export function createHttpInvoker(options: HttpInvokerOptions = {}): Invoker {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        // Lets the host answer catalog/runtime messages in the interface language.
+        'accept-language': getLocale(),
         ...(options.token ? { 'x-session-token': options.token } : {}),
         // Delivered in the URL fragment by the host; it is what keeps another
         // local process from driving the API.

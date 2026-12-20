@@ -23,6 +23,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { readZipEntries } from '../../../scripts/zip-entries.mjs';
+import { t } from '../i18n.ts';
 
 export interface ArchiveCommandResult {
   code: number;
@@ -137,10 +138,10 @@ export function validateRuntimeEntries(
   // The caller derives this from its own release metadata. A malformed value would
   // make every comparison meaningless, so it is refused rather than trusted.
   if (!/^node-v\d+\.\d+\.\d+-(?:win|linux|darwin)-(?:x64|arm64|x86)$/.test(expectedRoot)) {
-    return `运行时目录名无效：${expectedRoot}`;
+    return t('extract.err.badRoot', { root: expectedRoot });
   }
-  if (inputs.length === 0) return '压缩包是空的';
-  if (inputs.length > MAX_ENTRIES) return `压缩包条目过多（${inputs.length}，上限 ${MAX_ENTRIES}）`;
+  if (inputs.length === 0) return t('extract.err.empty');
+  if (inputs.length > MAX_ENTRIES) return t('extract.err.tooMany', { count: inputs.length, max: MAX_ENTRIES });
   const maxBytes = options.maxBytes ?? MAX_EXTRACTED_BYTES;
   const prefix = `${expectedRoot}/`;
   const seen = new Set<string>();
@@ -148,19 +149,19 @@ export function validateRuntimeEntries(
   for (const input of inputs) {
     const entry = asEntry(input);
     const name = entry.name;
-    if (typeof name !== 'string' || name.length === 0) return '压缩包里有空文件名';
-    if (name.includes('\0')) return `压缩包里的文件名含空字符：${JSON.stringify(name)}`;
-    if (name.includes('\\')) return `压缩包里的文件名含反斜杠：${JSON.stringify(name)}`;
-    if (name.startsWith('/') || /^[A-Za-z]:/.test(name)) return `压缩包里的文件名是绝对路径：${name}`;
+    if (typeof name !== 'string' || name.length === 0) return t('extract.err.emptyName');
+    if (name.includes('\0')) return t('extract.err.nulName', { name: JSON.stringify(name) });
+    if (name.includes('\\')) return t('extract.err.backslashName', { name: JSON.stringify(name) });
+    if (name.startsWith('/') || /^[A-Za-z]:/.test(name)) return t('extract.err.absoluteName', { name });
     const body = name.endsWith('/') ? name.slice(0, -1) : name;
     const segments = body.split('/');
     if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
-      return `压缩包里的文件名含不安全的路径段：${JSON.stringify(name)}`;
+      return t('extract.err.unsafeSegment', { name: JSON.stringify(name) });
     }
     if (body !== expectedRoot && !name.startsWith(prefix)) {
-      return `压缩包条目不在 ${prefix} 下：${name}`;
+      return t('extract.err.outsidePrefix', { prefix, name });
     }
-    if (seen.has(name)) return `压缩包里有重复条目：${name}`;
+    if (seen.has(name)) return t('extract.err.duplicate', { name });
     seen.add(name);
 
     // A symlink can sit at a name inside the tree and point anywhere outside it.
@@ -171,15 +172,15 @@ export function validateRuntimeEntries(
       const linkProblem = validateLinkTarget(name, entry.target, expectedRoot);
       if (linkProblem) return linkProblem;
     } else if (entry.kind !== 'file' && entry.kind !== 'directory') {
-      return `压缩包条目不是普通文件或目录（${entry.kind}）：${name}`;
+      return t('extract.err.badKind', { kind: entry.kind, name });
     }
     if (!Number.isSafeInteger(entry.size) || entry.size < 0) {
-      return `压缩包条目的大小无效：${name}`;
+      return t('extract.err.badSize', { name });
     }
     if (entry.kind === 'file') {
       totalBytes += entry.size;
       if (totalBytes > maxBytes) {
-        return `解压后总量超过上限（${totalBytes} > ${maxBytes} 字节）`;
+        return t('extract.err.tooLarge', { total: totalBytes, max: maxBytes });
       }
     }
   }
@@ -195,22 +196,22 @@ export function validateRuntimeEntries(
  */
 function validateLinkTarget(name: string, target: string | undefined, expectedRoot: string): string | null {
   if (typeof target !== 'string' || target.length === 0) {
-    return `符号链接缺少目标：${name}`;
+    return t('extract.err.symlinkNoTarget', { name });
   }
-  if (target.includes('\0')) return `符号链接目标含空字符：${name}`;
-  if (target.includes('\\')) return `符号链接目标含反斜杠：${name}`;
+  if (target.includes('\0')) return t('extract.err.symlinkNul', { name });
+  if (target.includes('\\')) return t('extract.err.symlinkBackslash', { name });
   if (target.startsWith('/') || /^[A-Za-z]:/.test(target)) {
-    return `符号链接目标是绝对路径：${name}`;
+    return t('extract.err.symlinkAbsolute', { name });
   }
   const body = name.endsWith('/') ? name.slice(0, -1) : name;
   const stack = body.split('/');
   stack.pop(); // the entry itself; its target is resolved from the parent
   for (const segment of target.split('/')) {
     if (segment === '' || segment === '.') {
-      return `符号链接目标含不安全的路径段：${name}`;
+      return t('extract.err.symlinkUnsafe', { name });
     }
     if (segment === '..') {
-      if (stack.length <= 1) return `符号链接目标越出运行时目录：${name}`;
+      if (stack.length <= 1) return t('extract.err.symlinkEscape', { name });
       stack.pop();
     } else {
       stack.push(segment);
@@ -218,7 +219,7 @@ function validateLinkTarget(name: string, target: string | undefined, expectedRo
   }
   const resolved = stack.join('/');
   if (resolved !== expectedRoot && !resolved.startsWith(`${expectedRoot}/`)) {
-    return `符号链接目标越出运行时目录：${name}`;
+    return t('extract.err.symlinkEscape', { name });
   }
   return null;
 }
@@ -444,6 +445,9 @@ export async function extractRuntimeArchive(
   const flags = /\.zip$/i.test(archivePath) ? '-xf' : '-xzf';
   const result = await (deps.run ?? runTool)('tar', [flags, archivePath, '-C', dest]);
   if (result.code !== 0) {
-    throw new Error(`解压失败（退出码 ${result.code}）${result.stderr.trim() ? `：${result.stderr.trim()}` : ''}`);
+    const detail = result.stderr.trim();
+    throw new Error(detail
+      ? t('extract.err.extractFailedDetail', { code: result.code, detail })
+      : t('extract.err.extractFailed', { code: result.code }));
   }
 }
