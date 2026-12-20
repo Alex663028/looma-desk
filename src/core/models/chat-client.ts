@@ -5,13 +5,17 @@
 // hosted providers (OpenAI, DeepSeek, Moonshot, OpenRouter) work with one code path.
 import { costOf, type PriceEntry } from './pricing.ts';
 import { redactSecrets } from './credentials.ts';
-import { estimateTokens } from '../util.ts';
 import type { RateWindowSource } from '../../contracts/domain.ts';
 import { parseRateLimitWindow } from './rate-headers.ts';
 import type {
-  ChatRequest, ChatResponse, ChatUsage, CredentialStore, ModelError, ProviderConfig,
+  ChatRequest, ChatResponse, CredentialStore, ModelError, ProviderConfig,
 } from './types.ts';
 import { ModelError as ModelErrorClass } from './types.ts';
+import {
+  MAX_RESPONSE_CHARS, estimateInputTokens, parseAnthropicResponse, parseOpenAiResponse, usageFrom,
+} from './chat-response.ts';
+
+export { MAX_RESPONSE_CHARS };
 
 /**
  * The longest this client will sit waiting inside one turn.
@@ -22,16 +26,6 @@ import { ModelError as ModelErrorClass } from './types.ts';
  * two-second windows providers do use.
  */
 export const MAX_RETRY_WAIT_MS = 5_000;
-
-/**
- * Upper bound on the answer text a single provider response may carry.
- *
- * `maxTokens` is a request, not a guarantee: a misbehaving or compromised endpoint can
- * stream chunks forever, and the old code accumulated every one into memory (and into
- * the UI's live view) until the process died. Two million characters is well beyond
- * any real turn while keeping the worst case bounded.
- */
-export const MAX_RESPONSE_CHARS = 2_000_000;
 
 /** Upper bound on an SSE event waiting for its blank-line terminator. */
 const MAX_STREAM_BUFFER_CHARS = MAX_RESPONSE_CHARS * 2;
@@ -245,7 +239,7 @@ export class ChatClient {
         if (!(e instanceof ModelErrorClass) || !e.retryable || attempt === maxRetries || emitted) throw e;
         // The request body was sent, so its input tokens are the honest estimate of
         // what a retry costs on top of the eventual answer.
-        abandonedInputTokens += this.estimateInputTokens(request);
+        abandonedInputTokens += estimateInputTokens(request);
         const wait = this.retryWait(e, delay * Math.pow(2, attempt), options);
         // null means the provider named a window longer than this call will hold a turn
         // open. Waiting it out is indistinguishable from a hang, and re-asking at 250 ms
@@ -287,11 +281,6 @@ export class ChatClient {
     } catch {
       // ignored by design: reporting a window is not the failure being reported
     }
-  }
-
-  /** Rough input-token count for a request whose provider reported nothing. */
-  private estimateInputTokens(request: ChatRequest): number {
-    return request.messages.reduce((total, m) => total + 4 + estimateTokens(m.content), 0);
   }
 
   private async once(
@@ -350,8 +339,8 @@ export class ChatClient {
           // Deliver it as a single delta rather than failing a working endpoint.
           const json = await this.readJson(res, provider, signal, () => timedOut);
           const parsed = provider.protocol === 'anthropic-messages'
-            ? this.parseAnthropic(json, provider, request, price)
-            : this.parseOpenAi(json, provider, request, price);
+            ? parseAnthropicResponse(json, provider, request, price)
+            : parseOpenAiResponse(json, provider, request, price);
           this.emitDelta(onDelta, parsed.text);
           return parsed;
         }
@@ -360,8 +349,8 @@ export class ChatClient {
 
       const json = await this.readJson(res, provider, signal, () => timedOut);
       return provider.protocol === 'anthropic-messages'
-        ? this.parseAnthropic(json, provider, request, price)
-        : this.parseOpenAi(json, provider, request, price);
+        ? parseAnthropicResponse(json, provider, request, price)
+        : parseOpenAiResponse(json, provider, request, price);
     } finally {
       clearTimeout(timeout);
       signal?.removeEventListener('abort', onAbort);
@@ -546,7 +535,7 @@ export class ChatClient {
     }
     return {
       text,
-      usage: this.usageFrom(provider, model, price, request, text, reportedIn, reportedOut),
+      usage: usageFrom(provider, model, price, request, text, reportedIn, reportedOut),
       finishReason,
       model,
     };
@@ -608,128 +597,6 @@ export class ChatClient {
       return new ModelErrorClass('network', `${provider.label} failed (HTTP ${res.status})${suffix}`, true);
     }
     return new ModelErrorClass('bad-response', `${provider.label} rejected the request (HTTP ${res.status})${suffix}`, false);
-  }
-
-  private usageOf(
-    provider: ProviderConfig,
-    model: string,
-    tokensIn: number,
-    tokensOut: number,
-    price?: PriceEntry | null,
-  ): ChatUsage {
-    const priced = costOf(
-      model,
-      tokensIn,
-      tokensOut,
-      provider.protocol === 'anthropic-messages' ? 'anthropic' : 'openai',
-      price,
-    );
-    return {
-      tokensIn,
-      tokensOut,
-      cost: priced.cost,
-      costEstimated: priced.estimated,
-    };
-  }
-
-  /**
-   * Usage for a parsed response, falling back to an estimate.
-   *
-   * A provider (or a local proxy, or a compatible endpoint) that omits `usage` used
-   * to report zero tokens and therefore zero cost: the budget ledger never advanced
-   * and every spend cap was silently bypassed. An estimate is worse than a measured
-   * count and far better than a free lunch, and the flag says which one it is.
-   */
-  private usageFrom(
-    provider: ProviderConfig,
-    model: string,
-    price: PriceEntry | null | undefined,
-    request: ChatRequest,
-    text: string,
-    reportedIn?: number,
-    reportedOut?: number,
-  ): ChatUsage {
-    const measuredIn = typeof reportedIn === 'number' && Number.isFinite(reportedIn) && reportedIn > 0;
-    const measuredOut = typeof reportedOut === 'number' && Number.isFinite(reportedOut) && reportedOut > 0;
-    const tokensIn = measuredIn ? reportedIn : this.estimateInputTokens(request);
-    const tokensOut = measuredOut ? reportedOut : 4 + estimateTokens(text);
-    const usage = this.usageOf(provider, model, tokensIn, tokensOut, price);
-    if (!measuredIn || !measuredOut) usage.costEstimated = true;
-    return usage;
-  }
-
-  private parseOpenAi(
-    json: unknown,
-    provider: ProviderConfig,
-    request: ChatRequest,
-    price?: PriceEntry | null,
-  ): ChatResponse {
-    const j = json as {
-      choices?: { message?: { content?: string | null }; finish_reason?: string }[];
-      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
-      model?: string;
-      error?: { message?: string };
-    };
-    if (j?.error?.message) {
-      throw new ModelErrorClass('bad-response', `${provider.label}: ${j.error.message}`, false);
-    }
-    const choice = j?.choices?.[0];
-    if (!choice) throw new ModelErrorClass('bad-response', `${provider.label} returned no choices`, false);
-    const text = choice.message?.content ?? '';
-    if (!text) throw new ModelErrorClass('bad-response', `${provider.label} returned an empty message`, false);
-    if (text.length > MAX_RESPONSE_CHARS) {
-      throw new ModelErrorClass(
-        'bad-response',
-        `${provider.label} response exceeded ${MAX_RESPONSE_CHARS} characters`,
-        false,
-      );
-    }
-    return {
-      text,
-      usage: this.usageFrom(
-        provider, j.model ?? request.model, price, request, text,
-        j.usage?.prompt_tokens, j.usage?.completion_tokens,
-      ),
-      finishReason: choice.finish_reason ?? null,
-      model: j.model ?? request.model,
-    };
-  }
-
-  private parseAnthropic(
-    json: unknown,
-    provider: ProviderConfig,
-    request: ChatRequest,
-    price?: PriceEntry | null,
-  ): ChatResponse {
-    const j = json as {
-      content?: { type: string; text?: string }[];
-      usage?: { input_tokens?: number; output_tokens?: number };
-      stop_reason?: string;
-      model?: string;
-      error?: { message?: string };
-    };
-    if (j?.error?.message) {
-      throw new ModelErrorClass('bad-response', `${provider.label}: ${j.error.message}`, false);
-    }
-    const blocks = j?.content ?? [];
-    const text = blocks.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('');
-    if (!text) throw new ModelErrorClass('bad-response', `${provider.label} returned no text content`, false);
-    if (text.length > MAX_RESPONSE_CHARS) {
-      throw new ModelErrorClass(
-        'bad-response',
-        `${provider.label} response exceeded ${MAX_RESPONSE_CHARS} characters`,
-        false,
-      );
-    }
-    return {
-      text,
-      usage: this.usageFrom(
-        provider, j.model ?? request.model, price, request, text,
-        j.usage?.input_tokens, j.usage?.output_tokens,
-      ),
-      finishReason: j.stop_reason ?? null,
-      model: j.model ?? request.model,
-    };
   }
 }
 
