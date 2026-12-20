@@ -208,6 +208,20 @@ const SECURITY_HEADERS: Record<string, string> = {
   'cache-control': 'no-store',
 };
 
+/**
+ * Whether a missing path should receive the app shell.
+ *
+ * Only navigation routes do: the root, the phone route under `/m`, or an
+ * extension-less path. A missing asset such as `/assets/app.js` must answer 404
+ * rather than HTML with status 200 — the latter hides a broken bundle behind what
+ * looks like a successful response and makes a missing file look like an endpoint.
+ */
+function isShellRoute(url: string): boolean {
+  // An extension means an asset request, even under /m: `/m/missing.js` is a broken
+  // script, not the phone route.
+  return extname(url) === '';
+}
+
 /** A fresh CSP nonce: 128 bits, base64, unique for every document served. */
 function newNonce(): string {
   return randomBytes(16).toString('base64');
@@ -604,7 +618,11 @@ export class WebServer {
     try {
       data = await readFile(filePath);
     } catch {
-      // SPA fallback: unknown path serves index.html.
+      // Missing assets stay missing; only navigation routes get the app shell.
+      if (!isShellRoute(url)) {
+        this.send(res, 404, errorBody(ERROR_CODES.NOT_FOUND, 'not found'));
+        return;
+      }
       filePath = join(root, 'index.html');
       try {
         data = await readFile(filePath);

@@ -18,7 +18,7 @@ import type { IpcChannel, ToolchainStatus } from '../contracts/ipc.ts';
 import { IPC_CHANNELS } from '../contracts/ipc.ts';
 import { PersistenceError } from './persistence-error.ts';
 import { AgentRoster } from '../core/roster/agent-roster.ts';
-import { GroupEngine, type RoundEndedSummary } from '../core/conversation/group-engine.ts';
+import { GroupEngine, RoundBusyError, type RoundEndedSummary } from '../core/conversation/group-engine.ts';
 import { SkillRegistry } from '../core/capabilities/skill-registry.ts';
 import { MemoryService } from '../core/recall/memory-service.ts';
 import { BudgetLedger } from '../core/ledger/budget-ledger.ts';
@@ -31,6 +31,7 @@ import { CollectingEventSink } from '../core/events.ts';
 import { LocalDatabase } from '../core/storage/database.ts';
 import { IncrementalWriter } from './persistence.ts';
 import { HostPersistence } from './host-persistence.ts';
+import { CHANNELS_REQUIRING_SAVE, validateChannelPayload } from './channel-policy.ts';
 import { channelHandlers } from './handlers/index.ts';
 import { AgentInstaller, type CommandRunner } from '../core/agents/agent-installer.ts';
 import { RuntimeManager } from '../core/agents/runtime-manager.ts';
@@ -146,54 +147,9 @@ export interface RemoteController {
   stop(): Promise<void>;
 }
 
-// Channels that mutate state. These persist immediately after they succeed, so a
-// crash or force-kill never loses committed work. Read-only channels do not write.
-const MUTATING_CHANNELS = new Set<string>([
-  IPC_CHANNELS.agentCreate,
-  IPC_CHANNELS.agentTransition,
-  IPC_CHANNELS.groupCreate,
-  IPC_CHANNELS.groupSubmit,
-  IPC_CHANNELS.groupRunRound,
-  IPC_CHANNELS.groupUpdateBudget,
-  IPC_CHANNELS.skillInstall,
-  IPC_CHANNELS.memoryWrite,
-  IPC_CHANNELS.memoryForget,
-  IPC_CHANNELS.memoryEdit,
-  IPC_CHANNELS.memoryClear,
-  IPC_CHANNELS.remotePair,
-  IPC_CHANNELS.remoteRevoke,
-  IPC_CHANNELS.providerAdd,
-  IPC_CHANNELS.providerRemove,
-  IPC_CHANNELS.modelAdd,
-  IPC_CHANNELS.modelRemove,
-  IPC_CHANNELS.agentBindModel,
-  IPC_CHANNELS.agentBindFallback,
-  IPC_CHANNELS.worktreeCreate,
-  IPC_CHANNELS.worktreeRemove,
-  IPC_CHANNELS.taskCreate,
-  IPC_CHANNELS.taskUpdate,
-  IPC_CHANNELS.taskRemove,
-  IPC_CHANNELS.taskDispatch,
-  // A run mutates the board and the transcript, so it persists like any other write.
-  IPC_CHANNELS.taskRun,
-  IPC_CHANNELS.taskComplete,
-  IPC_CHANNELS.taskBlock,
-  IPC_CHANNELS.taskUnblock,
-  // A trigger decides what runs on its own, so every edit to one is committed at once.
-  IPC_CHANNELS.triggerCreate,
-  IPC_CHANNELS.triggerUpdate,
-  IPC_CHANNELS.triggerRemove,
-  IPC_CHANNELS.triggerRun,
-  // Installing, enabling, removing or binding a plugin all change who answers a turn.
-  IPC_CHANNELS.pluginInstall,
-  IPC_CHANNELS.pluginEnable,
-  IPC_CHANNELS.pluginRemove,
-  IPC_CHANNELS.pluginBind,
-  // Which external tool servers are available changes what the app can run.
-  IPC_CHANNELS.mcpInstall,
-  IPC_CHANNELS.mcpEnable,
-  IPC_CHANNELS.mcpRemove,
-]);
+// Channel classification lives in `channel-policy.ts`: every contract channel is
+// listed as either `save` (persist the SQLite snapshot after success) or `none`,
+// and the same table carries its payload shape. The compiler enforces coverage.
 
 /** Oldest entries are dropped beyond this many host-level errors. */
 export const MAX_HOST_ERRORS = 200;
@@ -553,7 +509,7 @@ export class AppHost {
       };
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      if (/a round is already running for this group/.test(message)) {
+      if (e instanceof RoundBusyError) {
         // No state change at all: the slot stays due, and the next tick retries it.
         return { trigger: this.triggers.require(triggerId), reason: 'busy', detail: null, messages: [] };
       }
@@ -1049,7 +1005,7 @@ export class AppHost {
   async dispatch<K extends IpcChannel>(channel: K, payload: unknown): Promise<unknown> {
     const result = await this.handle(channel, payload);
     // Durability: never rely on a graceful shutdown to keep committed work.
-    if (MUTATING_CHANNELS.has(channel)) {
+    if (CHANNELS_REQUIRING_SAVE.has(channel)) {
       try {
         this.save();
       } catch (e) {
@@ -1078,6 +1034,8 @@ export class AppHost {
   async handle<K extends IpcChannel>(channel: K, payload: unknown): Promise<unknown> {
     const handler = channelHandlers().get(channel);
     if (!handler) throw new HostError(`Unhandled channel: ${String(channel)}`);
+    // Envelope validation runs before the handler can cast a malformed payload.
+    validateChannelPayload(channel, payload);
     return handler(this, payload);
   }
 }

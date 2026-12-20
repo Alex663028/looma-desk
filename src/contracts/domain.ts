@@ -122,6 +122,12 @@ export interface SubmitInput {
   replyTo?: Identifier | null;
   kind?: MessageKind;
   inert?: boolean;
+  /**
+   * Usage to attach at creation. Set here rather than assigned to the stored
+   * message afterwards: persistence skips rows whose object identity is unchanged,
+   * so an in-place edit after the first save would be missed.
+   */
+  usage?: UsageEntry | null;
 }
 
 export type StopReason =

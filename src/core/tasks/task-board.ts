@@ -128,8 +128,11 @@ export class TaskBoard {
       this.tasks.delete(task.id);
       throw new TaskError('That dependency chain would form a cycle');
     }
-    task.status = this.readyness(task);
-    return { ...task };
+    // Replace rather than mutate: persistence skips rows by object identity, so an
+    // in-place status edit after insertion would not be detected as a change.
+    const ready: WorkTask = { ...task, status: this.readyness(task) };
+    this.tasks.set(task.id, ready);
+    return { ...ready };
   }
 
   list(groupId?: Identifier): WorkTask[] {

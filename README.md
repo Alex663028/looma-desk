@@ -371,8 +371,9 @@ persistence layer or the remote surface.
   prose when looking for explicit `any`, a test keeps every contract channel in
   exactly one of the local API allow-list or its explicit exclusions, and unchanged
   live-stream polls no longer notify subscribers.
-- The source gate passes 907/907 tests and includes the quality gate, golden
-  journey and new suites. The Orca-inspired capabilities above are
+- The source gate runs the full behaviour suite and includes the quality gate, golden
+  journey and new suites (the suite has grown past 900 cases; run `pnpm test` for the
+  exact count on your tree). The Orca-inspired capabilities above are
   implemented. `release/` currently holds artifacts built from `df9ce91` (2026-12-15),
   which predate the current source; rebuild from the clean commit containing this
   change with `pnpm run dist:release` and regenerate `release/SHA256SUMS.txt` before

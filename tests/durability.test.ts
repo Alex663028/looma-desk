@@ -123,3 +123,28 @@ test('durability: budget hard-stop is enforced across a restart', async () => {
   h2.close();
   cleanup();
 });
+
+test('durability: reply usage is part of the message on its first write', async () => {
+  const { path, cleanup } = tempDb();
+  const h1 = new AppHost({ dbPath: path });
+  const ids: string[] = [];
+  for (const n of ['A', 'B']) {
+    const a = await h1.dispatch(IPC_CHANNELS.agentCreate, { displayName: n, persona: n }) as { id: string };
+    ids.push(a.id);
+  }
+  const g = await h1.dispatch(IPC_CHANNELS.groupCreate, { title: 'Usage', agentIds: ids }) as { id: string };
+  await h1.dispatch(IPC_CHANNELS.groupRunRound, { groupId: g.id, eventId: 'u1', body: 'Go' });
+  const replies = h1.engine.history(g.id).filter((m) => m.author.kind === 'agent');
+  assert.ok(replies.length > 0, 'the round produced replies');
+  assert.ok(replies.every((m) => m.usage !== null), 'usage is attached when the message is created');
+  h1.close();
+
+  const h2 = new AppHost({ dbPath: path });
+  h2.restore();
+  const restored = h2.engine.history(g.id).filter((m) => m.author.kind === 'agent');
+  assert.ok(restored.length > 0);
+  assert.ok(restored.every((m) => m.usage !== null && m.usage.tokensOut > 0),
+    'usage survived the first incremental write instead of being lost to an in-place edit');
+  h2.close();
+  cleanup();
+});

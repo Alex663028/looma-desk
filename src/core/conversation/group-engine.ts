@@ -26,6 +26,20 @@ import type { AgentStatusLine, AgentWorkState } from '../../contracts/domain.ts'
 export class GroupEngineError extends Error {}
 
 /**
+ * Raised when a round is requested for a group that already has one in flight.
+ *
+ * Typed rather than matched by message text: the trigger path turns exactly this
+ * condition into a non-error `busy` result, and a reworded message must not turn
+ * that normal collision into a recorded failure.
+ */
+export class RoundBusyError extends GroupEngineError {
+  constructor() {
+    super('a round is already running for this group');
+    this.name = 'RoundBusyError';
+  }
+}
+
+/**
  * Absolute per-round turn ceiling, independent of the configured budget.
  *
  * A misconfigured policy or a missing maxTurns previously let a round loop
@@ -424,7 +438,7 @@ export class GroupEngine {
       replyTo: input.replyTo ?? null,
       mentions: input.mentions ?? [],
       createdAt: ts,
-      usage: null,
+      usage: input.usage ?? null,
       inert: input.inert ?? false,
     };
     this.timelines.get(group.id)?.push(message);
@@ -593,7 +607,7 @@ export class GroupEngine {
     // token, interleave messages, and make stop() cancel only whichever started
     // last. Rejecting is better than silently corrupting the transcript.
     if (this.running.has(groupId)) {
-      throw new GroupEngineError('a round is already running for this group');
+      throw new RoundBusyError();
     }
     this.running.add(groupId);
     try {
@@ -791,14 +805,16 @@ export class GroupEngine {
       }
       totalUsage = addUsage(totalUsage, reply.usage);
 
+      // Usage travels with the submit so the stored message is complete on creation;
+      // mutating it afterwards would leave the persisted snapshot stale.
       const replyMessage = this.submit(groupId, {
         eventId: `${humanInput.eventId}::turn::${turnIndex}`,
         author: { kind: 'agent', agentId: nextSpeaker },
         body: reply.body,
         kind: 'text',
         mentions: [],
+        usage: reply.usage,
       });
-      replyMessage.usage = reply.usage;
       lastReply = replyMessage.body;
       roundMessages.push(replyMessage);
       // Store the handle the reply carried so the next turn — and the next launch —

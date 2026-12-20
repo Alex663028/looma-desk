@@ -123,7 +123,8 @@ not to a window being open.
 - `hookPath` is `/api/hooks/<id>` for a webhook and `""` for an interval trigger.
   Building it on the host keeps the route and the store from disagreeing about where a
   webhook lives.
-- The first four are in `MUTATING_CHANNELS`: a change to what runs on its own is
+- The first four are marked `save` in `CHANNEL_PERSISTENCE`
+  (`src/host/channel-policy.ts`): a change to what runs on its own is
   committed immediately.
 - All five are on the local API allow-list. `looma:trigger.run` is there so a script on
   the same machine can drive a round without holding a webhook secret.

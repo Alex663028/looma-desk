@@ -141,7 +141,8 @@ recorded one turn ago changes the next turn's route without rebuilding the adapt
 - `windows` holds only windows still in the future, soonest first; `at` is the host's
   clock at the time of the read, so the interface measures every countdown against the
   same instant the list was filtered by.
-- The channel is on the local API allow-list and is **not** in `MUTATING_CHANNELS`. The
+- The channel is on the local API allow-list and is marked `none` in
+  `CHANNEL_PERSISTENCE` (`src/host/channel-policy.ts`). The
   same rows the failover path consults can therefore be read by a script on the same
   machine — which is how a monitor notices a provider going quiet.
 - The Models pane shows a **Rate windows** card when at least one window is live: the
