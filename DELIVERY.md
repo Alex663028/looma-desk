@@ -18,7 +18,7 @@ What this is, how to run it, what has been verified, and what is honestly not do
   launch through `cmd.exe` with metacharacter refusal), a task board panel with
   dependencies, dispatch attempts and escalation, memory management (edit, scoped clear,
   export, expired-record pruning on restore/save/turns, multi-scope recall audit) and
-  hardened task input validation. 337 files scanned by the compliance gate; rebuild
+  hardened task input validation. 334 files scanned by the compliance gate; rebuild
   and release only from a clean commit.
 - **Code:** 192 source files · 77 test files.
 - **Tests:** 1012 run, 1012 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-20) ·
@@ -28,14 +28,14 @@ What this is, how to run it, what has been verified, and what is honestly not do
   (Node 24.22.3) for the desktop app; `node scripts/verify-runtime.mjs` proves both.
 - **Compliance:** `docs/compliance/EVIDENCE.md` maps every claim to the command that
   reproduces it; the legal items that remain are listed there too.
-- **Artifacts:** `release/` must be rebuilt from the commit containing this file before
-  shipping. The copies currently on disk were built from `df9ce91` (2026-12-15) and do
-  not match HEAD; `verify:release` will refuse them. `dist:release` refuses a dirty tree
-  and records the commit/tree in `dist/build-info.json`; `verify:release` compares that
-  record with HEAD and proves the zip's build-info and `app.asar` are byte-identical to
-  the unpacked tree. The distributables are still **unsigned**. The keyless `verify:live`
-  suite and the real-provider `verify:live:real` check passed on the 2026-12-14 tree; a
-  physical phone is still untested. The authoritative hashes are in
+- **Artifacts:** `release/` was rebuilt on 2026-12-20 from the clean commit containing
+  this file, and `verify:release` + `verify:checksums` pass against those bytes.
+  `dist:release` refuses a dirty tree and records the commit/tree in
+  `dist/build-info.json`; `verify:release` compares that record with HEAD and proves the
+  zip's build-info and `app.asar` are byte-identical to the unpacked tree. Rebuild again
+  only if the tree changes. The distributables are still **unsigned**. The keyless
+  `verify:live` suite and the real-provider `verify:live:real` check passed on the
+  2026-12-14 tree; a physical phone is still untested. The authoritative hashes are in
   `release/SHA256SUMS.txt`, regenerated from the actual bytes after rebuilding; they
   are intentionally not copied into this tracked document.
 
@@ -57,15 +57,15 @@ launches Electron. Use `packaging/launch-compat.cmd` on the reference Windows ma
 clear inherited `ELECTRON_RUN_AS_NODE=1` and stale certificate variables first.
 
 The distributables in `release/` — `Looma Desk-0.5.0-portable.exe`,
-`Looma Desk-0.5.0-x64.zip` and `Looma Desk-0.5.0-x64.exe` — must be rebuilt from the
-commit that contains this document before they are shipped. The copies currently present
-were built from `df9ce91` on 2026-12-15 and predate the current source; run
-`pnpm run dist:release` from a clean checkout and regenerate `release/SHA256SUMS.txt`
-first. `dist:release` writes `dist/build-info.json`, embeds it in the asar and
-`resources/`, and `verify:release` compares it with HEAD plus the zip's `app.asar`
-bytes. The freshly built unpacked tree is smoke-probed; boot probes for the exact
-ZIP/portable/installer bytes are run after packaging and recorded with the release.
-`release/win-unpacked/` is intermediate, git-ignored build output, not a deliverable.
+`Looma Desk-0.5.0-x64.zip` and `Looma Desk-0.5.0-x64.exe` — were rebuilt on 2026-12-20
+from the clean commit containing this document, and `release/SHA256SUMS.txt` was
+regenerated from those bytes. If the tree changes, run `pnpm run dist:release` from a
+clean checkout and regenerate `release/SHA256SUMS.txt` again. `dist:release` writes
+`dist/build-info.json`, embeds it in the asar and `resources/`, and `verify:release`
+compares it with HEAD plus the zip's `app.asar` bytes. The freshly built unpacked tree
+is smoke-probed; boot probes for the exact ZIP/portable/installer bytes are run after
+packaging and recorded with the release. `release/win-unpacked/` is intermediate,
+git-ignored build output, not a deliverable.
 
 The authoritative SHA-256 values are generated from the bytes actually produced:
 
@@ -146,7 +146,7 @@ shell's PATH. Commands and dated evidence are in [VERIFICATION.md](VERIFICATION.
 
 | Claim | Current evidence |
 |---|---|
-| Source gate | `verify` components run directly with Node v24.18.0 — **PASS**: compliance over 337 files / 15 declared dependencies / 8 built-in agent catalog entries; runtime; 1012/1012 tests; five typechecks; icon |
+| Source gate | `verify` components run directly with Node v24.18.0 — **PASS**: compliance over 334 files / 15 declared dependencies / 8 built-in agent catalog entries; runtime; 1012/1012 tests; five typechecks; icon |
 | Behaviour suite | **1012/1012 passed**, 0 failed/skipped/cancelled/todo |
 | Orca-inspired capabilities | Task ownership and dispatch refuse stale or duplicate reports and block after three failures; provider session resume is used only when declared and falls back to full context on an invalid handle, with a one-line status comment; worktree read-only status/diff views refuse symlink escapes and pass `--no-optional-locks --no-ext-diff --no-textconv`; out-of-process plugins have a closed capability set and distinct refusal codes; scheduled/webhook triggers store only a secret digest and never replay missed slots; 429 rate windows honour `Retry-After` and survive restart. Earlier passes add context compaction, native notifications, worktree isolation, streaming deltas and provider failover. 104 tests across the seven feature suites plus the earlier compaction, engine-aggregation and real-HTTP failover cases |
 | MCP tool servers, tasks and memory management | Manifest validation refuses duplicate ids, non-absolute or missing commands, malformed args/env and out-of-range timeouts; every list/call opens one short-lived process with a filtered environment, bounded output and a timeout; Windows `.cmd`/`.bat` shims launch through `cmd.exe` and arguments containing `& \| < > ^ % "` or newlines are refused before spawning; session tracking survives disable-then-re-enable races. Malformed task create/update input raises a displayable `TaskError` (HTTP 400 on the local API) instead of a `TypeError`; task restore rejects bad rows. Memory expiry is pruned on restore (adopted so the next save deletes the rows), on every save and during `recallFor`, while edit, scoped clear, export and injection audit paging stay available. All 48 tests in `tests/mcp.test.ts` (17), `tests/tasks.test.ts` (17) and `tests/memory-upgrade.test.ts` (14) pass |
@@ -155,8 +155,8 @@ shell's PATH. Commands and dated evidence are in [VERIFICATION.md](VERIFICATION.
 | Remote boundary | Canonical Ed25519 keys, session/device binding, signed-request shape and timestamp checks, nonce replay rejection, capability denial, revocation, proof throttling and audit coverage pass |
 | UI and reachability | Store-level asynchronous feedback, draft preservation, centralized navigation, locale wiring, diagnostics redaction, mobile refresh and stable error-code recovery pass |
 | Store and runtime safety | npm global installs target an explicit, probed prefix; pnpm and yarn are pinned to the private runtime with per-command env and PATH; archive entries must stay under the expected root and may only be regular files, directories or relative symlinks resolving inside it, with a 1 GiB / 200,000-entry ceiling; POSIX tar metadata is parsed and validated in-process; draft provider tests never persist a key |
-| Compiled bundles | **PASS** — source gate plus `vite build` (renderer 470 KB JS + 31 KB CSS), `build:main` (1411 KB), bundle gate 25/25 |
-| Final artifacts and provenance | **PENDING REBUILD** — `release/` currently holds artifacts built from `df9ce91` (2026-12-15), which precede the commit containing this file; their `build-info.json` records commit `df9ce91` with a clean tree and will not match HEAD. Re-run `clean:release` → icon → `vite build` → `build:main:release` → `electron-builder --win nsis zip portable` → `checksum-release.mjs --require-all` → `verify-release.mjs` from the clean commit containing this file before shipping |
+| Compiled bundles | **PASS** — source gate plus `vite build` (renderer 465 KB across 5 chunks), `build:main` (1468 KB), bundle gate 26/26 |
+| Final artifacts and provenance | **PASS** — `release/` was rebuilt on 2026-12-20 from the clean commit containing this file; `build-info.json` records that commit and tree with `dirty: false`; `verify:release` passes (commit/tree match HEAD, zip build-info and `app.asar` byte-identical to the unpacked tree) and `verify:checksums` matches all three hashes |
 
 Historical live-model, TLS, packaged-window and installer observations remain in
 `VERIFICATION.md`, but they belong to the builds named there. They are not final-tree
@@ -166,9 +166,10 @@ acceptance evidence.
 
 ## 5. What is not done
 
-1. **Nothing is published and no release tag exists.** `release/` currently holds
-   artifacts from `df9ce91` (2026-12-15), which predate the current source. Rebuild them
-   with `pnpm run dist:release` from the clean commit containing this file and regenerate
+1. **Nothing is published and no release tag exists.** `release/` holds artifacts
+   rebuilt from the clean commit containing this file (2026-12-20), and
+   `release/SHA256SUMS.txt` describes those bytes. Rebuild them with
+   `pnpm run dist:release` from a clean checkout if the tree changes and regenerate
    `release/SHA256SUMS.txt`; there is no `v0.5.x` tag for this pass and nothing has been
    uploaded. Because electron-builder output is not reproducible, the uploaded bytes must
    be the ones the shipped `SHA256SUMS.txt` describes; `build-info.json` records which
@@ -212,7 +213,7 @@ This is an independent implementation. The capability specification was frozen i
 
 - `scripts/compliance-check.mjs` fails on forbidden identifiers, unattested or disallowed
   dependencies, missing records, or a built-in catalogue entry the product may not point
-  people at. The current gate passes over 337 files, 15 declared dependencies and eight
+  people at. The current gate passes over 334 files, 15 declared dependencies and eight
   catalogue entries.
 - `scripts/similarity-check.mjs --against <upstream-tree>` provides byte-identity and
   shared-shingle evidence for an after-the-fact review; it is not run while writing code.

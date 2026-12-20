@@ -372,18 +372,18 @@ persistence layer or the remote surface.
   rate windows; the 2026-12-14 re-review hardened them. The 2026-12-15 follow-up
   adds a changed-file quality gate with a debt ratchet, a hidden-renderer CDP
   check and a golden end-to-end journey. The 2026-12-17 pass adds MCP tool servers,
-  the task board panel and expanded memory management; 337 files are scanned by the
+  the task board panel and expanded memory management; 334 files are scanned by the
   compliance gate (339 by the quality gate). The quality gate now ignores comment
   prose when looking for explicit `any`, a test keeps every contract channel in
   exactly one of the local API allow-list or its explicit exclusions, and unchanged
   live-stream polls no longer notify subscribers.
 - The source gate runs the full behaviour suite and includes the quality gate, golden
-  journey and new suites (the suite has grown past 900 cases; run `pnpm test` for the
+  journey and new suites (the suite has grown past 1000 cases; run `pnpm test` for the
   exact count on your tree). The Orca-inspired capabilities above are
-  implemented. `release/` currently holds artifacts built from `df9ce91` (2026-12-15),
-  which predate the current source; rebuild from the clean commit containing this
-  change with `pnpm run dist:release` and regenerate `release/SHA256SUMS.txt` before
-  shipping. The release build records its commit and tree in
+  implemented. `release/` was rebuilt on 2026-12-20 from the clean commit containing
+  this change and `release/SHA256SUMS.txt` was regenerated from those bytes; rebuild
+  with `pnpm run dist:release` and regenerate the manifest if the tree changes. The
+  release build records its commit and tree in
   `dist/build-info.json`, embedded in the asar and in `resources/`; `node scripts/verify-release.mjs`
   compares that record with HEAD and proves the zip's build-info and
   `app.asar` are byte-identical to the unpacked tree. `docs/REVIEW.md` and the

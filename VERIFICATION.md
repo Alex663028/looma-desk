@@ -1,6 +1,6 @@
 # Verification evidence
 
-Runtime for the current pass: Node v26.12.1 on Windows, pnpm 11.22.0,
+Runtime for the current pass: Node v24.18.0 on Windows, pnpm 11.22.0,
 TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3).
 
 > **How to read this file.** Every row is a command that was actually run, and the
@@ -11,6 +11,36 @@ TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3)
 > after packaging and use `--require-distributables` (or
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
+
+## 2026-12-20 — repair pass: lock timer, counts, residue cleanup, release rebuild
+
+This pass re-verified the tree on Node v24.18.0 (the project requires Node 24+; under
+Node 22 several timeout tests that rely on unref'd deadlines are cancelled by the runner
+before the timer fires, so the suite was run on 24). Changes:
+
+- `PackageLock` kept its wait timer `unref()`'d, so a queued caller could be left with
+  no referenced handle and never observe `LockTimeoutError`. The timer now stays
+  referenced and is cleared on hand-over and on timeout; a child-process regression
+  test in `tests/agent-preflight.test.ts` reproduces the old failure.
+- Local residue from the delivery archive (`data/credentials.key`, `data/state.sqlite`,
+  `.smoke/`, `.cache/`) was removed; all of it was already git-ignored.
+- Measured counts in `DELIVERY.md` / `README.md` were refreshed.
+- `release/` was rebuilt from the clean commit containing this section, and
+  `release/SHA256SUMS.txt` was regenerated from those bytes.
+
+| Check | Command | Result |
+|---|---|---|
+| Compliance | `node scripts/compliance-check.mjs` | **PASS** — 334 files scanned, 15 declared dependencies, 8 built-in agent catalog entries |
+| Docs lint | `node scripts/doc-lint.mjs` | **PASS** — 16 markdown files, 8 links, 13 code paths, 11 security claims |
+| Quality gate (full tree) | `node scripts/quality-gate.mjs --all --no-typecheck` | **PASS** — 339 files scanned, 14 with recorded debt, compliance scan 336 files |
+| Golden journey | `node scripts/golden-journey.mjs` | **PASS** — agents 2, groups 1, replies 2, messages 3, tokensIn 47, schema `looma-desk/backup@1`, 266 ms |
+| Runtime | `node scripts/verify-runtime.mjs` | **PASS** — host Node v24.18.0 with `node:sqlite`, packaged Electron 45.4.1 (Node 24.22.3) |
+| Icon | `node scripts/verify-icon.mjs` | **PASS** — 512x512 PNG, ICO with 7 sizes |
+| Isolated behaviour suite | `node --test tests/*.test.ts` | **PASS — 1012 tests, 1012 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo**, 3.8 s |
+| Typechecks | five `tsc --noEmit` projects (`base`, `renderer`, `desktop`, `electron`, `node`) | **PASS** — all exit 0 |
+| Compiled bundles | `node scripts/verify-desktop-bundle.mjs --require-distributables` | **PASS** — main bundle 1468 KB, renderer 5 chunks 465 KB, bundle gate 26/26 |
+| Release provenance | `node scripts/verify-release.mjs` | **PASS** — build-info matches HEAD, zip/portable/NSIS present, `app.asar` byte-identical to the unpacked tree |
+| Checksums | `node scripts/checksum-release.mjs --require-all` → `node scripts/verify-checksums.mjs` | **PASS** — LF/no-BOM manifest, all 3 hashes match |
 
 ## 2026-12-15 — Orca follow-up: quality ratchet, hidden CDP check, golden journey (`Claude`)
 
