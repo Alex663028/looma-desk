@@ -180,15 +180,16 @@ acceptance evidence.
 
 ## 5. What is not done
 
-1. **Source is pushed; artifacts are not published.** The source and annotated tag
-   `v0.5.3` are pushed to the private GitHub repository
-   `https://github.com/Alex663028/looma-desk`. `release/` holds artifacts rebuilt from
-   the clean commit containing this file (2026-12-20), and `release/SHA256SUMS.txt`
-   describes those bytes, but the artifacts are unsigned and have not been uploaded as
-   a GitHub Release. Rebuild with `pnpm run dist:release` from a clean checkout if the
-   tree changes and regenerate `release/SHA256SUMS.txt`. Because electron-builder
-   output is not reproducible, any distributed bytes must be the ones the shipped
-   `SHA256SUMS.txt` describes; `build-info.json` records which tree produced them.
+1. **Artifacts are unsigned.** The source, the annotated tag `v0.5.3` and the GitHub
+   Release `Looma Desk 0.5.3` (NSIS installer, zip, portable exe, `SHA256SUMS.txt`,
+   `sbom.cdx.json`) are published to the private repository
+   `https://github.com/Alex663028/looma-desk` by `.github/workflows/release.yml` on the
+   tag push. `release/` here holds a local rebuild from the clean commit containing
+   this file (2026-12-20) with `release/SHA256SUMS.txt` describing those local bytes.
+   No build is code-signed. Rebuild with `pnpm run dist:release` from a clean checkout
+   if the tree changes and regenerate `release/SHA256SUMS.txt`. Because electron-builder
+   output is not reproducible, bytes from different builds differ; each build's
+   `build-info.json` and `SHA256SUMS.txt` describe that build's own bytes.
 2. **No human click-through of this tree.** Smoke mode proves Electron main/CommonJS loading,
    database/host startup, HTTP startup and renderer serving, and was re-run on the extracted
    ZIP and the installed app. The installed build was then launched normally: it created its
