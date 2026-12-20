@@ -69,6 +69,14 @@ jobs:
         # All three release targets are explicit. clean:release drops leftovers from
         # win-unpacked before electron-builder zips it; GitHub's Windows runners use an
         # ASCII output path (see docs/SIGNING.md for local non-ASCII paths).
+        #
+        # Optional Authenticode signing: add WIN_CSC_LINK (path/URL/base64 of a
+        # PFX export or a cloud-signing client's certificate) and WIN_CSC_KEY_PASSWORD
+        # as repository secrets. When both are empty electron-builder skips signing
+        # and the release is published unsigned, as stated in the release notes.
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         run: pnpm run dist:release
 
       - name: Hidden-renderer CDP check
@@ -79,33 +87,22 @@ jobs:
 
       # --- code signing -----------------------------------------------------------
       #
-      # Placeholder, deliberately inert. There is no signed build today, and a step
-      # that silently does nothing is worse than an obvious gap, so it is commented
-      # out with the intended shape rather than half-written.
+      # Signing happens inside `dist:release` when WIN_CSC_LINK + WIN_CSC_KEY_PASSWORD
+      # are configured as repository secrets (see docs/SIGNING.md). The step below
+      # inspects the produced bytes either way: with a certificate configured it fails
+      # the release unless both executables carry a valid Authenticode signature;
+      # without one it records `unsigned` so the release notes can say so plainly.
       #
-      # Three viable routes for an open-source project; see docs/SIGNING.md.
-      #
-      # 1. SignPath.io (free for OSS, signs the built artifacts after the fact):
-      #
-      # - name: Sign with SignPath
-      #   if: vars.SIGNPATH_ORGANIZATION_ID != ''
-      #   uses: signpath/github-action-submit-signing-request@v1
-      #   with:
-      #     api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-      #     organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-      #     project-slug: looma-desk
-      #     signing-policy-slug: release-signing
-      #     artifact-configuration-slug: windows-installer
-      #     github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
-      #     wait-for-completion: true
-      #     output-artifact-directory: release/
-      #
-      # 2. Certum / SSL.com cloud signing: set CSC_LINK + CSC_KEY_PASSWORD and the
-      #    npm script `dist:nsis` signs during the build with no extra step.
-      #
-      # 3. Azure Trusted Signing: add `azureSignOptions` to electron-builder.yml.
-      #
-      # Until one is configured, the release is unsigned and its notes say so.
+      # For post-build signing services such as SignPath.io (free for OSS), upload
+      # the unsigned artifacts and run the signing action before this step; the
+      # checksums below must be generated after any signature is attached.
+
+      - name: Verify code signature
+        id: signature
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: node scripts/verify-signature.mjs --github-output --require-when-configured
 
       - name: Verify release artifacts
         # Strict gate after packaging: main/renderer, asar payload, win-unpacked layout,
@@ -143,10 +140,7 @@ jobs:
           body: |
             Looma Desk ${{ steps.version.outputs.value }}
 
-            **These builds are unsigned.** Windows SmartScreen will show
-            *"Windows protected your PC"* until the project has a code-signing
-            certificate; choose **More info → Run anyway** after verifying the
-            checksum below. See `docs/SIGNING.md`.
+            ${{ steps.signature.outputs.status == 'signed' && '**This build is code-signed.** Verify the publisher in the file properties if Windows shows a warning.' || '**These builds are unsigned.** Windows SmartScreen may warn until the project has a code-signing certificate. Verify the checksum below, then choose More info → Run anyway. See `docs/SIGNING.md`.' }}
 
             ### Verify the download
 
@@ -160,7 +154,7 @@ jobs:
 
             | File | Purpose |
             |---|---|
-            | `Looma Desk-${{ steps.version.outputs.value }}-x64.exe` | NSIS installer (installs per-user, no admin needed) |
+            | `Looma Desk-${{ steps.version.outputs.value }}-x64.exe` | One-click NSIS installer (installs per-user, no admin needed, launches after install) |
             | `Looma Desk-${{ steps.version.outputs.value }}-x64.zip` | Portable folder; extract and run |
             | `Looma Desk-${{ steps.version.outputs.value }}-portable.exe` | Single-file portable |
             | `sbom.cdx.json` | CycloneDX 1.5 software bill of materials for the packaged dependencies |

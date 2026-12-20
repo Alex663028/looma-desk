@@ -64,6 +64,13 @@ module that `electron-builder` can be pointed at, others ship a `signtool`-compa
 wrapper. Follow the provider's electron-builder instructions rather than the old PFX
 recipe — `CSC_LINK` alone will not work unless the provider explicitly emulates it.
 
+**Already wired in CI:** `.github/workflows/release.yml` passes `WIN_CSC_LINK` and
+`WIN_CSC_KEY_PASSWORD` from repository secrets to the build step. Add those two secrets
+(a path/URL/base64 of a signing payload accepted by electron-builder) and the next
+tagged release is signed without further edits. The `Verify code signature` step then
+requires both executables to report `Valid`; when the secrets are absent it simply
+records `unsigned` and the release notes say so.
+
 ### Route 3 — Azure Trusted Signing
 
 Microsoft's service, configured directly in the builder config:
@@ -146,7 +153,9 @@ Get-AuthenticodeSignature "release\Looma Desk-0.5.3-x64.exe" |
 ```
 
 `Status` must be `Valid`. `NotSigned` means the signing step did not run or its
-credentials were not visible to the build.
+credentials were not visible to the build. `node scripts/verify-signature.mjs` runs
+the same check over both release executables and exits non-zero when `--require-signed`
+is passed (or `--require-when-configured` while `WIN_CSC_LINK`/`CSC_LINK` is set).
 
 ## What signing does and does not buy you
 

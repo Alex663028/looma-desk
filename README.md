@@ -8,15 +8,48 @@ audit trail. The application owns orchestration, storage and UI; it delegates on
 single-agent inference to interchangeable adapters.
 
 > **Status: M7 + hardening.** A real desktop application with a phone companion.
-> `pnpm run dist` produces the zip and portable Windows artifacts (`dist:nsis` for the
-> installer); the renderer, main process and TLS remote gateway are all inside the
-> package. Real model integration (any OpenAI/Anthropic-compatible endpoint), durable
+> `pnpm run dist:release` produces a one-click NSIS installer plus zip and portable
+> Windows x64 artifacts, each self-contained with the Electron runtime; the renderer,
+> main process and TLS remote gateway are all inside the package. Real model integration (any OpenAI/Anthropic-compatible endpoint), durable
 > local SQLite, and device-level remote security (Ed25519 identities, mutual
 > handshake, signed replay-proof requests). The behaviour suite covers the domain,
 > host, gateways and renderer view-models. The 2026-12-17 pass adds MCP tool servers,
 > a task board and expanded memory management.
 
-## Run it
+## Install (end users)
+
+No Node.js, pnpm or other runtime is needed: the Windows x64 installer bundles the
+Electron runtime (Chromium + Node 24), the host, the renderer and the built-in SQLite
+engine.
+
+1. Download `Looma Desk-0.5.3-x64.exe` (the NSIS installer) from the GitHub Release
+   for the version you want, or use `Looma Desk-0.5.3-x64.zip` / the
+   `-portable.exe` when you prefer no installation.
+2. Double-click the installer. It installs for the current user without admin
+   elevation, creates Desktop and Start-menu shortcuts and launches Looma Desk.
+3. The build is unsigned, so Windows SmartScreen may show "Windows protected your PC";
+   check the SHA-256 against `SHA256SUMS.txt` from the same Release, then choose
+   **More info → Run anyway**.
+4. On first launch open **Models** to add an API provider/key; the app itself starts
+   offline and stores its data in `%APPDATA%\Looma Desk\`.
+
+Optional features fetch their own external pieces on demand: the Agent Store installs
+external agent CLIs, MCP servers are external processes you register, and model calls
+go to the provider you configure.
+
+**Updates:** about eight seconds after launch a packaged build asks GitHub's Releases
+API once whether a newer version exists and, if so, offers to open the official
+download page; a skipped version stays quiet until a newer one appears (it never
+downloads or installs anything silently). A failed or offline check is ignored. Set
+`LOOMA_DISABLE_UPDATE_CHECK=1` to turn the check off, or install a newer Release over
+the old one by hand. The check only works once the repository and its Releases are
+public.
+
+## Run it (from source)
+
+Prerequisites: **Node.js 24 or newer** (for `node:sqlite`), **pnpm 11.22.0** (the
+version in `packageManager`, `corepack enable` works) and on Windows an **ASCII-only**
+output path for the NSIS/portable packaging targets.
 
 Browser (no install, same renderer):
 
@@ -31,12 +64,13 @@ The interface defaults to Chinese. The renderer sends its language on every requ
 (`Accept-Language`), so catalog, installer, preflight and runtime messages follow the
 interface toggle; a headless run can set `LOOMA_LOCALE=en` instead.
 
-Desktop:
+Desktop / installer (all three targets bundle the Electron runtime):
 
 ```sh
 pnpm run dist:dir          # unpacked app in release/win-unpacked (build output, git-ignored)
-pnpm run dist              # portable .exe (106 MB) + .zip (147 MB)
-pnpm run dist:nsis         # NSIS installer (needs an interactive desktop)
+pnpm run dist              # one-click NSIS installer + portable .exe + .zip
+pnpm run dist:nsis         # one-click NSIS installer (needs an interactive desktop)
+pnpm run dist:release      # all three: NSIS installer, zip, portable .exe
 ```
 
 ```sh

@@ -209,14 +209,17 @@ acceptance evidence.
    it does not make them inference backends.
 4. **No code-signing certificate.** Installers are unsigned, so SmartScreen warns.
    [docs/SIGNING.md](docs/SIGNING.md) has the runbook; credentials and commercial signing
-   conditions are external.
+   conditions are external. The release workflow already consumes `WIN_CSC_LINK` /
+   `WIN_CSC_KEY_PASSWORD` secrets and verifies the signature when they are present.
 5. **The phone UI has not been used on a physical phone.** Protocol, same-origin serving,
    browser cryptography and grant flows are tested; the touch interface is not.
 6. **API-key persistence is platform-dependent.** The desktop shell seals keys with the OS
    keystore; headless `serve.ts` uses an AES-256-GCM key file beside the database. The
    headless key file protects a copied `credentials.json`, not a process already running
    as the same user. An unavailable keystore keeps keys in memory for that session.
-7. **No skill marketplace, directory watcher or auto-update.**
+7. **No skill marketplace, directory watcher or silent auto-update.** A packaged build
+   checks GitHub Releases once after launch and offers to open the official download
+   page; it never downloads or installs an update by itself.
 8. **Trademark clearance and legal review are not done.** `docs/COMMERCIAL.md` is the
    decision document; a repository check cannot settle those questions.
 

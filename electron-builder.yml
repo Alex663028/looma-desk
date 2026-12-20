@@ -66,9 +66,12 @@ portable:
   artifactName: ${productName}-${version}-portable.${ext}
 
 nsis:
-  oneClick: false
+  # One-click install: double-click the installer, it installs for the current user
+  # without admin elevation and launches the app. perMachine must stay false and no
+  # install-directory page is offered when oneClick is on.
+  oneClick: true
   perMachine: false
-  allowToChangeInstallationDirectory: true
+  runAfterFinish: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: Looma Desk
