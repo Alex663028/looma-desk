@@ -56,7 +56,13 @@ function renderBlock(block: Block, key: number): React.ReactNode {
   }
 }
 
-export function Markdown({ source }: { source: string }): React.ReactElement {
-  const blocks = parseMarkdown(source);
+/**
+ * Memoised on purpose: the conversation pane keeps composer state beside the
+ * transcript, so every keystroke re-rendered the panel. Without memoisation each
+ * keypress re-parsed every message's Markdown, and a streaming reply re-parsed its
+ * whole growing text on every poll tick even when only the caller changed.
+ */
+export const Markdown = React.memo(function Markdown({ source }: { source: string }): React.ReactElement {
+  const blocks = React.useMemo(() => parseMarkdown(source), [source]);
   return <div className="md">{blocks.map(renderBlock)}</div>;
-}
+});

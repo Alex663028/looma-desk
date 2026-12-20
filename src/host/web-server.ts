@@ -663,10 +663,16 @@ export class WebServer {
     // One nonce per document, shared by the policy header and the script it permits.
     const nonce = newNonce();
     if (isHtml) data = Buffer.from(this.injectBootstrap(data.toString('utf8'), nonce), 'utf8');
+    // Vite writes content-hashed names under /assets/, so those bytes never change
+    // for a given URL and can skip revalidation. Everything else — index.html, the
+    // SPA shell and unhashed files — must stay no-store or a rebuilt UI would be
+    // served stale from the browser cache.
+    const immutableAsset = !isHtml && rel.startsWith('assets/');
     res.writeHead(200, {
       'content-type': MIME[ext] ?? 'application/octet-stream',
       'content-length': data.length,
       ...SECURITY_HEADERS,
+      'cache-control': immutableAsset ? 'public, max-age=31536000, immutable' : 'no-store',
       'content-security-policy': contentSecurityPolicy(nonce),
     });
     res.end(headOnly ? undefined : data);

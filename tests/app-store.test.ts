@@ -207,3 +207,29 @@ test('store: a rejected budget update keeps the previous outcome and clears busy
   assert.equal(store.state.error, 'denied');
   assert.deepEqual(store.state.lastRoundByGroup.g1, stale);
 });
+
+test('store: refresh calls arriving mid-flight share one trailing fan-out', async () => {
+  let releaseFirst: (() => void) | null = null;
+  let agentListCalls = 0;
+  const { store } = makeStore({
+    [IPC_CHANNELS.agentList]: () => {
+      agentListCalls += 1;
+      if (agentListCalls === 1) {
+        return new Promise((resolve) => { releaseFirst = () => resolve([]); });
+      }
+      return [];
+    },
+  });
+
+  const first = store.refresh();
+  const second = store.refresh();
+  const third = store.refresh();
+  await tick();
+  assert.equal(agentListCalls, 1, 'only the first fan-out is in flight');
+  releaseFirst!();
+  await Promise.all([first, second, third]);
+  assert.equal(agentListCalls, 2, 'both mid-flight callers share one trailing fan-out');
+
+  await store.refresh();
+  assert.equal(agentListCalls, 3, 'a refresh after the burst starts normally again');
+});

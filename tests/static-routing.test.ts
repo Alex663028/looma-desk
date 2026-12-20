@@ -65,6 +65,20 @@ test('static: navigation routes and real assets are still served', async () => {
   }
 });
 
+test('static: hashed assets are cacheable while the shell stays no-store', async () => {
+  const s = await serve();
+  try {
+    const asset = await fetch(`${s.base}/assets/app.js`);
+    assert.equal(asset.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+    for (const path of ['/', '/m', '/conversations/42']) {
+      const shell = await fetch(`${s.base}${path}`);
+      assert.equal(shell.headers.get('cache-control'), 'no-store', `${path} must not be cached`);
+    }
+  } finally {
+    await s.close();
+  }
+});
+
 test('http: a malformed payload envelope answers 400 with the safe reason, not 500', async () => {
   const s = await serve();
   try {

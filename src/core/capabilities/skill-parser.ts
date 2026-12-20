@@ -27,12 +27,16 @@ export interface ParsedSkill {
 const REQUIRED = ['name', 'description', 'version'] as const;
 const KNOWN_SCOPES = ['global', 'agent', 'group'] as const;
 
-function parseScalar(raw: string): string | string[] {
+function parseScalar(raw: string, allowBareList: boolean): string | string[] {
   const v = raw.trim();
   if (v.startsWith('[') && v.endsWith(']')) {
     return v.slice(1, -1).split(',').map((s) => unquote(s.trim())).filter(Boolean);
   }
-  if (v.includes(',')) return v.split(',').map((s) => unquote(s.trim())).filter(Boolean);
+  // Only list fields treat a bare comma as a separator. A description such as
+  // "Notes, decisions, and action items" is one sentence, not a three-item array.
+  if (allowBareList && v.includes(',')) {
+    return v.split(',').map((s) => unquote(s.trim())).filter(Boolean);
+  }
   return unquote(v);
 }
 
@@ -62,21 +66,26 @@ export function parseSkillDocument(raw: string): ParsedSkill {
   if (!text.startsWith('---\n')) {
     throw new SkillDocumentError('document must start with a "---" frontmatter delimiter');
   }
-  const end = text.indexOf('\n---', 4);
-  if (end < 0) throw new SkillDocumentError('frontmatter closing "---" delimiter is missing');
+  // The closing delimiter must be a whole line. Searching for "\n---" also matched
+  // a value such as "---not-a-delimiter" or a body rule, truncating the header at
+  // an arbitrary offset.
+  const lines = text.split('\n');
+  const closeIndex = lines.findIndex((line, index) => index > 0 && line.trim() === '---');
+  if (closeIndex < 0) throw new SkillDocumentError('frontmatter closing "---" delimiter is missing');
 
-  const header = text.slice(4, end);
-  const body = text.slice(end + 4).replace(/^\n/, '').trim();
+  const header = lines.slice(1, closeIndex).join('\n');
+  const body = lines.slice(closeIndex + 1).join('\n').trim();
   if (!body) throw new SkillDocumentError('body must not be empty');
 
   const fields: Record<string, string | string[]> = {};
+  const listFields = new Set(['triggers', 'inputs']);
   for (const line of header.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
     const colon = trimmed.indexOf(':');
     if (colon < 0) throw new SkillDocumentError(`frontmatter line is not "key: value": ${trimmed}`);
     const key = trimmed.slice(0, colon).trim().toLowerCase();
-    fields[key] = parseScalar(trimmed.slice(colon + 1));
+    fields[key] = parseScalar(trimmed.slice(colon + 1), listFields.has(key));
   }
 
   for (const key of REQUIRED) {

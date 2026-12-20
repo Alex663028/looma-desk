@@ -43,6 +43,18 @@ test('F3: rejects malformed documents with a named reason', () => {
   });
 });
 
+test('F3: commas in a description stay text and the closing delimiter must be its own line', () => {
+  const withCommas = VALID.replace(
+    'description: Turns a raw transcript into structured notes',
+    'description: Turns transcripts into notes, decisions, and action items',
+  );
+  const parsed = parseSkillDocument(withCommas);
+  assert.equal(parsed.frontmatter.description, 'Turns transcripts into notes, decisions, and action items');
+
+  const fakeClose = '---\nname: x\ndescription: d\nversion: 1.0.0\n---not-a-delimiter\nbody';
+  assert.throws(() => parseSkillDocument(fakeClose), (e: unknown) => e instanceof SkillDocumentError);
+});
+
 test('F3: install / enable / version history / provenance', () => {
   const r = new SkillRegistry();
   const s = r.install(VALID, 'local://skills/meeting-notes');

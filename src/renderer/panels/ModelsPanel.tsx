@@ -459,17 +459,17 @@ export function ModelsPanel({
                     <span className="row__name">
                       {p.label}{' '}
                       <Badge tone={p.local ? 'muted' : 'neutral'}>
-                        {p.local ? '本地' : '网络'}
+                        {p.local ? t('models.badgeLocal') : t('models.badgeNetwork')}
                       </Badge>{' '}
                       <Badge tone={p.hasCredential ? 'active' : 'attention'}>
-                        {p.credentialRef === null ? '无需密钥' : p.hasCredential ? '密钥已设置' : '未设置密钥'}
+                        {p.credentialRef === null ? t('models.badgeNoKey') : p.hasCredential ? t('models.badgeKeySet') : t('models.badgeKeyMissing')}
                       </Badge>
                       {p.credentialRef !== null && p.hasCredential && (
                         <Badge tone={credentialStatus?.persistent ? 'active' : 'muted'}>{keyStorage}</Badge>
                       )}
                     </span>
                     <span className="row__sub mono">{p.baseUrl}</span>
-                    <span className="row__meta">{p.protocol} · {providerModels.length} 个模型</span>
+                    <span className="row__meta">{p.protocol} · {t('models.modelCount', { n: providerModels.length })}</span>
                     {providerModels.map((m) => (
                       <span className="row__meta" key={m.model}>
                         · {m.label} ({m.priceLabel})
@@ -572,7 +572,7 @@ export function ModelsPanel({
         <Field label={t('models.presetLabel')} hint={t('models.presetHint')}>
           <select className="input" value={presetId} onChange={(e) => applyPreset(e.target.value)}>
             {presets.map((p) => (
-              <option key={p.id} value={p.id}>{p.label} — {p.local ? '本地' : '网络'}</option>
+              <option key={p.id} value={p.id}>{p.label} — {p.local ? t('models.badgeLocal') : t('models.badgeNetwork')}</option>
             ))}
             <option value={CUSTOM_PRESET_ID}>{t('models.customPreset')}</option>
           </select>

@@ -81,7 +81,9 @@ function download(document: string, filename: string): void {
     link.download = filename;
     link.rel = 'noopener';
     link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 0);
+    // Revoking in the same tick can cancel the download before the browser has
+    // opened the blob URL; a short delay leaves the save intact and still frees it.
+    setTimeout(() => URL.revokeObjectURL(url), 1_000);
   } catch {
     // A blocked download must not break the panel; the person can still export again.
   }
@@ -114,6 +116,8 @@ export function MemoryPanel({
     keywords: '',
     importance: '0.5',
     expires: '',
+    baselineText: '',
+    baselineKeywords: '',
   });
 
   function isExpired(record: MemoryRecord): boolean {
@@ -151,6 +155,8 @@ export function MemoryPanel({
       keywords: record.keywords.join(', '),
       importance: String(record.importance),
       expires: toLocalInput(record.expiresAt),
+      baselineText: record.text,
+      baselineKeywords: record.keywords.join(', '),
     });
   }
 
@@ -173,13 +179,15 @@ export function MemoryPanel({
       return;
     }
     setLocalError(null);
+    // Send only the fields that actually changed. Always sending `keywords` kept a
+    // stale keyword list after a text edit, and always sending `text` made the host
+    // retokenise (and overwrite custom keywords) even when only importance or expiry
+    // was touched.
+    const patch: MemoryPatch = { importance, expiresAt: expiry };
+    if (value !== draft.baselineText) patch.text = value;
+    if (draft.keywords !== draft.baselineKeywords) patch.keywords = parseKeywords(draft.keywords);
     try {
-      const result = await onEdit(recordId, {
-        text: value,
-        keywords: parseKeywords(draft.keywords),
-        importance,
-        expiresAt: expiry,
-      });
+      const result = await onEdit(recordId, patch);
       if (result && result.ok) {
         setEditingId(null);
       } else if (result?.detail) {

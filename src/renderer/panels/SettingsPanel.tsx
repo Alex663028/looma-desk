@@ -288,9 +288,9 @@ export function SettingsPanel({
 /**
  * Offers the archive as a download.
  *
- * Only reached when the host could not write a file. The object URL is revoked on the
- * next tick, because keeping it alive pins the whole document in memory for the life
- * of the page.
+ * Only reached when the host could not write a file. The object URL is revoked a
+ * second later, so a slow browser has time to open it and the document is not pinned
+ * in memory for the life of the page.
  */
 function download(document: string, filename: string): void {
   try {
@@ -300,7 +300,9 @@ function download(document: string, filename: string): void {
     link.download = filename;
     link.rel = 'noopener';
     link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 0);
+    // Revoking in the same tick can cancel the download before the browser has
+    // opened the blob URL; a short delay leaves the save intact and still frees it.
+    setTimeout(() => URL.revokeObjectURL(url), 1_000);
   } catch {
     // A blocked download must not break the panel; the person can still export again.
   }

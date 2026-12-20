@@ -177,14 +177,19 @@ export class MemoryService {
   pruneInjections(): number {
     const before = this.injections.length;
     const cutoff = this.clock() - this.retention.ttlMs;
-    // Sorted by timestamp rather than relying on insertion order: rows restored from
-    // the database come back in rowid order, which is *usually* chronological, and a
-    // retention rule that silently keeps the wrong entries when it is not is worse
-    // than one extra sort over at most a few thousand items.
-    const kept = this.injections
-      .filter((log) => log.at >= cutoff)
-      .sort((a, b) => a.at - b.at)
-      .slice(-this.retention.maxEntries);
+    // Rows restored from the database come back in rowid order, which is *usually*
+    // chronological; only sort when it is not, so the common append-only path avoids
+    // an O(n log n) sort of up to a few thousand entries on every turn.
+    let ordered = true;
+    for (let i = 1; i < before; i += 1) {
+      if (this.injections[i - 1]!.at > this.injections[i]!.at) {
+        ordered = false;
+        break;
+      }
+    }
+    let kept = this.injections.filter((log) => log.at >= cutoff);
+    if (!ordered) kept.sort((a, b) => a.at - b.at);
+    if (kept.length > this.retention.maxEntries) kept = kept.slice(-this.retention.maxEntries);
     this.injections = kept;
     return before - kept.length;
   }
@@ -398,6 +403,14 @@ export class MemoryService {
     // The group recall sends the same instruction text for all four scopes; tokenise
     // each distinct query once per call instead of once per scope.
     const queryTokenCache = new Map<string, string[]>();
+    // A record belongs to exactly one scope, so bucket the records once instead of
+    // scanning all of them for every requested scope (four full passes per turn).
+    const recordsByScope = new Map<MemoryScope, MemoryRecord[]>();
+    for (const record of this.records.values()) {
+      const bucket = recordsByScope.get(record.scope);
+      if (bucket) bucket.push(record);
+      else recordsByScope.set(record.scope, [record]);
+    }
 
     for (const req of requests) {
       const scopeCap = Math.min(
@@ -411,7 +424,7 @@ export class MemoryService {
         queryTokenCache.set(req.text, queryTokens);
       }
       const scored: ScoredRecord[] = [];
-      for (const r of this.records.values()) {
+      for (const r of recordsByScope.get(req.scope) ?? []) {
         if (seen.has(r.id)) continue;
         if (!this.isVisibleForRecall(r, req, ts)) continue;
         const s = this.score(r, queryTokens, ts, req.policy.recencyHalfLifeMs);

@@ -60,8 +60,10 @@ export class AppStore {
   state: AppState = INITIAL_STATE;
   listeners = new Set<() => void>();
   invoke: Invoker;
-  /** Serialises refreshes so an older response can never overwrite a newer snapshot. */
-  private refreshChain: Promise<void> = Promise.resolve();
+  /** The fan-out currently in flight, if any. */
+  private activeRefresh: Promise<void> | null = null;
+  /** One trailing fan-out shared by every refresh() call that arrived mid-flight. */
+  private queuedRefresh: Promise<void> | null = null;
 
   constructor(invoke: Invoker) {
     this.invoke = invoke;
@@ -79,12 +81,32 @@ export class AppStore {
     for (const fn of this.listeners) fn();
   }
 
+  /**
+   * Reloads the whole snapshot, serialised and coalesced.
+   *
+   * A refresh already in flight is never overlapped (an older response must not
+   * overwrite a newer one), but a burst of actions — creating several agents, a
+   * round settling while a task update lands — used to queue one full fan-out per
+   * call. Every call made while a refresh is running now shares a single trailing
+   * run, which starts after the current one finishes and therefore observes every
+   * mutation that happened before the call.
+   */
   refresh(): Promise<void> {
-    const run = this.refreshChain.then(
-      () => this.refreshOnce(),
-      () => this.refreshOnce(),
-    );
-    this.refreshChain = run.catch(() => {});
+    if (this.queuedRefresh) return this.queuedRefresh;
+    if (this.activeRefresh) {
+      const previous = this.activeRefresh;
+      const trailing = previous.then(() => this.refreshOnce(), () => this.refreshOnce());
+      this.queuedRefresh = trailing;
+      void trailing.finally(() => {
+        if (this.queuedRefresh === trailing) this.queuedRefresh = null;
+      });
+      return trailing;
+    }
+    const run = this.refreshOnce();
+    this.activeRefresh = run;
+    void run.finally(() => {
+      if (this.activeRefresh === run) this.activeRefresh = null;
+    });
     return run;
   }
 
