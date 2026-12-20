@@ -33,8 +33,9 @@ worked around:
 - **The MCP test suite was not locale-safe on Windows.** `tests/mcp.test.ts` builds a real
   `.cmd` shim that re-launches `process.execPath`. `cmd.exe` reads a batch file in the
   console OEM code page, so on a machine whose Node install path contains non-ASCII
-  characters (`E:\hermes 桌面\...`, code page 936 here) the UTF-8 path is mangled and the
-  server exits with `系统找不到指定的路径`. The shim now starts with `chcp 65001 >nul`.
+  characters (an install directory with Chinese characters, code page 936 here) the UTF-8
+  path is mangled and the server exits with `系统找不到指定的路径`. The shim now starts
+  with `chcp 65001 >nul`.
   The case passes 17/17 on Node v26.12.1 from the non-ASCII path and 17/17 on Node v24
   from `C:\nvm4w\nodejs\node.exe`; the fix is in the test, not in what it exercises.
 
