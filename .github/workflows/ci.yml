@@ -22,6 +22,52 @@ permissions:
   contents: read
 
 jobs:
+  # Cross-platform gate: the checks that must hold on every supported desktop OS.
+  # The behaviour suite stays on windows-latest below because its process-spawn
+  # cases are Windows-only (they are skipped elsewhere), and the packaging check
+  # inspects a Windows layout; running those on Linux/macOS would skip the coverage
+  # that matters instead of proving portability.
+  cross-platform:
+    name: cross-platform (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Compliance gate
+        run: pnpm run compliance
+
+      - name: Runtime capability
+        run: pnpm run verify:runtime
+
+      - name: Quality gate and debt ratchet
+        run: node scripts/quality-gate.mjs --all --no-typecheck
+
+      - name: Typecheck (core, renderer, desktop, host, CLI)
+        run: >
+          pnpm run typecheck && pnpm run typecheck:ui && pnpm run typecheck:desktop &&
+          pnpm run typecheck:host && pnpm run typecheck:node
+
+      - name: Golden journey
+        run: pnpm run verify:golden
+
   verify:
     # windows-latest, not ubuntu: the suite contains Windows-only cases (the .cmd
     # shim runner refuses shell metacharacters) and `verify-desktop-bundle` inspects a

@@ -287,7 +287,7 @@ Two GitHub Actions workflows do this automatically:
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `.github/workflows/ci.yml` | push to `main`, pull request | runs the source gate, then builds and checks the bundle |
+| `.github/workflows/ci.yml` | push to `main`, pull request | runs the source gate on Windows, the platform-independent checks (lint, five typechecks, golden journey) on Linux and macOS, then builds and checks the bundle |
 | `.github/workflows/release.yml` | pushing a `v*` tag | validates tag/version, runs the source gate, builds zip/portable/NSIS, verifies asar/zip contents, writes and verifies `SHA256SUMS.txt`, then publishes exact filenames |
 
 To cut a release:
