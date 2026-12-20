@@ -8,7 +8,15 @@ import { buildAgentMessages } from '../adapters/agent-request.ts';
 import { ChatClient } from './chat-client.ts';
 import type { ModelRegistry } from './registry.ts';
 import { priceForModel } from './pricing.ts';
-import { ModelError, type ChatResponse, type ProviderConfig } from './types.ts';
+import { addUsage, emptyUsage } from '../util.ts';
+import {
+  ModelError,
+  type ChatMessage,
+  type ChatResponse,
+  type ChatToolCall,
+  type ChatToolDefinition,
+  type ProviderConfig,
+} from './types.ts';
 
 export interface ModelAdapterConfig {
   registry: ModelRegistry;
@@ -34,6 +42,16 @@ export interface ModelAdapterConfig {
    * interface shows, at the moment of the call.
    */
   coolingFor?: (target: ModelTarget) => RateWindow | null;
+  /** Enabled MCP tools for this agent/turn. Empty for the ordinary no-tool path. */
+  toolsFor?: (agentId: Identifier, groupId?: Identifier) => ChatToolDefinition[] | Promise<ChatToolDefinition[]>;
+  /** Execute one requested tool call. Errors become tool-result text, not a failed turn. */
+  callTool?: (
+    agentId: Identifier,
+    call: ChatToolCall,
+    signal: AbortSignal,
+  ) => Promise<{ text: string; isError: boolean }> | { text: string; isError: boolean };
+  /** Hard ceiling on model/tool round trips in one turn. */
+  maxToolRounds?: number;
 }
 
 export interface ModelAdapterStats {
@@ -83,6 +101,8 @@ interface InflightEntry {
 interface AttemptResult {
   response: ChatResponse;
   usage: UsageEntry;
+  /** True when a tool side effect happened on this target. */
+  toolUsed: boolean;
 }
 
 export class ModelAgentAdapter implements AgentAdapter {
@@ -113,6 +133,19 @@ export class ModelAgentAdapter implements AgentAdapter {
       throw new ModelError('configuration', `agent ${request.agentId} has no model bound`);
     }
 
+    let tools: ChatToolDefinition[] = [];
+    try {
+      const configured = this.config.toolsFor?.(request.agentId, request.groupId);
+      if (configured && typeof (configured as PromiseLike<ChatToolDefinition[]>).then === 'function') {
+        tools = await (configured as PromiseLike<ChatToolDefinition[]>);
+      } else {
+        tools = (configured as ChatToolDefinition[] | undefined) ?? [];
+      }
+    } catch (e) {
+      // Tool discovery is part of turn preparation. Failing to discover an enabled
+      // server must not silently send a tool-less turn the person believes has tools.
+      throw new ModelError('configuration', e instanceof Error ? e.message : String(e));
+    }
     const messages = buildAgentMessages(request, this.config.personaFor?.(request.agentId) ?? '');
     // A caller-supplied token wins: it lets the group engine cancel exactly its
     // own turn. Without one (or when the caller asks again later) the agent-wide
@@ -135,6 +168,11 @@ export class ModelAgentAdapter implements AgentAdapter {
         forward(delta);
       }
       : undefined;
+    // A turn that can use tools must be non-streaming at the client: a streamed
+    // partial answer followed by a tool call cannot be recalled, and switching
+    // targets after side effects would duplicate them.
+    const streamDelta = tools.length > 0 ? undefined : onDelta;
+    const effects = { used: false };
 
     try {
       const fallback = binding.fallback ?? null;
@@ -156,7 +194,7 @@ export class ModelAgentAdapter implements AgentAdapter {
         // else without saying so is how a person concludes their bound model is being
         // ignored.
         try {
-          const preferred = await this.attempt(request.agentId, standIn.target, messages, controller.signal, onDelta);
+          const preferred = await this.attempt(request.agentId, standIn.target, messages, controller.signal, streamDelta, tools, effects);
           this.stats.failovers += 1;
           this.stats.cooldownSkips += 1;
           return {
@@ -169,13 +207,14 @@ export class ModelAgentAdapter implements AgentAdapter {
           };
         } catch (e) {
           standInFailed = true;
-          // Text already reached the person: a second answer must not be appended to it.
-          if (emitted) throw e;
+          // Text already reached the person, or a tool side effect already ran:
+          // another target must not append an answer or repeat that effect.
+          if (emitted || effects.used) throw e;
         }
       }
 
       try {
-        const first = await this.attempt(request.agentId, binding, messages, controller.signal, onDelta);
+        const first = await this.attempt(request.agentId, binding, messages, controller.signal, streamDelta, tools, effects);
         return {
           body: first.response.text,
           usage: first.usage,
@@ -187,12 +226,13 @@ export class ModelAgentAdapter implements AgentAdapter {
           fallback === null
           || standInFailed
           || emitted
+          || effects.used
           || sameTarget(binding, fallback)
           || !canFailover(error)
         ) {
           throw error;
         }
-        const second = await this.attempt(request.agentId, fallback, messages, controller.signal, onDelta);
+        const second = await this.attempt(request.agentId, fallback, messages, controller.signal, streamDelta, tools, effects);
         // Count only a fallback that actually produced the reply: incrementing
         // before the attempt would report a completed failover when both targets
         // failed.
@@ -214,13 +254,15 @@ export class ModelAgentAdapter implements AgentAdapter {
     }
   }
 
-  /** One provider call for one target. Throws the provider-facing error as-is. */
+  /** One target's model/tool loop. Throws the provider-facing error with spent usage attached. */
   private async attempt(
     agentId: Identifier,
     target: ModelTarget,
     messages: ReturnType<typeof buildAgentMessages>,
     signal: AbortSignal,
     onDelta: ((delta: string) => void) | undefined,
+    tools: ChatToolDefinition[],
+    effects: { used: boolean },
   ): Promise<AttemptResult> {
     let provider: ProviderConfig;
     let maxTokens: number;
@@ -237,24 +279,87 @@ export class ModelAgentAdapter implements AgentAdapter {
       throw new ModelError('configuration', e instanceof Error ? e.message : String(e));
     }
 
-    const response = await this.config.client.chat(provider, {
-      model: target.model,
-      messages,
-      maxTokens,
-      temperature: this.config.temperature,
-    }, {
-      signal,
-      price,
-      ...(onDelta ? { onDelta } : {}),
-    });
-
-    const usage: UsageEntry = {
-      tokensIn: response.usage.tokensIn,
-      tokensOut: response.usage.tokensOut,
-      cost: response.usage.cost,
-      costEstimated: response.usage.costEstimated,
-    };
-    return { response, usage };
+    // The fallback target receives the original transcript. Tool-round mutations
+    // belong to this attempt; they must not leak into another provider's messages.
+    const conversation: ChatMessage[] = messages.map((message) => ({ ...message }));
+    let aggregate: UsageEntry = emptyUsage();
+    let toolUsed = false;
+    const maxRounds = Math.max(1, Math.min(16, this.config.maxToolRounds ?? 6));
+    try {
+      for (let round = 0; ; round += 1) {
+        if (signal.aborted) throw new ModelError('cancelled', 'turn cancelled');
+        const response = await this.config.client.chat(provider, {
+          model: target.model,
+          messages: conversation,
+          maxTokens,
+          temperature: this.config.temperature,
+          ...(tools.length > 0 ? { tools } : {}),
+        }, {
+          signal,
+          price,
+          ...(onDelta ? { onDelta } : {}),
+        });
+        aggregate = addUsage(aggregate, response.usage);
+        const calls = response.toolCalls ?? [];
+        if (calls.length === 0) {
+          return {
+            response,
+            usage: aggregate,
+            toolUsed,
+          };
+        }
+        if (tools.length === 0 || !this.config.callTool) {
+          throw new ModelError('bad-response', `${provider.label} requested a tool but no tools were offered`);
+        }
+        if (round >= maxRounds) {
+          throw new ModelError('bad-response', `${provider.label} exceeded the tool-call round limit`);
+        }
+        toolUsed = true;
+        effects.used = true;
+        conversation.push({ role: 'assistant', content: response.text, toolCalls: calls });
+        for (const call of calls) {
+          if (signal.aborted) throw new ModelError('cancelled', 'turn cancelled');
+          let args: unknown = {};
+          let argError: string | null = null;
+          try {
+            args = JSON.parse(call.arguments || '{}');
+            if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+              argError = 'tool arguments must be a JSON object';
+            }
+          } catch {
+            argError = 'tool arguments were not valid JSON';
+          }
+          let result: { text: string; isError: boolean };
+          if (argError !== null) {
+            result = { text: `Tool call refused: ${argError}`, isError: true };
+          } else {
+            try {
+              result = await this.config.callTool(agentId, call, signal);
+            } catch (e) {
+              // A broken tool is information for the model, not an automatic end
+              // to the turn: it can choose another tool or explain the failure.
+              result = { text: `Tool call failed: ${e instanceof Error ? e.message : String(e)}`, isError: true };
+            }
+          }
+          conversation.push({
+            role: 'tool',
+            toolCallId: call.id,
+            toolName: call.name,
+            content: result.text,
+            isError: result.isError,
+          });
+        }
+      }
+    } catch (e) {
+      // Spend from completed rounds (and the failed call's retry accounting) is real
+      // money. Attach it so GroupEngine can charge it even though this turn failed.
+      if (aggregate.tokensIn > 0 || aggregate.tokensOut > 0 || aggregate.cost > 0) {
+        const combined = e instanceof ModelError && e.usage ? addUsage(aggregate, e.usage) : aggregate;
+        if (e instanceof ModelError) e.usage = combined;
+        else if (e && typeof e === 'object') (e as { usage?: UsageEntry }).usage = combined;
+      }
+      throw e;
+    }
   }
 
   /**
@@ -267,9 +372,27 @@ export class ModelAgentAdapter implements AgentAdapter {
     return modelMax !== null ? Math.min(chosen, modelMax) : chosen;
   }
 
-  /** The actual request ceiling; the group engine uses this for preflight too. */
+  /**
+   * The worst-case request ceiling across primary and fallback.
+   *
+   * Budget preflight must reserve for the target that can actually answer. Looking
+   * only at the primary model under-reserved when the fallback allowed more output.
+   */
   outputTokensFor(agentId: Identifier): number {
-    return this.config.outputTokensFor?.(agentId) ?? this.config.maxOutputTokens ?? 1024;
+    const requested = this.config.outputTokensFor?.(agentId) ?? this.config.maxOutputTokens ?? 1024;
+    let binding: AgentModelBinding | null = null;
+    try {
+      binding = this.config.modelFor(agentId);
+    } catch {
+      return requested;
+    }
+    let worst = requested;
+    for (const target of [binding, binding?.fallback ?? null]) {
+      if (!target) continue;
+      const info = this.config.registry.findModel(target.providerId, target.model);
+      if (info?.maxOutputTokens != null) worst = Math.max(worst, Math.min(requested, info.maxOutputTokens));
+    }
+    return worst;
   }
 
   cancel(agentId: Identifier): void {

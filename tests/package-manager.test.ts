@@ -446,7 +446,7 @@ test('installer: without the runtime the same machine has no usable toolchain', 
 
 test('installer: pnpm install receives PNPM_HOME and a bin dir inside the runtime', async () => {
   const root = mkdtempSync(join(tmpdir(), 'looma-pnpm-'));
-  const seen: { line: string; env?: Record<string, string> }[] = [];
+  const seen: { line: string; env?: Record<string, string | undefined> }[] = [];
   const runner: CommandRunner = {
     run: async (command, args, _timeout, env) => {
       seen.push({ line: `${command} ${args.join(' ')}`, env });
@@ -466,13 +466,14 @@ test('installer: pnpm install receives PNPM_HOME and a bin dir inside the runtim
   assert.equal(outcome.command, expected);
   const call = seen.find((entry) => entry.line === expected);
   assert.equal(call?.env?.PNPM_HOME, join(root, 'pnpm'), 'the package store stays inside the runtime');
+  assert.equal(call?.env?.npm_config_ignore_scripts, 'true', 'third-party lifecycle scripts are disabled by default');
   assert.ok(call?.env?.PATH?.startsWith(pnpmBin + ':'), 'PNPM_HOME/bin precedes PATH for install');
   assert.ok(seen.filter((entry) => entry.line.startsWith('pnpm add ')).every((entry) => entry.env?.PNPM_HOME === join(root, 'pnpm')));
 });
 
 test('installer: pnpm removal receives PNPM_HOME/bin on PATH', async () => {
   const root = mkdtempSync(join(tmpdir(), 'looma-pnpm-remove-'));
-  const seen: { line: string; env?: Record<string, string> }[] = [];
+  const seen: { line: string; env?: Record<string, string | undefined> }[] = [];
   const runner: CommandRunner = {
     run: async (command, args, _timeout, env) => {
       seen.push({ line: `${command} ${args.join(' ')}`, env });

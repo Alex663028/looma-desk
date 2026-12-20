@@ -7,6 +7,7 @@ import type {
   Group,
   Message,
   Skill,
+  SkillBinding,
   MemoryRecord,
   MemoryScope,
   InjectionLog,
@@ -50,9 +51,16 @@ export const IPC_CHANNELS = {
   // turn it came from.
   agentStatus: 'looma:agent.status',
   agentCreate: 'looma:agent.create',
+  agentUpdate: 'looma:agent.update',
+  agentDuplicate: 'looma:agent.duplicate',
+  agentArchive: 'looma:agent.archive',
+  agentRemove: 'looma:agent.remove',
+  agentExport: 'looma:agent.export',
+  agentImport: 'looma:agent.import',
   agentTransition: 'looma:agent.transition',
   groupList: 'looma:group.list',
   groupCreate: 'looma:group.create',
+  groupUpdate: 'looma:group.update',
   groupHistory: 'looma:group.history',
   groupSubmit: 'looma:group.submit',
   groupRunRound: 'looma:group.run-round',
@@ -63,6 +71,11 @@ export const IPC_CHANNELS = {
   groupStream: 'looma:group.stream',
   skillList: 'looma:skill.list',
   skillInstall: 'looma:skill.install',
+  skillBindings: 'looma:skill.bindings',
+  skillBind: 'looma:skill.bind',
+  skillUnbind: 'looma:skill.unbind',
+  skillEnable: 'looma:skill.enable',
+  skillRemove: 'looma:skill.remove',
   memoryList: 'looma:memory.list',
   memoryWrite: 'looma:memory.write',
   memoryForget: 'looma:memory.forget',
@@ -310,9 +323,35 @@ export interface IpcRequestMap {
   'looma:agent.activity': undefined;
   'looma:agent.status': undefined;
   'looma:agent.create': { displayName: string; persona: string };
+  'looma:agent.update': {
+    agentId: Identifier;
+    displayName?: string;
+    persona?: string;
+    avatarRef?: string | null;
+    tools?: { allowed: string[]; denied: string[] };
+    memoryScope?: string;
+    budgetLimit?: number | null;
+  };
+  'looma:agent.duplicate': { agentId: Identifier };
+  'looma:agent.archive': { agentId: Identifier };
+  'looma:agent.remove': { agentId: Identifier };
+  'looma:agent.export': undefined;
+  'looma:agent.import': { document: string; replace?: boolean };
   'looma:agent.transition': { agentId: Identifier; to: string };
   'looma:group.list': undefined;
   'looma:group.create': { title: string; agentIds: Identifier[] };
+  'looma:group.update': {
+    groupId: Identifier;
+    title?: string;
+    turnPolicy?: {
+      kind?: string;
+      hostAgentId?: Identifier | null;
+      maxTurnsPerRound?: number;
+      maxRelayDepth?: number;
+    };
+    contextWindow?: string;
+    recentLimit?: number;
+  };
   'looma:group.history': { groupId: Identifier };
   'looma:group.submit': { groupId: Identifier; eventId: Identifier; body: string; mentions?: Identifier[] };
   'looma:group.run-round': { groupId: Identifier; eventId: Identifier; body: string; mentions?: Identifier[] };
@@ -327,6 +366,11 @@ export interface IpcRequestMap {
   'looma:group.stream': { groupId: Identifier };
   'looma:skill.list': undefined;
   'looma:skill.install': { document: string; source: string };
+  'looma:skill.bindings': undefined;
+  'looma:skill.bind': { scope: 'global' | 'agent' | 'group'; ownerId?: Identifier; skillId: Identifier };
+  'looma:skill.unbind': { scope: 'global' | 'agent' | 'group'; ownerId?: Identifier; skillId: Identifier };
+  'looma:skill.enable': { skillId: Identifier; enabled: boolean };
+  'looma:skill.remove': { skillId: Identifier };
   'looma:memory.list': undefined;
   'looma:memory.write': { text: string; scope: string };
   'looma:memory.forget': { recordId: Identifier };
@@ -455,9 +499,16 @@ export interface IpcResponseMap {
   'looma:agent.activity': { active: Identifier[] };
   'looma:agent.status': AgentStatusLine[];
   'looma:agent.create': Agent;
+  'looma:agent.update': Agent;
+  'looma:agent.duplicate': Agent;
+  'looma:agent.archive': Agent;
+  'looma:agent.remove': { removed: boolean };
+  'looma:agent.export': { kind: 'looma-desk-roster'; version: 1; exportedAt: number; agents: Agent[] };
+  'looma:agent.import': { imported: number };
   'looma:agent.transition': Agent;
   'looma:group.list': Group[];
   'looma:group.create': Group;
+  'looma:group.update': Group;
   'looma:group.history': Message[];
   'looma:group.submit': Message;
   'looma:group.run-round': {
@@ -468,6 +519,8 @@ export interface IpcResponseMap {
     failovers: number;
     /** The model behind the latest committed reply, after any failover. */
     servedBy: { providerId: Identifier; model: string } | null;
+    /** True when this call replayed an already committed event without inference. */
+    replayed?: boolean;
   };
   'looma:group.stop': { stopped: boolean };
   'looma:group.update-budget': {
@@ -477,6 +530,11 @@ export interface IpcResponseMap {
   'looma:group.stream': { agentId: Identifier; text: string } | null;
   'looma:skill.list': Skill[];
   'looma:skill.install': Skill;
+  'looma:skill.bindings': SkillBinding[];
+  'looma:skill.bind': SkillBinding;
+  'looma:skill.unbind': SkillBinding;
+  'looma:skill.enable': Skill;
+  'looma:skill.remove': { removed: boolean };
   'looma:memory.list': MemoryRecord[];
   'looma:memory.write': MemoryRecord;
   'looma:memory.forget': { removed: boolean };

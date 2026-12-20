@@ -54,6 +54,18 @@ function cleanDetail(value: string): string {
     .slice(0, 512);
 }
 
+/**
+ * Audit targets come from request-controlled channel names on malformed remote
+ * calls. Bound them in the log itself so one valid session cannot turn a 256 KiB
+ * request into gigabytes of retained audit strings.
+ */
+function cleanTarget(value: string): string {
+  return String(value)
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .slice(0, 160);
+}
+
 export class AuditLog {
   records: AuditRecord[] = [];
   clock: () => number;
@@ -90,7 +102,7 @@ export class AuditLog {
       at,
       deviceId: input.deviceId,
       capability: input.capability,
-      target: input.target,
+      target: cleanTarget(input.target),
       outcome: input.outcome,
       detail: cleanDetail(input.detail),
     };

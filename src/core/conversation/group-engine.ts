@@ -2,6 +2,7 @@ import type {
   Identifier,
   Group,
   GroupBudget,
+  ContextWindow,
   GroupMember,
   Message,
   RoundResult,
@@ -58,18 +59,26 @@ export class GroupEngine {
   cancelled = new Set<Identifier>();
   /** Groups with a round currently executing; one round per group at a time. */
   private running = new Set<Identifier>();
+  /** In-flight rounds by group+event id, so a retry joins the original result. */
+  private inflightRounds = new Map<string, Promise<RoundResult>>();
   adapter: AgentAdapter;
   ledger: BudgetLedger;
   sink: EventSink;
   clock: () => number;
-  skillsFor: (agentId: Identifier) => string[];
+  skillsFor: (agentId: Identifier, groupId?: Identifier) => string[];
   memoriesFor: (agentId: Identifier, groupId: Identifier, queryText: string) => string[];
   onProgress: () => void;
   contextBudget: Partial<ContextBudgetConfig>;
   priceFor: (agentId: Identifier) => { input: number; output: number } | null;
   personaFor: (agentId: Identifier) => string;
+  /** Human-readable name for transcript labels and @mention parsing. */
+  nameFor?: (agentId: Identifier) => string;
+  /** The agent's managed worktree path, if it has one. */
+  worktreeFor?: (agentId: Identifier) => string | null;
   /** Exact per-turn output ceiling exposed by the real model adapter. */
   outputTokensFor?: (agentId: Identifier) => number | null | undefined;
+  /** Worst-case input-bearing attempts (primary/fallback/retries) for budget preflight. */
+  attemptsFor?: (agentId: Identifier) => number;
   /** Provider session handles, or null when nothing here can resume one. */
   sessionRefs: SessionRefStore | null;
   estimatedOutputTokens: number;
@@ -95,7 +104,10 @@ export class GroupEngine {
     this.contextBudget = config.contextBudget ?? {};
     this.priceFor = config.priceFor ?? (() => null);
     this.personaFor = config.personaFor ?? (() => '');
+    this.nameFor = config.nameFor;
+    this.worktreeFor = config.worktreeFor;
     this.outputTokensFor = config.outputTokensFor;
+    this.attemptsFor = config.attemptsFor;
     this.sessionRefs = config.sessionRefs ?? null;
     this.estimatedOutputTokens = config.estimatedOutputTokens ?? 512;
     this.lastContext = null;
@@ -116,6 +128,14 @@ export class GroupEngine {
    */
   liveFor(groupId: Identifier): { agentId: Identifier; text: string } | null {
     return this.reporter.liveFor(groupId);
+  }
+
+  private adapterIdFor(agentId: Identifier): string {
+    try {
+      return this.adapter.adapterIdFor?.(agentId) ?? this.adapter.id;
+    } catch {
+      return this.adapter.id;
+    }
   }
 
   /** True when the adapter that will answer for this agent can resume a session. */
@@ -282,15 +302,80 @@ export class GroupEngine {
     afterMessageId: Identifier | null = null,
   ): { text: string; includedIds: Set<Identifier> } {
     const group = this.require(groupId);
+    const names: Record<Identifier, string> = {};
+    for (const member of group.members) {
+      names[member.agentId] = this.nameFor?.(member.agentId) || member.agentId;
+    }
     const context = buildRoundContext(
       group,
       this.history(groupId),
       agentId,
       afterMessageId,
       this.contextBudget,
+      names,
     );
     this.lastContext = context.summary;
     return { text: context.text, includedIds: context.includedIds };
+  }
+
+  /** Edits conversation-level settings that are not budget caps. */
+  updateGroup(
+    groupId: Identifier,
+    patch: {
+      title?: string;
+      turnPolicy?: Partial<TurnPolicy>;
+      contextWindow?: ContextWindow;
+      recentLimit?: number;
+    },
+  ): Group {
+    const group = this.require(groupId);
+    const title = patch.title === undefined ? group.title : patch.title.trim();
+    if (!title) throw new GroupEngineError('Group title is required');
+    if (patch.contextWindow !== undefined && !['all', 'recent', 'mentions-only'].includes(patch.contextWindow)) {
+      throw new GroupEngineError('contextWindow must be all, recent or mentions-only');
+    }
+    if (patch.recentLimit !== undefined
+      && (!Number.isSafeInteger(patch.recentLimit) || patch.recentLimit < 1)) {
+      throw new GroupEngineError('recentLimit must be a positive integer');
+    }
+    const nextPolicy: TurnPolicy = {
+      ...group.turnPolicy,
+      ...(patch.turnPolicy ?? {}),
+    };
+    if (nextPolicy.kind === 'host' && !nextPolicy.hostAgentId) {
+      nextPolicy.hostAgentId = group.members[0]?.agentId ?? null;
+    }
+    assertPolicy(nextPolicy);
+    const next: Group = {
+      ...group,
+      title,
+      turnPolicy: nextPolicy,
+      contextWindow: patch.contextWindow ?? group.contextWindow,
+      recentLimit: patch.recentLimit ?? group.recentLimit,
+      members: group.members.map((member) => ({
+        ...member,
+        role: nextPolicy.kind === 'host' && member.agentId === nextPolicy.hostAgentId ? 'host' : 'member',
+      })),
+      updatedAt: this.clock(),
+    };
+    this.groups.set(groupId, next);
+    return next;
+  }
+
+  /** Finds member names mentioned as `@Name` (or `@agentId`) in a message body. */
+  private mentionsIn(body: string, group: Group): Identifier[] {
+    const hits: Identifier[] = [];
+    if (!body.includes('@')) return hits;
+    for (const member of group.members) {
+      const labels = [this.nameFor?.(member.agentId) ?? member.agentId, member.agentId]
+        .filter((label, index, all) => label.length > 1 && all.indexOf(label) === index);
+      const matched = labels.some((label) => {
+        const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(`@${escaped}(?=$|[^\\p{L}\\p{N}_-])`, 'iu').test(body);
+      });
+      if (matched) hits.push(member.agentId);
+    }
+    return hits;
   }
 
   /**
@@ -378,10 +463,36 @@ export class GroupEngine {
     // A replay is idempotent even while the original is still in flight: it must
     // return the committed message, not start a second set of model calls.
     const replayKey = `${groupId}::${humanInput.eventId}`;
+    // A retry while the original is still waiting for the provider is still the same
+    // logical round. Returning a synthetic `completed` before the original settled
+    // told callers the work was finished, dropped its usage/failure, and let them
+    // start a second round against the same transcript. Join the original instead.
+    const inflight = this.inflightRounds.get(replayKey);
+    if (inflight) return { ...(await inflight), replayed: true };
     const replayed = this.seenEventIds.get(replayKey);
     if (replayed) {
+      // Return the committed round, not just the human prompt. A retry is asking
+      // for the outcome of that event; the old one-message "completed" result made
+      // a successful webhook retry look like an agent-less failure and undercounted
+      // turns/usage. The reply messages carry the deterministic `${eventId}::turn::N`
+      // key and were persisted with the original human message.
+      const replyPrefix = `${replayed.eventId}::turn::`;
+      const replies = (this.timelines.get(groupId) ?? []).filter(
+        (message) => message.author.kind === 'agent'
+          && message.eventId.startsWith(replyPrefix)
+          && /^\d+$/.test(message.eventId.slice(replyPrefix.length)),
+      );
+      let usage = emptyUsage();
+      for (const reply of replies) if (reply.usage) usage = addUsage(usage, reply.usage);
       this.sink.emit({ type: 'group.round-ended', at: this.clock(), groupId, reason: 'completed' });
-      return { groupId, messages: [replayed], turns: 0, stopReason: 'completed', usage: emptyUsage() };
+      return {
+        groupId,
+        messages: [replayed, ...replies],
+        turns: replies.length,
+        stopReason: 'completed',
+        usage,
+        replayed: true,
+      };
     }
     // One round per group. Without this, two callers overwrite the single active
     // token, interleave messages, and make stop() cancel only whichever started
@@ -390,9 +501,12 @@ export class GroupEngine {
       throw new RoundBusyError();
     }
     this.running.add(groupId);
+    const run = this.runRoundUnlocked(groupId, humanInput, options);
+    this.inflightRounds.set(replayKey, run);
     try {
-      return await this.runRoundUnlocked(groupId, humanInput, options);
+      return await run;
     } finally {
+      this.inflightRounds.delete(replayKey);
       this.running.delete(groupId);
     }
   }
@@ -426,14 +540,17 @@ export class GroupEngine {
     /** the model behind the latest committed reply, after any failover */
     let servedBy: { providerId: Identifier; model: string } | null = null;
 
-    const humanMessage = this.submit(groupId, humanInput);
+    const explicitMentions = humanInput.mentions ?? [];
+    // The CLI/API may name mentions explicitly; the desktop composer just types
+    // `@Name`, so derive the same set from the body when none were supplied.
+    const mentions = explicitMentions.length > 0 ? explicitMentions : this.mentionsIn(humanInput.body, group);
+    const humanMessage = this.submit(groupId, { ...humanInput, mentions });
     roundMessages.push(humanMessage);
     this.clearStop(groupId);
     // The question is committed state from this moment; losing it to a crash while
     // the first provider call is still in flight was the behaviour this replaces.
     this.progress();
 
-    const mentions = humanInput.mentions ?? [];
     const timeout = group.budget.timeoutMs;
     let timedOut = false;
     // The clock check above handles a budget that expired before the round began;
@@ -492,14 +609,22 @@ export class GroupEngine {
       // session to continue, so the full window is still the right context for it.
       const resumeSupported = this.sessionRefs !== null
         && this.adapterSupports(nextSpeaker, 'session:resume');
-      const resume = resumeSupported ? this.sessionRefs?.get(groupId, nextSpeaker) ?? null : null;
+      const adapterId = this.adapterIdFor(nextSpeaker);
+      const storedRef = resumeSupported ? this.sessionRefs?.get(groupId, nextSpeaker) ?? null : null;
+      // A plugin/model switch must not feed one implementation's opaque handle to
+      // another. Legacy rows without adapterId are tolerated once, then replaced.
+      const resume = storedRef && (!storedRef.adapterId || storedRef.adapterId === adapterId)
+        ? storedRef
+        : null;
       const context = this.buildContext(groupId, nextSpeaker, resume?.messageId ?? null);
       const invocation: AgentInvocation = {
         agentId: nextSpeaker,
+        groupId,
+        worktreePath: this.worktreeFor?.(nextSpeaker) ?? null,
         prompt: humanInput.body,
         context: context.text,
         promptInContext: context.includedIds.has(humanMessage.id),
-        skills: this.skillsFor(nextSpeaker),
+        skills: this.skillsFor(nextSpeaker, groupId),
         // Retrieval is scored against the instruction, not the agent id: every
         // memory used to lose the keyword comparison and nothing was ever injected.
         memories: this.memoriesFor(nextSpeaker, groupId, humanInput.body),
@@ -508,7 +633,15 @@ export class GroupEngine {
         ...(resumeSupported ? { sessionRef: resume?.ref ?? null } : {}),
         ...(options.taskId ? { taskId: options.taskId } : {}),
       };
-      const tokensIn = estimateAgentInputTokens(invocation, this.personaFor(nextSpeaker));
+      const estimatedTokensIn = estimateAgentInputTokens(invocation, this.personaFor(nextSpeaker));
+      // Retries resend the input, and a fallback target is another attempt. Reserving
+      // only the successful call let a transient failure or a cheap primary followed
+      // by an expensive fallback cross a cost/token cap before the ledger saw the bill.
+      const rawAttempts = this.attemptsFor?.(nextSpeaker) ?? 1;
+      const attempts = Number.isFinite(rawAttempts) && rawAttempts >= 1
+        ? Math.min(20, Math.ceil(rawAttempts))
+        : 1;
+      const tokensIn = estimatedTokensIn * attempts;
       const tokensOut = this.outputTokensFor?.(nextSpeaker) ?? this.estimatedOutputTokens;
       const price = this.priceFor(nextSpeaker);
       const estimated: UsageEntry = {
@@ -550,6 +683,19 @@ export class GroupEngine {
       try {
         reply = await this.adapter.invoke(invocation, token);
       } catch (e) {
+        // A failed turn can still have spent money: a primary provider timed out,
+        // a retry reached the server, or an earlier tool round returned a bill. Charge
+        // what the adapter attached before deciding the stop reason.
+        const spent = (e as { usage?: UsageEntry } | null)?.usage;
+        if (spent && (spent.tokensIn > 0 || spent.tokensOut > 0 || spent.cost > 0)) {
+          try {
+            this.ledger.record(groupId, spent);
+          } catch (recordError) {
+            if (!(recordError instanceof BudgetExceededError)) throw recordError;
+            this.ledger.recordOverrun(groupId, spent);
+          }
+          totalUsage = addUsage(totalUsage, spent);
+        }
         // Keep the code: a 401, a dead URL and a missing key need different fixes,
         // and "Runtime blocked" told the person none of them.
         stopDetail = describeAdapterError(e);
@@ -592,7 +738,7 @@ export class GroupEngine {
         author: { kind: 'agent', agentId: nextSpeaker },
         body: reply.body,
         kind: 'text',
-        mentions: [],
+        mentions: this.mentionsIn(reply.body, group),
         usage: reply.usage,
       });
       lastReply = replyMessage.body;
@@ -604,6 +750,7 @@ export class GroupEngine {
           this.sessionRefs?.set({
             groupId,
             agentId: nextSpeaker,
+            adapterId,
             ref: reply.sessionRef,
             messageId: replyMessage.id,
           });

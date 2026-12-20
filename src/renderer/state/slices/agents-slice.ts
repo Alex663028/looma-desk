@@ -8,6 +8,12 @@ import { actionFailure } from './helpers.ts';
 
 export interface AgentsActions {
   createAgent(displayName: string, persona: string): Promise<void>;
+  updateAgent(agentId: Identifier, patch: { displayName?: string; persona?: string }): Promise<ActionResult>;
+  duplicateAgent(agentId: Identifier): Promise<ActionResult>;
+  archiveAgent(agentId: Identifier): Promise<void>;
+  removeAgent(agentId: Identifier): Promise<ActionResult>;
+  exportRoster(): Promise<string | null>;
+  importRoster(document: string): Promise<ActionResult>;
   createWorktree(agentId: Identifier, repoPath: string): Promise<void>;
   removeWorktree(worktreeId: Identifier): Promise<void>;
   /**
@@ -21,6 +27,10 @@ export interface AgentsActions {
   openWorktreeFile(worktreeId: Identifier, file: string, staged: boolean): Promise<void>;
   closeWorktree(): void;
   installSkill(document: string, source: string): Promise<ActionResult>;
+  bindSkill(scope: 'global' | 'agent' | 'group', ownerId: string | null, skillId: Identifier): Promise<ActionResult>;
+  unbindSkill(scope: 'global' | 'agent' | 'group', ownerId: string | null, skillId: Identifier): Promise<ActionResult>;
+  setSkillEnabled(skillId: Identifier, enabled: boolean): Promise<ActionResult>;
+  removeSkill(skillId: Identifier): Promise<ActionResult>;
 }
 
 export const agentsActions = {
@@ -34,6 +44,75 @@ export const agentsActions = {
       this.set({ error: e instanceof Error ? e.message : String(e) });
     } finally {
       this.set({ busy: false });
+    }
+  },
+
+  async updateAgent(
+    this: AppStore,
+    agentId: Identifier,
+    patch: { displayName?: string; persona?: string },
+  ): Promise<ActionResult> {
+    try {
+      await this.invoke(IPC_CHANNELS.agentUpdate, { agentId, ...patch });
+      await this.refresh();
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return actionFailure(this, e);
+    }
+  },
+
+  async duplicateAgent(this: AppStore, agentId: Identifier): Promise<ActionResult> {
+    try {
+      await this.invoke(IPC_CHANNELS.agentDuplicate, { agentId });
+      await this.refresh();
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return actionFailure(this, e);
+    }
+  },
+
+  async archiveAgent(this: AppStore, agentId: Identifier): Promise<void> {
+    try {
+      await this.invoke(IPC_CHANNELS.agentArchive, { agentId });
+      await this.refresh();
+      this.set({ notice: t('agents.archived') });
+    } catch (e) {
+      this.set({ error: errorMessage(e) });
+    }
+  },
+
+  async removeAgent(this: AppStore, agentId: Identifier): Promise<ActionResult> {
+    try {
+      await this.invoke(IPC_CHANNELS.agentRemove, { agentId });
+      await this.refresh();
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return actionFailure(this, e);
+    }
+  },
+
+  async exportRoster(this: AppStore): Promise<string | null> {
+    try {
+      const result = await this.invoke(IPC_CHANNELS.agentExport, undefined) as {
+        kind: 'looma-desk-roster';
+        version: 1;
+        exportedAt: number;
+        agents: unknown[];
+      };
+      return JSON.stringify(result, null, 2);
+    } catch (e) {
+      this.set({ error: errorMessage(e) });
+      return null;
+    }
+  },
+
+  async importRoster(this: AppStore, document: string): Promise<ActionResult> {
+    try {
+      const result = await this.invoke(IPC_CHANNELS.agentImport, { document }) as { imported?: number };
+      await this.refresh();
+      return { ok: true, detail: String(result.imported ?? 0) };
+    } catch (e) {
+      return actionFailure(this, e);
     }
   },
 
@@ -109,6 +188,64 @@ export const agentsActions = {
         this.set({ error: failure });
         return { ok: false, detail: failure };
       }
+      await this.refresh();
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return actionFailure(this, e);
+    }
+  },
+
+  async bindSkill(
+    this: AppStore,
+    scope: 'global' | 'agent' | 'group',
+    ownerId: string | null,
+    skillId: Identifier,
+  ): Promise<ActionResult> {
+    try {
+      await this.invoke(IPC_CHANNELS.skillBind, {
+        scope,
+        skillId,
+        ...(scope === 'global' ? {} : { ownerId: ownerId ?? '' }),
+      });
+      await this.refresh();
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return actionFailure(this, e);
+    }
+  },
+
+  async unbindSkill(
+    this: AppStore,
+    scope: 'global' | 'agent' | 'group',
+    ownerId: string | null,
+    skillId: Identifier,
+  ): Promise<ActionResult> {
+    try {
+      await this.invoke(IPC_CHANNELS.skillUnbind, {
+        scope,
+        skillId,
+        ...(scope === 'global' ? {} : { ownerId: ownerId ?? '' }),
+      });
+      await this.refresh();
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return actionFailure(this, e);
+    }
+  },
+
+  async setSkillEnabled(this: AppStore, skillId: Identifier, enabled: boolean): Promise<ActionResult> {
+    try {
+      await this.invoke(IPC_CHANNELS.skillEnable, { skillId, enabled });
+      await this.refresh();
+      return { ok: true, detail: '' };
+    } catch (e) {
+      return actionFailure(this, e);
+    }
+  },
+
+  async removeSkill(this: AppStore, skillId: Identifier): Promise<ActionResult> {
+    try {
+      await this.invoke(IPC_CHANNELS.skillRemove, { skillId });
       await this.refresh();
       return { ok: true, detail: '' };
     } catch (e) {

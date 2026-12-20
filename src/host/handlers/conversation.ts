@@ -30,6 +30,21 @@ export const conversationHandlers: HandlerTable = {
     });
   },
 
+  [IPC_CHANNELS.groupUpdate]: (host, payload) => {
+    const h = host as AppHost;
+    const p = fieldsOf(payload);
+    const title = optionalString(p, 'title');
+    const turnPolicy = optionalObject(p, 'turnPolicy');
+    const contextWindow = optionalString(p, 'contextWindow');
+    const recentLimit = optionalNumber(p, 'recentLimit');
+    return h.engine.updateGroup(requireText(p, 'groupId'), {
+      ...(title !== undefined ? { title } : {}),
+      ...(turnPolicy !== undefined ? { turnPolicy: turnPolicy as Partial<TurnPolicy> } : {}),
+      ...(contextWindow !== undefined ? { contextWindow: contextWindow as ContextWindow } : {}),
+      ...(recentLimit !== undefined ? { recentLimit } : {}),
+    });
+  },
+
   [IPC_CHANNELS.groupHistory]: (host, payload) => {
     const p = fieldsOf(payload);
     return (host as AppHost).engine.history(requireText(p, 'groupId'));
@@ -62,6 +77,7 @@ export const conversationHandlers: HandlerTable = {
       detail: r.stopDetail ?? null,
       failovers: r.failovers ?? 0,
       servedBy: r.servedBy ?? null,
+      ...(r.replayed ? { replayed: true } : {}),
     };
   },
 

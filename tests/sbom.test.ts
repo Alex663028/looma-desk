@@ -127,7 +127,7 @@ test('sbom: the release workflow generates and uploads the SBOM beside the check
   const workflow = readFileSync(join(root, '.github', 'workflows', 'release.yml'), 'utf8');
   const checksumGate = workflow.indexOf('verify-checksums.mjs --require-distributables');
   const sbomStep = workflow.indexOf('node scripts/sbom.mjs');
-  const publish = workflow.indexOf('uses: softprops/action-gh-release@v2');
+  const publish = workflow.indexOf('uses: softprops/action-gh-release@');
   assert.ok(checksumGate > 0 && sbomStep > checksumGate && publish > sbomStep,
     'the SBOM is generated after checksums are verified and before publishing');
   assert.match(workflow, /release\/sbom\.cdx\.json/);

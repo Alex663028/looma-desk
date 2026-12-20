@@ -1,4 +1,4 @@
-import type { Identifier, Skill, SkillFrontmatter } from '../../contracts/domain.ts';
+import type { Identifier, Skill, SkillBinding, SkillFrontmatter } from '../../contracts/domain.ts';
 import type { EventSink } from '../../contracts/events.ts';
 import { parseSkillDocument } from './skill-parser.ts';
 import { CollectingEventSink } from '../events.ts';
@@ -57,6 +57,9 @@ export class SkillRegistry {
       versions: [{ version: parsed.frontmatter.version, contentHash: parsed.contentHash, installedAt: ts }],
     };
     this.skills.set(skill.id, skill);
+    // A document that declares itself global is usable immediately. Agent/group
+    // scoped documents stay dormant until the person binds them to a target.
+    if (skill.frontmatter.scope === 'global') this.bind('global', '*', skill.id);
     this.sink.emit({ type: 'skill.installed', at: ts, skillId: skill.id });
     return skill;
   }
@@ -80,21 +83,66 @@ export class SkillRegistry {
   uninstall(id: Identifier): boolean {
     const removed = this.skills.delete(id);
     for (const [key, ids] of this.bindings) {
-      this.bindings.set(key, ids.filter((x) => x !== id));
+      const kept = ids.filter((x) => x !== id);
+      if (kept.length === 0) this.bindings.delete(key);
+      else this.bindings.set(key, kept);
     }
     return removed;
   }
 
-  bind(scope: BindingScope, ownerId: Identifier, skillId: Identifier): void {
+  /** Adds one skill to a scope. Global is always owned by `*`. */
+  bind(scope: BindingScope, ownerId: Identifier, skillId: Identifier): SkillBinding {
     if (!this.skills.has(skillId)) throw new SkillRegistryError(`Unknown skill: ${skillId}`);
-    const key = this.bindingKey(scope, ownerId);
+    const owner = scope === 'global' ? '*' : ownerId;
+    const key = this.bindingKey(scope, owner);
     const ids = this.bindings.get(key) ?? [];
     if (!ids.includes(skillId)) this.bindings.set(key, [...ids, skillId]);
+    return { scope, ownerId: owner, skillIds: [...(this.bindings.get(key) ?? [])] };
   }
 
-  unbind(scope: BindingScope, ownerId: Identifier, skillId: Identifier): void {
-    const key = this.bindingKey(scope, ownerId);
-    this.bindings.set(key, (this.bindings.get(key) ?? []).filter((x) => x !== skillId));
+  unbind(scope: BindingScope, ownerId: Identifier, skillId: Identifier): SkillBinding {
+    const owner = scope === 'global' ? '*' : ownerId;
+    const key = this.bindingKey(scope, owner);
+    const kept = (this.bindings.get(key) ?? []).filter((x) => x !== skillId);
+    if (kept.length === 0) this.bindings.delete(key);
+    else this.bindings.set(key, kept);
+    return { scope, ownerId: owner, skillIds: kept };
+  }
+
+  /** Drops every skill binding owned by an agent or group that was removed. */
+  removeOwner(scope: BindingScope, ownerId: Identifier): number {
+    const owner = scope === 'global' ? '*' : ownerId;
+    return this.bindings.delete(this.bindingKey(scope, owner)) ? 1 : 0;
+  }
+
+  bindingList(): SkillBinding[] {
+    return [...this.bindings.entries()]
+      .map(([key, ids]) => {
+        const split = key.indexOf('::');
+        return {
+          scope: key.slice(0, split) as BindingScope,
+          ownerId: key.slice(split + 2),
+          skillIds: [...ids],
+        };
+      })
+      .filter((binding) => binding.skillIds.length > 0)
+      .sort((a, b) => a.scope.localeCompare(b.scope) || a.ownerId.localeCompare(b.ownerId));
+  }
+
+  restoreBindings(rows: readonly SkillBinding[]): number {
+    this.bindings.clear();
+    let restored = 0;
+    for (const row of rows) {
+      if (!row || !['global', 'agent', 'group'].includes(row.scope)) continue;
+      if (typeof row.ownerId !== 'string' || !row.ownerId.trim() || !Array.isArray(row.skillIds)) continue;
+      const owner = row.scope === 'global' ? '*' : row.ownerId;
+      const ids = [...new Set(row.skillIds.filter((id): id is string =>
+        typeof id === 'string' && this.skills.has(id)))];
+      if (ids.length === 0) continue;
+      this.bindings.set(this.bindingKey(row.scope, owner), ids);
+      restored += 1;
+    }
+    return restored;
   }
 
   // Effective skills for an agent: global + agent-specific + group-specific, enabled only.

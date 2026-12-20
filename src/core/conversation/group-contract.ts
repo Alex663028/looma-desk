@@ -95,7 +95,7 @@ export interface GroupEngineConfig {
   ledger?: BudgetLedger;
   sink?: EventSink;
   clock?: () => number;
-  skillsFor?: (agentId: Identifier) => string[];
+  skillsFor?: (agentId: Identifier, groupId?: Identifier) => string[];
   memoriesFor?: (agentId: Identifier, groupId: Identifier, queryText: string) => string[];
   /**
    * Called after the human message and after every committed reply.
@@ -116,10 +116,22 @@ export interface GroupEngineConfig {
   priceFor?: (agentId: Identifier) => { input: number; output: number } | null;
   /** Exact per-turn output ceiling exposed by the real model adapter. */
   outputTokensFor?: (agentId: Identifier) => number | null | undefined;
+  /**
+   * Worst-case provider attempts for one turn (primary + fallback, including retries).
+   *
+   * A hard token/cost cap must reserve for more than the single successful call:
+   * failed and abandoned attempts may still be billed. Defaults to one for adapters
+   * that make exactly one call.
+   */
+  attemptsFor?: (agentId: Identifier) => number;
   /** Token count assumed for the reply when estimating cost. */
   estimatedOutputTokens?: number;
   /** Persona text that the real adapter puts in its system prompt. */
   personaFor?: (agentId: Identifier) => string;
+  /** Human-readable name for transcript labels and @mention parsing. */
+  nameFor?: (agentId: Identifier) => string;
+  /** The agent's managed worktree path, if it has one. */
+  worktreeFor?: (agentId: Identifier) => string | null;
   /**
    * Reports when an agent actually enters and leaves an adapter call.
    *

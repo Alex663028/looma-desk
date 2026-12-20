@@ -152,6 +152,7 @@ export class WorktreeManager {
 
   /** Rehydrates persisted records, refusing anything outside the managed root. */
   restore(records: AgentWorktree[]): number {
+    this.worktrees.clear();
     let restored = 0;
     for (const record of records) {
       if (!record || typeof record.id !== 'string' || typeof record.agentId !== 'string') continue;
@@ -269,9 +270,11 @@ export class WorktreeManager {
    * used, and none of them writes to the index, the working tree or the object store.
    * `--no-optional-locks` stops git from refreshing the index behind the person's back,
    * and `--no-ext-diff --no-textconv` stop repository configuration or `.gitattributes`
-   * from launching an external program while displaying a diff. A worktree an agent has
-   * been editing is otherwise a black box — the reason this view exists rather than a
-   * raw shell escape.
+   * from launching an external program while displaying a diff. Git itself can still
+   * launch `core.fsmonitor` for `status` and any hooks for worktree operations, so every
+   * invocation also disables fsmonitor and points hooks at an empty managed directory.
+   * A worktree an agent has been editing is otherwise a black box — the reason this view
+   * exists rather than a raw shell escape.
    */
   async status(id: Identifier): Promise<WorktreeStatusView> {
     const record = this.requireRecord(id);
@@ -447,7 +450,18 @@ export class WorktreeManager {
   }
 
   private async git(args: string[]): Promise<CommandResult> {
-    const result = await this.runner.run('git', args, this.gitTimeoutMs);
+    // Repository config is attacker-controlled when a user opens an untrusted checkout.
+    // fsmonitor is a command hook that `git status` runs; hooks can run on worktree
+    // creation. Disable both for every operation, not just diff. Passing them through
+    // Git's environment-config channel keeps argv positions stable for callers and
+    // tests while still overriding repository config.
+    const result = await this.runner.run('git', args, this.gitTimeoutMs, {
+      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_KEY_0: 'core.fsmonitor',
+      GIT_CONFIG_VALUE_0: 'false',
+      GIT_CONFIG_KEY_1: 'core.hooksPath',
+      GIT_CONFIG_VALUE_1: join(this.root, '.hooks-disabled'),
+    });
     if (result.notFound) throw new WorktreeError('git is not installed or not on PATH');
     return result;
   }

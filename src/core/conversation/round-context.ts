@@ -64,10 +64,11 @@ export function buildRoundContext(
   agentId: Identifier,
   afterMessageId: Identifier | null,
   budget: Partial<ContextBudgetConfig>,
+  labelFor?: Record<string, string>,
 ): RoundContext {
   const candidates = contextCandidates(group, all, agentId, afterMessageId);
   const names: Record<string, string> = {};
-  for (const member of group.members) names[member.agentId] = member.agentId;
+  for (const member of group.members) names[member.agentId] = labelFor?.[member.agentId] || member.agentId;
   const selection = selectContext(candidates, names, budget);
   return {
     text: selection.text,

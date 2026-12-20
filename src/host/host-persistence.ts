@@ -18,6 +18,7 @@ import type {
   PluginRecord,
   RateWindow,
   Skill,
+  SkillBinding,
   TaskDispatch,
   Trigger,
   UsageEntry,
@@ -79,6 +80,14 @@ export class HostPersistence {
     w.write('messages', messages, (data) => ({ kind: (data as { groupId: string }).groupId }));
 
     w.write('skills', h.skills.list().map((s) => ({ id: s.id, data: s })), () => ({ kind: 'skill' }));
+    w.write(
+      'skill_bindings',
+      h.skills.bindingList().map((binding) => ({
+        id: `${binding.scope}::${binding.ownerId}`,
+        data: binding,
+      })),
+      () => ({ kind: 'skill-binding' }),
+    );
     w.write(
       'memory_records',
       h.memory.list().map((r) => ({ id: r.id, data: r })),
@@ -192,6 +201,18 @@ export class HostPersistence {
     let n = 0;
     // The in-memory snapshot no longer matches the file; force a full rewrite.
     h.writer.reset();
+    // Make restore a replacement, not an append. The old code pushed timeline rows
+    // into whatever maps were already there, so a second restore duplicated every
+    // message and inflated later prompts/cost. Every restored domain starts empty.
+    h.engine.groups.clear();
+    h.engine.timelines.clear();
+    h.engine.seenEventIds.clear();
+    h.skills.skills.clear();
+    h.skills.bindings.clear();
+    h.ledger.usage.clear();
+    h.ledger.hardStopped.clear();
+    h.ledger.limits.clear();
+    h.statusLines.clear();
     const agents = h.db.list<Agent>('agents');
     h.roster.import(agents, true); n += agents.length;
     for (const g of h.db.list<Group>('groups')) {
@@ -218,6 +239,21 @@ export class HostPersistence {
       }
     }
     for (const s of h.db.list<Skill>('skills')) { h.skills.skills.set(s.id, s); n += 1; }
+    const skillBindingRows = h.db.entries<SkillBinding>('skill_bindings');
+    const validSkillBindings = skillBindingRows.map((row) => row.data).filter((binding) =>
+      binding
+      && (binding.scope === 'global'
+        || (binding.scope === 'agent' && h.roster.get(binding.ownerId) !== undefined)
+        || (binding.scope === 'group' && h.engine.groups.has(binding.ownerId))));
+    h.skills.restoreBindings(validSkillBindings);
+    h.writer.adopt('skill_bindings', skillBindingRows.map((row) => row.id));
+    // Upgrade skills written before bindings were persisted: a global-scope skill
+    // was advertised as active but had no binding row. Activate it once on load.
+    for (const skill of h.skills.list(true)) {
+      if (skill.frontmatter.scope !== 'global') continue;
+      if (h.skills.bindingList().some((binding) => binding.skillIds.includes(skill.id))) continue;
+      h.skills.bind('global', '*', skill.id);
+    }
     const memoryRows = h.db.entries<MemoryRecord>('memory_records');
     const injectionRows = h.db.entries<ReturnType<MemoryService['export']>['injections'][number]>('injection_logs');
     const dropped = h.memory.restore({
@@ -258,6 +294,25 @@ export class HostPersistence {
       providers: h.db.list<ProviderConfig>('providers'),
       models: h.db.list<ReturnType<ModelRegistry['listModels']>[number]>('models'),
     });
+    // Legacy versions wrote every provider's key under the same `default` ref.
+    // There is no safe way to decide which provider the surviving secret belonged
+    // to, so detach every provider to its own ref and drop the ambiguous secret.
+    // Those providers report a missing credential and the person re-enters it once.
+    const providersByRef = new Map<string, ProviderConfig[]>();
+    for (const provider of h.registry.listProviders()) {
+      if (!provider.credentialRef) continue;
+      const list = providersByRef.get(provider.credentialRef) ?? [];
+      list.push(provider);
+      providersByRef.set(provider.credentialRef, list);
+    }
+    for (const [ref, providers] of providersByRef) {
+      if (providers.length < 2) continue;
+      for (const provider of providers) {
+        h.registry.setCredentialRef(provider.id, `provider:${provider.id}`);
+      }
+      if (h.credentials.get(ref) !== null) h.credentials.remove(ref);
+      h.log('credentials', `detached ambiguous shared ref from ${providers.length} providers`);
+    }
     h.bindings.clear();
     for (const entry of h.db.entries<AgentModelBinding>('model_bindings')) {
       // The row id is the agent id; the binding itself holds the model target.

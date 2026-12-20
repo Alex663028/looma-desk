@@ -47,15 +47,15 @@ pnpm run verify            # compliance + runtime + quality gate + golden journe
 
 | Capability | State |
 |---|---|
-| **Model integration** — any OpenAI/Anthropic-compatible endpoint, per-agent binding, real token cost | implemented + tested + UI |
-| F1 multiple agents — roster, states, budgets, export/import | implemented + tested + UI |
+| **Model integration** — any OpenAI/Anthropic-compatible endpoint, per-agent binding, per-provider credential isolation, route-aware token/cost caps | implemented + tested + UI |
+| F1 multiple agents — create/edit/duplicate/archive/delete, states, roster export/import | implemented + tested + UI |
 | F2 group chat — turn policies, idempotent send, hard budget stop | implemented + tested + UI |
-| F3 skills — parse, install, version, scope, inject | implemented + tested + UI |
+| F3 skills — parse, install, enable/revoke, version, global/agent/group bindings, persisted injection | implemented + tested + UI |
 | Adapter plugins — separate process per turn, manifest contract, per-agent routing | implemented + tested + UI (management and routing; a plugin is isolated by process, not sandboxed) |
 | Agent store — install/update/remove external agent CLIs, private Node runtime | implemented + tested + UI (management only; not an inference backend) |
 | F4 memory — 4 scopes, retrieval, injection audit, edit/forget/scoped clear/export, expiry pruning on restore/save/recall | implemented + tested + UI |
 | Tasks — per-group tasks with owners, dependencies, dispatch attempts, escalation and a task panel | implemented + tested + UI |
-| MCP tool servers — manifest install/enable/remove, tool listing and calls in one short-lived process, filtered env, Windows `.cmd`/`.bat` launch with metacharacter refusal | implemented + tested + UI |
+| MCP tool servers — manifest install/enable/remove, per-turn tool schema discovery, model tool calls and bounded result loops, filtered env, Windows `.cmd`/`.bat` launch with metacharacter refusal | implemented + tested + UI |
 | F5 remote access — pairing, device trust, permission gate, audit, time-limited send grant | implemented + tested + UI |
 | F5 TLS gateway — Ed25519 identities, mutual handshake, signed requests, replay protection | implemented + tested |
 | Phone protocol client | implemented + tested |
@@ -66,6 +66,12 @@ pnpm run verify            # compliance + runtime + quality gate + golden journe
 | QR pairing payload + SVG | implemented + tested |
 | Phone UI — inbox, agents, usage, settings over TLS | implemented + tested (not yet used on a physical phone) |
 | Application icon | generated from code, pixel-verified |
+
+> **“Export data” is an export, not a restorable backup.** It is a versioned JSON
+> document with the core team, conversations, skills and memory rows; this build has
+> no import path, and it does not contain tasks, triggers, plugins, MCP servers,
+> worktrees or provider rate windows. Use it for inspection/migration input, not as
+> your only copy of the workspace.
 
 ## Layout
 
@@ -79,7 +85,7 @@ pnpm run verify            # compliance + runtime + quality gate + golden journe
 | `docs/REVIEW.md` | Index to the review log: three volumes under `docs/review/` |
 | `scripts/compliance-check.mjs` | Forbidden-identifier and dependency-license gate |
 | `scripts/quality-gate.mjs` | Changed-file quality gate and debt ratchet (`docs/quality/ratchet-baseline.json`) |
-| `scripts/golden-journey.mjs` | Canonical first-run → configuration → group round → backup journey |
+| `scripts/golden-journey.mjs` | Canonical first-run → configuration → group round → data-export journey |
 | `src/contracts/` | Domain types, events, narrow IPC contract |
 | `src/core/` | Pure-TS domain: roster, conversation, capabilities, recall, ledger, storage, remote, **models**, **mcp**, **tasks**, adapters |
 | `src/host/` | Application host, typed dispatch, SQLite persistence, web server, loopback gateway |
@@ -164,9 +170,10 @@ that code, not translated error text, to refresh its capability snapshot once. A
 invalidates its session. A partial refresh failure keeps stale rows but is shown as an
 error instead of being hidden.
 
-Static routing rewrites only `/`, `/m` and paths below `/m/`; an API-looking path or a
-missing asset is not silently replaced by the app shell. Desktop navigation checks URL
-origin and path, denies popup windows, and opens external links only for `https:`,
+Static routing rewrites only navigation-shaped paths: `/`, `/m`, paths below `/m/`, and
+other extension-less paths served as the desktop SPA shell. API-looking paths and
+missing assets are not silently replaced by the app shell. Desktop navigation checks
+URL origin and path, denies popup windows, and opens external links only for `https:`,
 `http:` and `mailto:` (the last because rendered Markdown supports email links).
 
 Verify the whole thing end to end without a phone:
@@ -180,8 +187,11 @@ node scripts/smoke-remote-live.mjs
 1. On the computer, open **Remote** and press **Enable remote access**. (The desktop
    application starts the gateway itself; `pnpm start:remote` is the headless
    equivalent.)
-2. Press **Show pairing code**. A QR and a short code appear.
-3. On the phone, open `https://<computer-ip>:4311/m` and enter the code, or scan the QR.
+2. Press **Show pairing code**. A QR and a short code appear. The QR opens
+   `/m#offer=…`; its fragment carries the server key, fingerprint and short code, and
+   the phone verifies that pin before pairing. Prefer scanning it over typing the URL.
+3. On the phone, scan the QR (or open `https://<computer-ip>:4311/m` and enter the code;
+   the manual path has no out-of-band pin and should be used only on a trusted network).
 4. Compare the computer fingerprint shown on the phone with the one in the
    computer's **Remote** pane. Pairing stays disabled until the phone can read that
    identity, and every later re-handshake must present the same public key.
@@ -296,9 +306,11 @@ To cut a release:
 git tag v0.5.2 && git push origin v0.5.2
 ```
 
-Both workflows run on `windows-latest`, not Linux: the test suite contains
-Windows-only cases, and the packaging step inspects a Windows layout. Running the
-gate on Linux would skip exactly the coverage that guards process spawning.
+Both release and packaging jobs run on `windows-latest`, not Linux: the test suite
+contains Windows-only cases, and the packaging step inspects a Windows layout.
+`electron-builder.yml` declares only the Windows x64 zip/portable/NSIS targets. The
+Linux/macOS CI jobs run static checks only; they do not establish runtime support or
+produce deliverables.
 
 > **Non-ASCII paths break the installer targets.** `nsis` and `portable` both execute
 > the file they generate, and both fail when the output directory contains non-ASCII
@@ -374,22 +386,25 @@ persistence layer or the remote surface.
   check and a golden end-to-end journey. The 2026-12-17 pass adds MCP tool servers,
   the task board panel and expanded memory management; the 2026-12-20 defect pass
   validates host payload fields, forwards the full group turn policy on create and
-  rejects non-boolean trigger flags. 336 files are scanned by the compliance gate
-  (341 by the quality gate). The quality gate now ignores comment
+  rejects non-boolean trigger flags. The same day's repair pass fixes per-provider
+  credential isolation, route-aware cost caps, skill injection/persistence, model
+  tool-call loops, task/trigger state machines, phone-key persistence, credential
+  and audit hardening, and the hidden-renderer gate. 345 files are scanned by the
+  compliance gate (348 by the quality gate). The quality gate now ignores comment
   prose when looking for explicit `any`, a test keeps every contract channel in
   exactly one of the local API allow-list or its explicit exclusions, and unchanged
   live-stream polls no longer notify subscribers.
 - The source gate runs the full behaviour suite and includes the quality gate, golden
   journey and new suites (the suite has grown past 1000 cases; run `pnpm test` for the
   exact count on your tree). The Orca-inspired capabilities above are
-  implemented. `release/` was rebuilt on 2026-12-20 from the clean commit containing
-  this change and `release/SHA256SUMS.txt` was regenerated from those bytes; rebuild
-  with `pnpm run dist:release` and regenerate the manifest if the tree changes. The
-  release build records its commit and tree in
+  implemented. Rebuild `release/` with `pnpm run dist:release` and regenerate the
+  manifest after source changes. The release build records its commit and tree in
   `dist/build-info.json`, embedded in the asar and in `resources/`; `node scripts/verify-release.mjs`
   compares that record with HEAD and proves the zip's build-info and
   `app.asar` are byte-identical to the unpacked tree. `docs/REVIEW.md` and the
-  `VERIFICATION.md` sections record what changed.
+  `VERIFICATION.md` sections record what changed. Release artifacts from before this
+  repair pass are source-stale until that command is run; the repair pass itself does
+  not claim a newly published binary.
 - Tag `v0.5.0` and any `release/` files produced before `5e826dd` predate the sequential
   repair and must not be described as rebuilt from the current source. The artifacts on the
   release machine are the ones built after the commit; rebuilt bytes are not reproducible,

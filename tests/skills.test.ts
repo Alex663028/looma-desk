@@ -22,7 +22,8 @@ test('F3: parses a valid skill document', () => {
   assert.deepEqual(p.frontmatter.triggers, ['transcript', 'meeting']);
   assert.equal(p.frontmatter.scope, 'agent');
   assert.ok(p.body.startsWith('# Instructions'));
-  assert.equal(p.contentHash.length, 8);
+  assert.equal(p.contentHash.length, 64);
+  assert.match(p.contentHash, /^[0-9a-f]{64}$/);
 });
 
 test('F3: rejects malformed documents with a named reason', () => {

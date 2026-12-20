@@ -191,13 +191,14 @@ test('e2e: a rejected primary model is served by the configured fallback', async
   const { path, cleanup } = tempDb();
   const host = new AppHost({ dbPath: path });
   await host.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-test-key' });
+  await host.dispatch(IPC_CHANNELS.credentialSet, { ref: 'backup-key', secret: 'sk-backup-key' });
   const p1 = await host.dispatch(IPC_CHANNELS.providerAdd, {
     label: 'Primary', protocol: 'openai-chat', baseUrl: `http://127.0.0.1:${primaryAddr.port}/v1`,
     credentialRef: 'default', local: true,
   }) as { providerId: string };
   const p2 = await host.dispatch(IPC_CHANNELS.providerAdd, {
     label: 'Backup', protocol: 'openai-chat', baseUrl: backup.url,
-    credentialRef: 'default', local: true,
+    credentialRef: 'backup-key', local: true,
   }) as { providerId: string };
   await host.dispatch(IPC_CHANNELS.modelAdd, { providerId: p1.providerId, model: 'gpt-4o-mini' });
   await host.dispatch(IPC_CHANNELS.modelAdd, { providerId: p2.providerId, model: 'gpt-4o-mini' });

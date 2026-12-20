@@ -24,6 +24,12 @@ export function RosterPanel({
   onRemovePlugin,
   onBindPlugin,
   onCreate,
+  onUpdate,
+  onDuplicate,
+  onArchive,
+  onRemove,
+  onExport,
+  onImport,
   onCreateWorktree,
   onRemoveWorktree,
 }: {
@@ -55,6 +61,12 @@ export function RosterPanel({
   onRemovePlugin: (pluginId: Identifier) => void;
   onBindPlugin: (agentId: Identifier, pluginId: Identifier | null) => void;
   onCreate: (displayName: string, persona: string) => void;
+  onUpdate: (agentId: Identifier, patch: { displayName?: string; persona?: string }) => Promise<unknown> | unknown;
+  onDuplicate: (agentId: Identifier) => Promise<unknown> | unknown;
+  onArchive: (agentId: Identifier) => void;
+  onRemove: (agentId: Identifier) => Promise<unknown> | unknown;
+  onExport: () => Promise<string | null>;
+  onImport: (document: string) => Promise<unknown> | unknown;
   onCreateWorktree: (agentId: Identifier, repoPath: string) => void;
   onRemoveWorktree: (worktreeId: Identifier) => void;
 }): React.ReactElement {
@@ -63,7 +75,36 @@ export function RosterPanel({
   const [worktreeAgent, setWorktreeAgent] = React.useState('');
   const [repoPath, setRepoPath] = React.useState('');
   const [manifest, setManifest] = React.useState('');
+  const [editingId, setEditingId] = React.useState<Identifier | null>(null);
+  const [editName, setEditName] = React.useState('');
+  const [editPersona, setEditPersona] = React.useState('');
+  const [rosterDocument, setRosterDocument] = React.useState('');
+  const [rosterError, setRosterError] = React.useState<string | null>(null);
   const active = filterActiveAgents(agents);
+
+  function beginEdit(agent: Agent): void {
+    setEditingId(agent.id);
+    setEditName(agent.displayName);
+    setEditPersona(agent.persona);
+  }
+
+  async function exportRoster(): Promise<void> {
+    setRosterError(null);
+    const document = await onExport();
+    if (document === null) {
+      setRosterError(t('common.actionFailed'));
+      return;
+    }
+    setRosterDocument(document);
+  }
+
+  async function importRoster(): Promise<void> {
+    setRosterError(null);
+    const result = await onImport(rosterDocument);
+    if (result && typeof result === 'object' && 'ok' in result && (result as { ok: boolean }).ok === false) {
+      setRosterError((result as { detail?: string }).detail ?? t('common.actionFailed'));
+    }
+  }
 
   function submit(e: React.FormEvent): void {
     e.preventDefault();
@@ -115,6 +156,40 @@ export function RosterPanel({
           <ul className="rows">
             {active.map((a) => (
               <li className="row" key={a.id}>
+                {editingId === a.id ? (
+                  <form
+                    className="form form--inline"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void Promise.resolve(onUpdate(a.id, {
+                        displayName: editName.trim(),
+                        persona: editPersona,
+                      })).then(() => setEditingId(null));
+                    }}
+                  >
+                    <input
+                      className="input"
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      aria-label={t('agents.name')}
+                      required
+                    />
+                    <textarea
+                      className="input input--area"
+                      value={editPersona}
+                      onChange={(e) => setEditPersona(e.target.value)}
+                      aria-label={t('agents.persona')}
+                      rows={2}
+                    />
+                    <Button variant="primary" type="submit" disabled={busy || !editName.trim()}>
+                      {t('agents.save')}
+                    </Button>
+                    <Button type="button" onClick={() => setEditingId(null)}>
+                      {t('agents.cancel')}
+                    </Button>
+                  </form>
+                ) : (
+                <>
                 <div className="row__main">
                   <span className="row__name">{a.displayName}</span>
                   <span className="row__sub">{a.persona || t('agents.noPersona')}</span>
@@ -137,13 +212,23 @@ export function RosterPanel({
                       </option>
                     ))}
                   </select>
-                  {/* Two badges on purpose: "working" is live work, not a
-                      configured state, and hiding the configured state would
-                      make a paused agent look like it had just been resumed. */}
                   {activeAgentIds.includes(a.id) && <Badge tone="active">{t('agents.working')}</Badge>}
                   <Badge tone={toneForAgentState(a.state)}>{formatAgentState(a.state)}</Badge>
+                  <Button disabled={busy} onClick={() => beginEdit(a)}>{t('agents.edit')}</Button>
+                  <Button disabled={busy} onClick={() => { void onDuplicate(a.id); }}>{t('agents.duplicate')}</Button>
+                  <Button disabled={busy} onClick={() => onArchive(a.id)}>{t('agents.archive')}</Button>
+                  <Button
+                    variant="danger"
+                    disabled={busy}
+                    title={t('agents.removeHint')}
+                    onClick={() => { void onRemove(a.id); }}
+                  >
+                    {t('agents.remove')}
+                  </Button>
                   <span className="row__meta">{formatRelativeTime(a.updatedAt, now)}</span>
                 </div>
+                </>
+                )}
               </li>
             ))}
           </ul>
@@ -176,6 +261,29 @@ export function RosterPanel({
             </Button>
           </Toolbar>
         </form>
+      </Card>
+
+      <Card title={t('agents.import')}>
+        <Field label={t('agents.importHint')}>
+          <textarea
+            className="input input--code"
+            value={rosterDocument}
+            onChange={(e) => setRosterDocument(e.target.value)}
+            rows={5}
+            spellCheck={false}
+          />
+        </Field>
+        {rosterError && <p className="hint hint--danger" role="alert">{rosterError}</p>}
+        <Toolbar>
+          <Button onClick={() => { void exportRoster(); }}>{t('agents.export')}</Button>
+          <Button
+            variant="primary"
+            disabled={busy || rosterDocument.trim().length === 0}
+            onClick={() => { void importRoster(); }}
+          >
+            {t('agents.import')}
+          </Button>
+        </Toolbar>
       </Card>
 
       <Card

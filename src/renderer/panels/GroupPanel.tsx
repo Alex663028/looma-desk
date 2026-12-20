@@ -39,6 +39,7 @@ export function GroupPanel({
   onRetryRound,
   onUpdateBudget,
   onCreate,
+  onUpdateGroup,
 }: {
   agents: Agent[];
   groups: Group[];
@@ -62,6 +63,11 @@ export function GroupPanel({
   /** changes a conversation's caps; returns the current caps and hard-stop state */
   onUpdateBudget: (groupId: Identifier, patch: Partial<GroupBudget>) => Promise<BudgetUpdateResult>;
   onCreate: (title: string, agentIds: Identifier[]) => void;
+  onUpdateGroup: (groupId: Identifier, patch: {
+    turnPolicy?: Partial<Group['turnPolicy']>;
+    contextWindow?: Group['contextWindow'];
+    recentLimit?: number;
+  }) => Promise<void>;
 }): React.ReactElement {
   // Drafts are per conversation too: switching groups while typing must not move
   // the unfinished message into another transcript.
@@ -81,6 +87,15 @@ export function GroupPanel({
   const [budgetDraft, setBudgetDraft] = React.useState<BudgetFields>({ tokens: '', cost: '', turns: '', timeout: '' });
   const [budgetError, setBudgetError] = React.useState<string | null>(null);
   const [budgetSaving, setBudgetSaving] = React.useState(false);
+  const [settingsOpenFor, setSettingsOpenFor] = React.useState<Identifier | null>(null);
+  const [policyKind, setPolicyKind] = React.useState<Group['turnPolicy']['kind']>('round-robin');
+  const [hostAgentId, setHostAgentId] = React.useState('');
+  const [maxTurns, setMaxTurns] = React.useState('6');
+  const [maxRelayDepth, setMaxRelayDepth] = React.useState('3');
+  const [contextWindow, setContextWindow] = React.useState<Group['contextWindow']>('all');
+  const [recentLimit, setRecentLimit] = React.useState('20');
+  const [settingsError, setSettingsError] = React.useState<string | null>(null);
+  const [settingsSaving, setSettingsSaving] = React.useState(false);
 
   const group = groups.find((g) => g.id === selectedGroupId) ?? null;
   const composer = group ? composerByGroup[group.id] ?? EMPTY_COMPOSER : EMPTY_COMPOSER;
@@ -189,6 +204,48 @@ export function GroupPanel({
       setBudgetError(e instanceof Error ? e.message : String(e));
     } finally {
       setBudgetSaving(false);
+    }
+  }
+
+  function openSettings(): void {
+    if (!group) return;
+    setPolicyKind(group.turnPolicy.kind);
+    setHostAgentId(group.turnPolicy.hostAgentId ?? '');
+    setMaxTurns(String(group.turnPolicy.maxTurnsPerRound));
+    setMaxRelayDepth(String(group.turnPolicy.maxRelayDepth));
+    setContextWindow(group.contextWindow);
+    setRecentLimit(String(group.recentLimit));
+    setSettingsError(null);
+    setSettingsOpenFor(group.id);
+  }
+
+  async function saveSettings(): Promise<void> {
+    if (!group) return;
+    const turns = Number(maxTurns);
+    const depth = Number(maxRelayDepth);
+    const recent = Number(recentLimit);
+    if (!Number.isInteger(turns) || turns < 1 || !Number.isInteger(depth) || depth < 0 || !Number.isInteger(recent) || recent < 1) {
+      setSettingsError(t('groups.settingsFail'));
+      return;
+    }
+    setSettingsError(null);
+    setSettingsSaving(true);
+    try {
+      await onUpdateGroup(group.id, {
+        turnPolicy: {
+          kind: policyKind,
+          hostAgentId: policyKind === 'host' ? (hostAgentId || group.members[0]?.agentId || null) : null,
+          maxTurnsPerRound: turns,
+          maxRelayDepth: depth,
+        },
+        contextWindow,
+        recentLimit: recent,
+      });
+      setSettingsOpenFor(null);
+    } catch (e) {
+      setSettingsError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSettingsSaving(false);
     }
   }
 
@@ -323,6 +380,7 @@ export function GroupPanel({
                   key={a.id}
                   type="button"
                   className={`chip${picked.includes(a.id) ? ' chip--on' : ''}`}
+                  aria-pressed={picked.includes(a.id)}
                   onClick={() => togglePick(a.id)}
                 >
                   {a.displayName}
@@ -355,6 +413,16 @@ export function GroupPanel({
                 <Button variant="secondary" onClick={() => openBudget(false)} disabled={budgetSaving}>
                   {t('groups.budgetEdit')}
                 </Button>
+                <Button
+                  variant="secondary"
+                  disabled={settingsSaving}
+                  onClick={() => {
+                    if (settingsOpenFor === group.id) setSettingsOpenFor(null);
+                    else openSettings();
+                  }}
+                >
+                  {t('groups.settings')}
+                </Button>
                 {/* Offered only while a round is actually running: outside that
                     window the host's flag would be cleared at the next round start,
                     so the control would appear to do nothing. */}
@@ -371,6 +439,74 @@ export function GroupPanel({
             <EmptyState title={t('groups.pickFirst')} hint={t('groups.pickHint')} />
           ) : (
             <>
+          {settingsOpenFor === group.id && (
+            <form
+              className="form form--inline"
+              onSubmit={(e) => { e.preventDefault(); void saveSettings(); }}
+            >
+              <label className="field">
+                <span>{t('groups.turnPolicy')}</span>
+                <select
+                  className="input input--compact"
+                  value={policyKind}
+                  onChange={(e) => setPolicyKind(e.target.value as Group['turnPolicy']['kind'])}
+                >
+                  <option value="round-robin">{t('groups.policy.round-robin')}</option>
+                  <option value="mention">{t('groups.policy.mention')}</option>
+                  <option value="host">{t('groups.policy.host')}</option>
+                  <option value="relay">{t('groups.policy.relay')}</option>
+                </select>
+              </label>
+              {policyKind === 'host' && (
+                <label className="field">
+                  <span>{t('groups.policyHost')}</span>
+                  <select
+                    className="input input--compact"
+                    value={hostAgentId}
+                    onChange={(e) => setHostAgentId(e.target.value)}
+                  >
+                    <option value="">{t('groups.hostDefault')}</option>
+                    {group.members.map((member) => (
+                      <option key={member.agentId} value={member.agentId}>{names[member.agentId] ?? member.agentId}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <label className="field">
+                <span>{t('groups.maxTurnsPerRound')}</span>
+                <input className="input input--compact" value={maxTurns} onChange={(e) => setMaxTurns(e.target.value)} inputMode="numeric" />
+              </label>
+              <label className="field">
+                <span>{t('groups.maxRelayDepth')}</span>
+                <input className="input input--compact" value={maxRelayDepth} onChange={(e) => setMaxRelayDepth(e.target.value)} inputMode="numeric" />
+              </label>
+              <label className="field">
+                <span>{t('groups.contextWindow')}</span>
+                <select
+                  className="input input--compact"
+                  value={contextWindow}
+                  onChange={(e) => setContextWindow(e.target.value as Group['contextWindow'])}
+                >
+                  <option value="all">{t('groups.context.all')}</option>
+                  <option value="recent">{t('groups.context.recent')}</option>
+                  <option value="mentions-only">{t('groups.context.mentions-only')}</option>
+                </select>
+              </label>
+              {contextWindow === 'recent' && (
+                <label className="field">
+                  <span>{t('groups.recentLimit')}</span>
+                  <input className="input input--compact" value={recentLimit} onChange={(e) => setRecentLimit(e.target.value)} inputMode="numeric" />
+                </label>
+              )}
+              <Button variant="primary" type="submit" disabled={settingsSaving}>
+                {t('groups.settingsSave')}
+              </Button>
+              <Button type="button" onClick={() => setSettingsOpenFor(null)}>
+                {t('groups.budgetCancel')}
+              </Button>
+              {settingsError && <p className="hint hint--danger">{settingsError}</p>}
+            </form>
+          )}
           {visible.length === 0 ? (
             <EmptyState
               title={filter ? t('groups.noMatch') : t('groups.noMessages')}

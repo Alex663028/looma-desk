@@ -15,7 +15,7 @@ import { existsSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { AppHost } from './app-host.ts';
 import { WebServer } from './web-server.ts';
-import { SecureGateway, buildPairingOffer } from './secure-gateway.ts';
+import { SecureGateway, buildPairingOffer, pairingOfferUrl } from './secure-gateway.ts';
 import { loadOrCreateTls } from './tls-context.ts';
 import { pairingQrSvg } from './qr.ts';
 import { generateIdentity, serializeIdentity, deserializeIdentity } from '../core/remote/device-identity.ts';
@@ -194,8 +194,9 @@ function showPairing(): void {
     code: challenge.code,
     expiresAt: challenge.expiresAt,
   });
+  const scanUrl = pairingOfferUrl(`https://${lan}:${gateway.status().port}`, offer);
   console.log(`Pairing code: ${challenge.code}  (expires in ${Math.round((challenge.expiresAt - Date.now()) / 1000)}s)`);
-  console.log(`Scan or open: https://${lan}:${gateway.status().port}/pair-page`);
+  console.log(`Scan or open: ${scanUrl}`);
   // Writing the QR or the code to disk puts live pairing material in a file that
   // outlives the code. It is opt-in, written owner-only, and the files are removed
   // when the process shuts down.
@@ -203,7 +204,7 @@ function showPairing(): void {
     const svgPath = join(dataDir, 'pairing.svg');
     const offerPath = join(dataDir, 'pairing.json');
     try {
-      writeFileSync(svgPath, pairingQrSvg(offer, { moduleSize: 5 }), { encoding: 'utf8', mode: 0o600 });
+      writeFileSync(svgPath, pairingQrSvg(scanUrl, { moduleSize: 5 }), { encoding: 'utf8', mode: 0o600 });
       writeFileSync(offerPath, offer, { encoding: 'utf8', mode: 0o600 });
       console.log(`QR SVG saved to: ${svgPath}`);
     } catch (e) {
@@ -243,7 +244,7 @@ host.remoteController = {
       expiresAt: challenge.expiresAt,
     });
     return {
-      svg: pairingQrSvg(offer, { moduleSize: 5 }),
+      svg: pairingQrSvg(pairingOfferUrl(url, offer), { moduleSize: 5 }),
       code: challenge.code,
       url,
       fingerprint: gateway.publicIdentity().fingerprint,

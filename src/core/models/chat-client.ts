@@ -12,6 +12,7 @@ import type {
 } from './types.ts';
 import { ModelError as ModelErrorClass } from './types.ts';
 import { estimateInputTokens, parseAnthropicResponse, parseOpenAiResponse } from './chat-response.ts';
+import { addUsage, emptyUsage } from '../util.ts';
 import {
   classifyRequestError, describeError, emitDelta, readChatStream, sleep, unrefTimer,
 } from './chat-stream.ts';
@@ -128,6 +129,9 @@ export interface CallOptions {
   onDelta?: (delta: string) => void;
 }
 
+/** Default retry budget for one provider call; preflight reserves for all attempts. */
+export const DEFAULT_MAX_RETRIES = 2;
+
 export class ChatClient {
   fetchImpl: typeof fetch;
   credentials: CredentialStore;
@@ -180,28 +184,101 @@ export class ChatClient {
     if (provider.protocol === 'anthropic-messages') {
       const system = request.messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
       const rest = request.messages.filter((m) => m.role !== 'system');
+      const messages: { role: 'user' | 'assistant'; content: unknown }[] = [];
+      for (const message of rest) {
+        if (message.role === 'assistant') {
+          const blocks: Record<string, unknown>[] = [];
+          if (message.content) blocks.push({ type: 'text', text: message.content });
+          for (const call of message.toolCalls ?? []) {
+            let input: unknown = {};
+            try {
+              const parsed = JSON.parse(call.arguments || '{}');
+              input = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+            } catch {
+              input = {};
+            }
+            blocks.push({ type: 'tool_use', id: call.id, name: call.name, input });
+          }
+          messages.push({ role: 'assistant', content: blocks.length > 0 ? blocks : message.content });
+          continue;
+        }
+        if (message.role === 'tool') {
+          const result = {
+            type: 'tool_result',
+            tool_use_id: message.toolCallId ?? '',
+            content: message.content,
+            ...(message.isError ? { is_error: true } : {}),
+          };
+          const previous = messages[messages.length - 1];
+          if (previous?.role === 'user') {
+            if (Array.isArray(previous.content)) previous.content.push(result);
+            else previous.content = [{ type: 'text', text: String(previous.content) }, result];
+          } else {
+            messages.push({ role: 'user', content: [result] });
+          }
+          continue;
+        }
+        messages.push({ role: 'user', content: message.content });
+      }
       return {
         model: request.model,
         max_tokens: request.maxTokens ?? 1024,
         ...(system ? { system } : {}),
         ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
         ...(request.stop ? { stop_sequences: request.stop } : {}),
+        ...(request.tools?.length
+          ? { tools: request.tools.map((tool) => ({
+            name: tool.name,
+            description: tool.description,
+            input_schema: tool.inputSchema,
+          })) }
+          : {}),
         ...streamed,
-        messages: rest.map((m) => ({ role: m.role, content: m.content })),
+        messages,
       };
     }
     return {
       model: request.model,
-      messages: request.messages.map((m) => ({ role: m.role, content: m.content })),
+      messages: request.messages.map((message) => {
+        if (message.role === 'tool') {
+          return {
+            role: 'tool',
+            tool_call_id: message.toolCallId,
+            content: message.content,
+          };
+        }
+        if (message.role === 'assistant' && message.toolCalls?.length) {
+          return {
+            role: 'assistant',
+            content: message.content || null,
+            tool_calls: message.toolCalls.map((call) => ({
+              id: call.id,
+              type: 'function',
+              function: { name: call.name, arguments: call.arguments },
+            })),
+          };
+        }
+        return { role: message.role, content: message.content };
+      }),
       ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
       ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
       ...(request.stop ? { stop: request.stop } : {}),
+      ...(request.tools?.length
+        ? { tools: request.tools.map((tool) => ({
+          type: 'function',
+          function: {
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.inputSchema,
+          },
+        })) }
+        : {}),
       ...streamed,
     };
   }
 
   async chat(provider: ProviderConfig, request: ChatRequest, options: CallOptions = {}): Promise<ChatResponse> {
-    const maxRetries = options.maxRetries ?? 2;
+    const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
     const delay = options.retryDelayMs ?? 250;
     let lastError: unknown = null;
     // A retryable failure may already have reached (and billed) the provider: a
@@ -234,7 +311,25 @@ export class ChatClient {
       } catch (e) {
         lastError = e;
         const err = e as ModelErrorClass;
-        if (!(e instanceof ModelErrorClass) || !e.retryable || attempt === maxRetries || emitted) throw e;
+        if (!(e instanceof ModelErrorClass) || !e.retryable || attempt === maxRetries || emitted) {
+          // The caller still paid for attempts already sent, including the final
+          // failed one. Attach the spend so GroupEngine can charge it; otherwise a
+          // timeout/401 after two retries made the whole round look free.
+          if (e instanceof ModelErrorClass && !['no-credential', 'configuration', 'cancelled'].includes(e.code)) {
+            const additional = abandonedInputTokens + estimateInputTokens(request);
+            if (additional > 0) {
+              const hint = provider.protocol === 'anthropic-messages' ? 'anthropic' : 'openai';
+              const extra = costOf(request.model, additional, 0, hint, options.price ?? null);
+              e.usage = addUsage(e.usage ?? emptyUsage(), {
+                tokensIn: additional,
+                tokensOut: 0,
+                cost: extra.cost,
+                costEstimated: extra.estimated,
+              });
+            }
+          }
+          throw e;
+        }
         // The request body was sent, so its input tokens are the honest estimate of
         // what a retry costs on top of the eventual answer.
         abandonedInputTokens += estimateInputTokens(request);

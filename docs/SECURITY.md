@@ -153,11 +153,16 @@ attack. Mitigations, all in `src/host/local-auth.ts`:
 
 ## Remote requests
 
-- TLS with a locally generated certificate. The phone separately verifies and
-  stores the computer's Ed25519 public key and fingerprint at pairing; every later
-  handshake must present the same key, so a substituted application identity is
-  rejected. The browser still depends on its own TLS warning for transport trust;
-  the fingerprint comparison is what binds that transport to the intended computer.
+- TLS with a locally generated certificate. The desktop QR is now a scannable
+  `/m#offer=…` URL whose fragment carries the server key, fingerprint and short code.
+  The phone verifies that offer against its own QR, refuses a different page origin,
+  and keeps the per-device Ed25519 key/session in IndexedDB so a refresh is not a new
+  device. Every later handshake must present the same server key.
+  **Residual limit:** a browser cannot authenticate the initial HTML/JS before that
+  page runs. On a hostile LAN, an active TLS man-in-the-middle can still serve a
+  different script; QR pinning helps only when the user actually scans the desktop
+  QR and does not accept a substituted certificate/URL. A fully hostile-network-safe
+  client needs a native app or a real CA certificate.
 - Mutual challenge-response on canonical Ed25519 SPKI public keys before any data moves.
   Desktop and browser validate the same encoding; duplicate live keys and re-pairing a
   revoked key are refused.
@@ -278,9 +283,10 @@ buried in a commit message.
 
 ## Backup and export
 
-`looma:backup.export` writes a plain-JSON archive of all local state. Because that
-archive is the artifact people copy to a USB stick or a cloud drive, its safety is a
-property of the builder, not of a caller remembering to delete a field:
+`looma:backup.export` writes a plain-JSON **export of core state**, not a complete
+restorable backup. It omits tasks, triggers, plugins, MCP servers, worktrees, session
+refs and rate windows (see README). Because the file is often copied to a USB stick or
+a cloud drive, its structural secret handling is a property of the builder:
 
 - `src/host/backup.ts` produces a `BackupProvider` with a fixed field list. Provider
   `headers` are not copied at all — the registry documents their values as "secret
@@ -291,6 +297,10 @@ property of the builder, not of a caller remembering to delete a field:
   (`credentials.key`) are never read by this path. The host does not open them.
 - What was left out is listed in the archive's own `redactions` array and shown in
   the settings card, so a person can see the omission rather than trust it.
+- **Message bodies, skills and memories are exported verbatim and are not scanned for
+  pasted credentials.** A key that a person typed into a chat or memory therefore
+  appears in the export; redaction covers provider configuration, not arbitrary prose.
+  Treat the export as sensitive as the conversation itself.
 - The channel is deliberately **absent from `CHANNEL_CAPABILITY` in
   `secure-gateway.ts`**. A paired phone cannot request the whole dataset; the gateway
   refuses the channel and audits the attempt. `tests/backup.test.ts` asserts the

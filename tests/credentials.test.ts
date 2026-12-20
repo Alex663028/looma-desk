@@ -258,40 +258,59 @@ test('credentials: removing the last provider using a key releases it from disk'
   cleanup();
 });
 
-test('credentials: a key shared by two providers survives removing one of them', async () => {
-  // Both providers share the single `default` ref the interface writes, so a naive
-  // delete would break the survivor's access to its key. This path lives in the
-  // `providerRemove` handler, and it is the one place a refactor could turn
-  // "release when unused" into "release on sight" without any type error.
+test('credentials: one secret cannot be attached to two providers', async () => {
+  // Two providers sharing one ref means whichever key was written last is sent to
+  // both endpoints. Refuse a second attachment at the host boundary.
   const { dir, cleanup } = tempDir();
   const credentialsPath = join(dir, 'credentials.json');
   const h = new AppHost({ dbPath: join(dir, 'state.sqlite'), credentialsPath, secretsCodec: plaintextCodec });
-  await h.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-shared' });
-  const a = await h.dispatch(IPC_CHANNELS.providerAdd, {
+  await h.dispatch(IPC_CHANNELS.credentialSet, { ref: 'key-a', secret: 'sk-a' });
+  await h.dispatch(IPC_CHANNELS.providerAdd, {
+    label: 'A', protocol: 'openai-chat', baseUrl: 'https://a.example.com/v1', credentialRef: 'key-a',
+  });
+  await assert.rejects(
+    () => h.dispatch(IPC_CHANNELS.providerAdd, {
+      label: 'B', protocol: 'openai-chat', baseUrl: 'https://b.example.com/v1', credentialRef: 'key-a',
+    }),
+    /already attached to another provider/,
+  );
+  assert.equal(h.registry.listProviders().length, 1, 'the rejected provider was not left behind');
+  h.close();
+  cleanup();
+});
+
+test('credentials: ambiguous legacy shared refs are detached on restore', async () => {
+  const { dir, cleanup } = tempDir();
+  const dbPath = join(dir, 'state.sqlite');
+  const credentialsPath = join(dir, 'credentials.json');
+  const first = new AppHost({ dbPath, credentialsPath, secretsCodec: plaintextCodec });
+  await first.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-ambiguous' });
+  const a = await first.dispatch(IPC_CHANNELS.providerAdd, {
     label: 'A', protocol: 'openai-chat', baseUrl: 'https://a.example.com/v1', credentialRef: 'default',
   }) as { providerId: string };
-  const b = await h.dispatch(IPC_CHANNELS.providerAdd, {
-    label: 'B', protocol: 'openai-chat', baseUrl: 'https://b.example.com/v1', credentialRef: 'default',
-  }) as { providerId: string };
+  const legacyProvider = first.registry.getProvider(a.providerId);
+  // Simulate a database written by the old shared-ref build, bypassing the new
+  // admission check to reproduce the migration input exactly.
+  first.db.put('providers', 'prov-legacy-b', {
+    ...legacyProvider,
+    id: 'prov-legacy-b',
+    label: 'B',
+    baseUrl: 'https://b.example.com/v1',
+  }, { kind: 'provider' });
+  first.close();
 
-  const removed = await h.dispatch(IPC_CHANNELS.providerRemove, { providerId: a.providerId }) as {
-    releasedCredentialRef?: string | null;
-  };
-  assert.equal(removed.releasedCredentialRef, null, 'a still-used key must not be released');
-  assert.equal(h.credentials.get('default'), 'sk-shared', 'provider B keeps working');
-  // The disk is the part that outlives the session: a memory-only check would pass
-  // even if the store had already erased the entry.
-  const afterFirst = JSON.parse(readFileSync(credentialsPath, 'utf8')) as CredentialsFile;
-  assert.deepEqual(afterFirst.entries, { default: 'sk-shared' }, 'the key is still sealed on disk');
-
-  // Removing the survivor is the last reference, so now the key must go.
-  const second = await h.dispatch(IPC_CHANNELS.providerRemove, { providerId: b.providerId }) as {
-    releasedCredentialRef?: string | null;
-  };
-  assert.equal(second.releasedCredentialRef, 'default', 'the last reference releases the key');
-  const afterSecond = JSON.parse(readFileSync(credentialsPath, 'utf8')) as CredentialsFile;
-  assert.deepEqual(afterSecond.entries, {}, 'nothing is left behind on disk');
-  h.close();
+  const reopened = new AppHost({ dbPath, credentialsPath, secretsCodec: plaintextCodec });
+  reopened.restore();
+  const providers = reopened.registry.listProviders();
+  assert.equal(providers.length, 2);
+  assert.deepEqual(
+    providers.map((p) => p.credentialRef).sort(),
+    providers.map((p) => `provider:${p.id}`).sort(),
+    'each provider gets its own ref',
+  );
+  assert.equal(reopened.credentials.get('default'), null, 'the ambiguous shared value is dropped');
+  assert.equal(reopened.credentials.get(`provider:${providers[0]!.id}`), null, 'keys must be re-entered');
+  reopened.close();
   cleanup();
 });
 

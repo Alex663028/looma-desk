@@ -15,6 +15,7 @@ const ok = (stdout = ''): CommandResult => ({ code: 0, stdout, stderr: '', notFo
 /** A runner that records git argv and answers the four commands the manager uses. */
 class FakeGit implements CommandRunner {
   calls: string[][] = [];
+  envs: (Record<string, string | undefined> | undefined)[] = [];
   repo: string;
   notARepo = false;
   addFails: string | null = null;
@@ -31,8 +32,9 @@ class FakeGit implements CommandRunner {
     this.repo = repo;
   }
 
-  async run(command: string, args: string[]): Promise<CommandResult> {
+  async run(command: string, args: string[], _timeout?: number, env?: Record<string, string | undefined>): Promise<CommandResult> {
     this.calls.push([command, ...args]);
+    this.envs.push(env);
     if (command !== 'git') return { code: 1, stdout: '', stderr: 'not git', notFound: false };
     if (args[2] === 'rev-parse' && args[3] === '--short') return ok(this.head);
     if (args[2] === 'rev-parse') {
@@ -93,6 +95,8 @@ test('worktrees: create runs git and records an isolated path under the root', a
     assert.ok(add.includes('--detach'));
     assert.ok(add.includes(record.path));
     assert.equal(add[add.length - 1], 'HEAD');
+    assert.ok(git.envs.some((env) => env?.GIT_CONFIG_KEY_0 === 'core.fsmonitor'
+      && env.GIT_CONFIG_VALUE_0 === 'false'), 'repository fsmonitor is disabled for every git operation');
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

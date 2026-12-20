@@ -314,6 +314,7 @@ export function TasksPanel({
           <button
             type="button"
             className={`chip${groupFilter === 'all' ? ' chip--on' : ''}`}
+            aria-pressed={groupFilter === 'all'}
             onClick={() => setGroupFilter('all')}
           >
             {t('common.all')} ({tasks.length})
@@ -325,6 +326,7 @@ export function TasksPanel({
                 key={group.id}
                 type="button"
                 className={`chip${groupFilter === group.id ? ' chip--on' : ''}`}
+                aria-pressed={groupFilter === group.id}
                 onClick={() => setGroupFilter(group.id)}
               >
                 {group.title} ({n})
@@ -336,6 +338,7 @@ export function TasksPanel({
           <button
             type="button"
             className={`chip${statusFilter === 'all' ? ' chip--on' : ''}`}
+            aria-pressed={statusFilter === 'all'}
             onClick={() => setStatusFilter('all')}
           >
             {t('tasks.filterAll')}
@@ -345,6 +348,7 @@ export function TasksPanel({
               key={status}
               type="button"
               className={`chip${statusFilter === status ? ' chip--on' : ''}`}
+              aria-pressed={statusFilter === status}
               onClick={() => setStatusFilter(status)}
             >
               {t(`tasks.status.${status}`)}
@@ -646,6 +650,7 @@ export function TasksPanel({
                         key={dep.id}
                         type="button"
                         className={`chip${on ? ' chip--on' : ''}`}
+                        aria-pressed={on}
                         onClick={() => toggleDepends(dep.id)}
                       >
                         {dep.title}

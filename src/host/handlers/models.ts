@@ -72,6 +72,14 @@ export const modelHandlers: HandlerTable = {
     const protocol = requireString(p, 'protocol');
     const baseUrl = requireString(p, 'baseUrl');
     const credentialRef = optionalNullableString(p, 'credentialRef');
+    // One saved secret may belong to one provider only. The old renderer wrote every
+    // provider to the same `default` reference; a second provider then reused the
+    // first provider's key. Reject that at the host boundary, where every caller goes.
+    if (credentialRef && h.registry.listProviders().some((provider) => provider.credentialRef === credentialRef)) {
+      throw new ChannelPayloadError(
+        'That credential is already attached to another provider; save a separate key for this provider',
+      );
+    }
     const local = optionalBoolean(p, 'local');
     const created = h.registry.addProvider({
       label,

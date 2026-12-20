@@ -109,6 +109,20 @@ export class ModelRegistry {
     return p;
   }
 
+  /**
+   * Moves a provider to a different credential reference.
+   *
+   * A provider's credential belongs to that endpoint. Sharing one reference between
+   * two providers means whichever key was written last is sent to both, so the host
+   * refuses that at admission and uses this method only for migrating legacy rows.
+   */
+  setCredentialRef(id: Identifier, credentialRef: string | null): ProviderConfig {
+    const provider = this.getProvider(id);
+    const next = { ...provider, credentialRef };
+    this.providers.set(id, next);
+    return next;
+  }
+
   listProviders(): ProviderConfig[] {
     return [...this.providers.values()];
   }

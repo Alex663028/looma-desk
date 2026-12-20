@@ -26,7 +26,8 @@ import { fileURLToPath } from 'node:url';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const requireFromHere = createRequire(import.meta.url);
 
-export const EXPECTED_RAIL_COUNT = 9;
+// Conversations, Agents, Tasks, Store, Models, Skills, Memory, MCP, Remote, Usage, Settings.
+export const EXPECTED_RAIL_COUNT = 11;
 export const EXPECTED_TITLE = 'Looma Desk';
 
 const TARGET_PREFIX_RE = /^http:\/\/127\.0\.0\.1(?::\d+)?\//;

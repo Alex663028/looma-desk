@@ -62,7 +62,7 @@ test('store: refresh defaults to the first group, preserves a selection and degr
 
   await store.refresh();
   assert.equal(store.state.ready, true);
-  assert.equal(store.state.error, null, 'a missing optional list must not fail the page');
+  assert.equal(store.state.error, t('common.partialRefresh'), 'a missing optional list is reported, not hidden');
   assert.equal(store.state.selectedGroupId, 'g2', 'no prior selection defaults to the first group');
   assert.equal(store.state.messagesByGroup.g2?.length, 1);
   assert.equal(store.state.messagesByGroup.g3?.length, 1);
@@ -105,7 +105,7 @@ test('store: subscriptions fire on set and stop after unsubscribe', () => {
   assert.equal(notifications, 1, 'an unsubscribed listener must not be called');
 });
 
-test('store: runRound sets busy, polls activity, and clears the live preview only for its own group', async () => {
+test('store: runRound sets roundBusy without locking unrelated forms, polls activity, and clears the live preview only for its own group', async () => {
   let releaseRound!: (value: unknown) => void;
   const { store } = makeStore({
     [IPC_CHANNELS.agentActivity]: () => ({ active: ['a1'] }),
@@ -118,15 +118,19 @@ test('store: runRound sets busy, polls activity, and clears the live preview onl
   });
 
   const pending = store.runRound('g1', 'e1', 'hello');
-  assert.equal(store.state.busy, true, 'busy is set before the host call returns');
-  await tick();
-  assert.deepEqual(store.state.activeAgentIds, ['a1'], 'activity is polled while the round runs');
-
-  releaseRound({ reason: 'completed', detail: null, failovers: 1, servedBy: { providerId: 'p1', model: 'm1' } });
+  try {
+    assert.equal(store.state.roundBusy, true, 'roundBusy is set before the host call returns');
+    assert.equal(store.state.busy, false, 'a long round does not lock model/agent/skill forms');
+    await tick();
+    assert.deepEqual(store.state.activeAgentIds, ['a1'], 'activity is polled while the round runs');
+  } finally {
+    releaseRound({ reason: 'completed', detail: null, failovers: 1, servedBy: { providerId: 'p1', model: 'm1' } });
+  }
   const outcome = await pending;
 
   assert.deepEqual(outcome, { reason: 'completed', detail: null, failovers: 1, servedBy: { providerId: 'p1', model: 'm1' } });
   assert.equal(refreshes, 1);
+  assert.equal(store.state.roundBusy, false);
   assert.equal(store.state.busy, false);
   assert.deepEqual(store.state.activeAgentIds, [], 'activity is cleared when the round settles');
   assert.equal(store.state.liveByGroup.g1, undefined, 'the committed reply replaces the preview');

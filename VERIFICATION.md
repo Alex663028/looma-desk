@@ -14,6 +14,35 @@ version they ran on.
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
 
+## 2026-12-20 — repair pass: credentials, budget routes, wiring, reliability and UI gate
+
+- Per-provider credential isolation: the add form uses a fresh draft ref, the host refuses a
+  shared ref, and legacy shared refs are detached on restore (ambiguous secrets re-entered).
+- Remote pairing hardening: the QR is now a scannable `/m#offer=…` URL; the phone verifies
+  the QR-supplied server key/fingerprint/origin, persists its WebCrypto key and session in
+  IndexedDB, and refreshes no longer become a new device.
+- Budget preflight reserves worst-case primary/fallback/retry attempts; unknown plugin or
+  fallback pricing fails closed under `maxCost`; failed attempts attach spend for accounting.
+- Skills now have host bind/unbind/enable/remove channels, persist bindings, pass group scope,
+  and are injected on the next real round. Agent CRUD/import-export and group policy/context
+  update are exposed through the host and UI.
+- MCP tools are advertised to the model, executed through a bounded tool loop, and blocked
+  after side effects from silently failing over. Task dispatch→run, in-flight replay,
+  webhook busy/idempotency, trigger restore slots, session refs, restore idempotency,
+  audit target bounds, install-script env scrubbing and git fsmonitor overrides are fixed.
+- Export wording/filename now states it is not a restorable backup; HTML/CDP and CI action
+  pins/pnpm version alignment are updated. Release artifact files were not republished by
+  this source repair pass.
+
+| Check | Command | Result |
+|---|---|---|
+| Behaviour suite | `pnpm test` | **PASS — 1057 tests, 1057 passed** (includes new `tests/repairs.test.ts`) |
+| Coverage | `pnpm run test:coverage` | **PASS** — all files 95.01% lines / 84.58% branches / 92.25% functions |
+| Quality gate | `pnpm run quality:all` | **PASS** — 348 files, 0 debt, compliance 345, docs 16 |
+| Source gate | `pnpm run verify` | **PASS** |
+| Hidden renderer CDP | `pnpm run verify:cdp` | **PASS** — 11 rail items, navigation 会话→设置, 0 console errors |
+| Bundle | `pnpm run verify:bundle` | **PASS** — rebuilt renderer/main bundles |
+
 ## 2026-12-20 — polish pass: central HostError classification, zero quality debt, channel tests (0.5.2)
 
 - `HostError` moved to `src/host/host-error.ts` and added to `isKnownRequestError`, so

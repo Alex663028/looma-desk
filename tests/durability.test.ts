@@ -80,7 +80,7 @@ test('durability: a full round is durable per mutation', async () => {
   const replay = await h2.dispatch(IPC_CHANNELS.groupRunRound, {
     groupId: g.id, eventId: 'e1', body: 'Go',
   }) as { messages: unknown[] };
-  assert.equal(replay.messages.length, 1);
+  assert.equal(replay.messages.length, 4, 'a replay returns the committed human prompt and agent replies');
   assert.equal(h2.engine.history(g.id).length, 4);
   h2.close();
   cleanup();

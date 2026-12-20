@@ -4,7 +4,7 @@
 // and the same parsing can be exercised directly.
 import { costOf, type PriceEntry } from './pricing.ts';
 import { estimateTokens } from '../util.ts';
-import type { ChatRequest, ChatResponse, ChatUsage, ProviderConfig } from './types.ts';
+import type { ChatRequest, ChatResponse, ChatToolCall, ChatUsage, ProviderConfig } from './types.ts';
 import { ModelError as ModelErrorClass } from './types.ts';
 
 /**
@@ -78,7 +78,16 @@ export function parseOpenAiResponse(
   price?: PriceEntry | null,
 ): ChatResponse {
   const j = json as {
-    choices?: { message?: { content?: string | null }; finish_reason?: string }[];
+    choices?: {
+      message?: {
+        content?: string | null;
+        tool_calls?: {
+          id?: unknown; type?: unknown;
+          function?: { name?: unknown; arguments?: unknown };
+        }[];
+      };
+      finish_reason?: string;
+    }[];
     usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
     model?: string;
     error?: { message?: string };
@@ -89,7 +98,22 @@ export function parseOpenAiResponse(
   const choice = j?.choices?.[0];
   if (!choice) throw new ModelErrorClass('bad-response', `${provider.label} returned no choices`, false);
   const text = choice.message?.content ?? '';
-  if (!text) throw new ModelErrorClass('bad-response', `${provider.label} returned an empty message`, false);
+  const toolCalls: ChatToolCall[] = [];
+  for (const call of choice.message?.tool_calls ?? []) {
+    const name = call?.function?.name;
+    if (typeof name !== 'string' || !name) {
+      throw new ModelErrorClass('bad-response', `${provider.label} returned a tool call without a name`, false);
+    }
+    const args = call.function?.arguments;
+    toolCalls.push({
+      id: typeof call.id === 'string' && call.id ? call.id : `call-${toolCalls.length + 1}`,
+      name,
+      arguments: typeof args === 'string' ? args : JSON.stringify(args ?? {}),
+    });
+  }
+  if (!text && toolCalls.length === 0) {
+    throw new ModelErrorClass('bad-response', `${provider.label} returned an empty message`, false);
+  }
   if (text.length > MAX_RESPONSE_CHARS) {
     throw new ModelErrorClass(
       'bad-response',
@@ -99,8 +123,9 @@ export function parseOpenAiResponse(
   }
   return {
     text,
+    ...(toolCalls.length > 0 ? { toolCalls } : {}),
     usage: usageFrom(
-      provider, j.model ?? request.model, price, request, text,
+      provider, j.model ?? request.model, price, request, text || JSON.stringify(toolCalls),
       j.usage?.prompt_tokens, j.usage?.completion_tokens,
     ),
     finishReason: choice.finish_reason ?? null,
@@ -116,7 +141,7 @@ export function parseAnthropicResponse(
   price?: PriceEntry | null,
 ): ChatResponse {
   const j = json as {
-    content?: { type: string; text?: string }[];
+    content?: { type: string; text?: string; id?: string; name?: string; input?: unknown }[];
     usage?: { input_tokens?: number; output_tokens?: number };
     stop_reason?: string;
     model?: string;
@@ -127,7 +152,18 @@ export function parseAnthropicResponse(
   }
   const blocks = j?.content ?? [];
   const text = blocks.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('');
-  if (!text) throw new ModelErrorClass('bad-response', `${provider.label} returned no text content`, false);
+  const toolCalls: ChatToolCall[] = [];
+  for (const block of blocks) {
+    if (block.type !== 'tool_use' || typeof block.name !== 'string' || !block.name) continue;
+    toolCalls.push({
+      id: typeof block.id === 'string' && block.id ? block.id : `call-${toolCalls.length + 1}`,
+      name: block.name,
+      arguments: JSON.stringify(block.input ?? {}),
+    });
+  }
+  if (!text && toolCalls.length === 0) {
+    throw new ModelErrorClass('bad-response', `${provider.label} returned no text content`, false);
+  }
   if (text.length > MAX_RESPONSE_CHARS) {
     throw new ModelErrorClass(
       'bad-response',
@@ -137,8 +173,9 @@ export function parseAnthropicResponse(
   }
   return {
     text,
+    ...(toolCalls.length > 0 ? { toolCalls } : {}),
     usage: usageFrom(
-      provider, j.model ?? request.model, price, request, text,
+      provider, j.model ?? request.model, price, request, text || JSON.stringify(toolCalls),
       j.usage?.input_tokens, j.usage?.output_tokens,
     ),
     finishReason: j.stop_reason ?? null,

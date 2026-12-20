@@ -6,12 +6,13 @@
 // subscription and the full refresh fan-out. Slices are attached to the prototype
 // below so the public `AppStore` API stays flat for every panel and test.
 import type {
-  Agent, AgentWorktree, Group, Message, Skill, MemoryRecord, TrustedDevice, Identifier,
+  Agent, AgentWorktree, Group, Message, Skill, SkillBinding, MemoryRecord, TrustedDevice, Identifier,
   PluginRecord, PluginBinding, Trigger, RateWindow, McpServerRecord,
   WorkTask, InjectionLog,
 } from '../../contracts/domain.ts';
 import type { UsageSummary } from '../../contracts/ipc.ts';
 import { IPC_CHANNELS } from '../../contracts/ipc.ts';
+import { t } from '../view-model/i18n.ts';
 import {
   INITIAL_STATE,
   type AppState,
@@ -59,6 +60,8 @@ export class AppStore {
   state: AppState = INITIAL_STATE;
   listeners = new Set<() => void>();
   invoke: Invoker;
+  /** Serialises refreshes so an older response can never overwrite a newer snapshot. */
+  private refreshChain: Promise<void> = Promise.resolve();
 
   constructor(invoke: Invoker) {
     this.invoke = invoke;
@@ -76,11 +79,22 @@ export class AppStore {
     for (const fn of this.listeners) fn();
   }
 
-  async refresh(): Promise<void> {
+  refresh(): Promise<void> {
+    const run = this.refreshChain.then(
+      () => this.refreshOnce(),
+      () => this.refreshOnce(),
+    );
+    this.refreshChain = run.catch(() => {});
+    return run;
+  }
+
+  private async refreshOnce(): Promise<void> {
+    let optionalFailed = false;
     try {
       const [
         agents, groups, skills, memories, usage, remote, providers, models, presets,
         devices, worktrees, plugins, triggers, rateWindows, mcpServers, taskRows, injectionRows,
+        skillBindingRows,
       ] = await Promise.all([
         this.invoke(IPC_CHANNELS.agentList, undefined),
         this.invoke(IPC_CHANNELS.groupList, undefined),
@@ -95,29 +109,36 @@ export class AppStore {
         // off the remote surface. Without it the Remote pane could never show a
         // paired device, and revoking one was impossible from the interface.
         this.invoke(IPC_CHANNELS.remoteDevices, undefined)
-          .then((r) => (r as { devices?: TrustedDevice[] } | undefined) ?? { devices: [] })
-          .catch(() => ({ devices: [] })),
+          .then((r) => (r as { devices?: TrustedDevice[] } | undefined) ?? { devices: this.state.devices })
+          .catch(() => { optionalFailed = true; return { devices: this.state.devices }; }),
         this.invoke(IPC_CHANNELS.worktreeList, undefined),
         this.invoke(IPC_CHANNELS.pluginList, undefined),
         this.invoke(IPC_CHANNELS.triggerList, undefined),
         // A host that cannot answer this leaves the rest of the page standing: a missing
         // window list is not a reason to blank the interface. Read-only either way.
         this.invoke(IPC_CHANNELS.modelRateWindows, undefined)
-          .then((r) => (r as { windows?: RateWindow[] } | undefined) ?? { windows: [] })
-          .catch(() => ({ windows: [] as RateWindow[] })),
+          .then((r) => (r as { windows?: RateWindow[]; at?: number } | undefined)
+            ?? { windows: this.state.rateWindows, at: this.state.rateWindowsAt })
+          .catch(() => {
+            optionalFailed = true;
+            return { windows: this.state.rateWindows, at: this.state.rateWindowsAt };
+          }),
         // An optional list, degraded the same way: a host without the MCP channel
         // must not blank a page that has nothing to do with it.
         this.invoke(IPC_CHANNELS.mcpList, undefined)
-          .then((r) => (Array.isArray(r) ? r as McpServerRecord[] : [] as McpServerRecord[]))
-          .catch(() => [] as McpServerRecord[]),
+          .then((r) => (Array.isArray(r) ? r as McpServerRecord[] : this.state.mcpServers))
+          .catch(() => { optionalFailed = true; return this.state.mcpServers; }),
         // Task board and injection history are optional reads too: older hosts and
         // minimal test invokers answer nothing, and the rest of the page must stand.
         this.invoke(IPC_CHANNELS.taskList, undefined)
-          .then((r) => (Array.isArray(r) ? r as WorkTask[] : [] as WorkTask[]))
-          .catch(() => [] as WorkTask[]),
+          .then((r) => (Array.isArray(r) ? r as WorkTask[] : this.state.tasks))
+          .catch(() => { optionalFailed = true; return this.state.tasks; }),
         this.invoke(IPC_CHANNELS.memoryInjections, { limit: 100 })
-          .then((r) => (Array.isArray(r) ? r as InjectionLog[] : [] as InjectionLog[]))
-          .catch(() => [] as InjectionLog[]),
+          .then((r) => (Array.isArray(r) ? r as InjectionLog[] : this.state.memoryInjections))
+          .catch(() => { optionalFailed = true; return this.state.memoryInjections; }),
+        this.invoke(IPC_CHANNELS.skillBindings, undefined)
+          .then((r) => (Array.isArray(r) ? r as SkillBinding[] : this.state.skillBindings))
+          .catch(() => { optionalFailed = true; return this.state.skillBindings; }),
       ]);
       const groupList = groups as Group[];
       const selected = this.state.selectedGroupId ?? groupList[0]?.id ?? null;
@@ -147,11 +168,12 @@ export class AppStore {
       const triggerPayload = Array.isArray(triggers) ? triggers as Trigger[] : [];
       this.set({
         ready: true,
-        error: null,
+        error: optionalFailed ? t('common.partialRefresh') : null,
         agents: agents as Agent[],
         groups: groupList,
         messagesByGroup,
         skills: skills as Skill[],
+        skillBindings: skillBindingRows,
         memories: memories as MemoryRecord[],
         usage: usageSummary.total,
         usageByAgent: usageSummary.byAgent,
@@ -168,8 +190,8 @@ export class AppStore {
         plugins: pluginPayload.plugins ?? [],
         pluginBindings: pluginPayload.bindings ?? [],
         triggers: triggerPayload,
-        mcpServers: Array.isArray(mcpServers) ? mcpServers : [],
-        tasks: taskRows,
+        mcpServers: Array.isArray(mcpServers) ? mcpServers : this.state.mcpServers,
+        tasks: Array.isArray(taskRows) ? taskRows : this.state.tasks,
         memoryInjections: injectionRows,
         rateWindows: Array.isArray((rateWindows as { windows?: RateWindow[] }).windows)
           ? (rateWindows as { windows: RateWindow[] }).windows

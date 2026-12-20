@@ -61,9 +61,16 @@ export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
   IPC_CHANNELS.agentActivity,
   IPC_CHANNELS.agentStatus,
   IPC_CHANNELS.agentCreate,
+  IPC_CHANNELS.agentUpdate,
+  IPC_CHANNELS.agentDuplicate,
+  IPC_CHANNELS.agentArchive,
+  IPC_CHANNELS.agentRemove,
+  IPC_CHANNELS.agentExport,
+  IPC_CHANNELS.agentImport,
   IPC_CHANNELS.agentTransition,
   IPC_CHANNELS.groupList,
   IPC_CHANNELS.groupCreate,
+  IPC_CHANNELS.groupUpdate,
   IPC_CHANNELS.groupHistory,
   IPC_CHANNELS.groupSubmit,
   IPC_CHANNELS.groupRunRound,
@@ -73,6 +80,11 @@ export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
   IPC_CHANNELS.groupStream,
   IPC_CHANNELS.skillList,
   IPC_CHANNELS.skillInstall,
+  IPC_CHANNELS.skillBindings,
+  IPC_CHANNELS.skillBind,
+  IPC_CHANNELS.skillUnbind,
+  IPC_CHANNELS.skillEnable,
+  IPC_CHANNELS.skillRemove,
   IPC_CHANNELS.memoryList,
   IPC_CHANNELS.memoryWrite,
   IPC_CHANNELS.memoryForget,
@@ -421,11 +433,14 @@ export class WebServer {
       return;
     }
     const text = typeof body['text'] === 'string' ? body['text'] : '';
-    const result = await this.host.fireTrigger(triggerId, text.trim() || null);
+    const rawDelivery = req.headers['idempotency-key'] ?? req.headers['x-github-delivery'];
+    const deliveryId = typeof rawDelivery === 'string' ? rawDelivery.trim() : null;
+    const result = await this.host.fireTrigger(triggerId, text.trim() || null, deliveryId);
     if (result.reason === 'busy') {
-      // Accepted but not run: the group already has a round in flight, and the trigger
-      // keeps its slot. 202 says exactly that to a sender that distinguishes them.
-      this.send(res, 202, { ok: true, ran: false, reason: 'a round is already running' });
+      // Do not answer 202 for work that was not queued. A busy webhook is a
+      // retryable refusal: the sender must keep the delivery and try again, rather
+      // than believing the event was accepted and losing it permanently.
+      this.send(res, 503, errorBody(ERROR_CODES.SERVICE_UNAVAILABLE, 'a round is already running', { retryAfterMs: 15_000 }));
       return;
     }
     if (result.reason !== 'completed') {

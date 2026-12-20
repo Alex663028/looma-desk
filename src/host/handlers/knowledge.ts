@@ -5,8 +5,27 @@ import type { Identifier, InjectionLog, MemoryRecord, MemoryScope, UsageEntry } 
 import { MemoryError } from '../../core/recall/memory-service.ts';
 import { addUsage, emptyUsage } from '../../core/util.ts';
 import type { AppHost } from '../app-host.ts';
+import { ChannelPayloadError } from '../channel-policy.ts';
 import { fieldsOf, optionalString, requireString } from './fields.ts';
 import type { HandlerTable } from './registry.ts';
+
+type SkillScope = 'global' | 'agent' | 'group';
+
+function skillBinding(host: AppHost, payload: Record<string, unknown>): {
+  scope: SkillScope; ownerId: string; skillId: string;
+} {
+  const scope = requireString(payload, 'scope');
+  if (scope !== 'global' && scope !== 'agent' && scope !== 'group') {
+    throw new ChannelPayloadError('"scope" must be global, agent or group');
+  }
+  const skillId = requireString(payload, 'skillId');
+  if (!host.skills.get(skillId)) throw new ChannelPayloadError('Unknown skill');
+  if (scope === 'global') return { scope, ownerId: '*', skillId };
+  const ownerId = requireString(payload, 'ownerId');
+  if (scope === 'agent' && !host.roster.get(ownerId)) throw new ChannelPayloadError('Unknown agent');
+  if (scope === 'group' && !host.engine.groups.has(ownerId)) throw new ChannelPayloadError('Unknown group');
+  return { scope, ownerId, skillId };
+}
 
 const MEMORY_INJECTION_PAGE_MAX = 500;
 const MEMORY_INJECTION_PAGE_DEFAULT = 100;
@@ -17,6 +36,34 @@ export const knowledgeHandlers: HandlerTable = {
   [IPC_CHANNELS.skillInstall]: (host, payload) => {
     const p = fieldsOf(payload);
     return (host as AppHost).skills.install(requireString(p, 'document'), optionalString(p, 'source') ?? '');
+  },
+
+  [IPC_CHANNELS.skillBindings]: (host) => (host as AppHost).skills.bindingList(),
+
+  [IPC_CHANNELS.skillBind]: (host, payload) => {
+    const h = host as AppHost;
+    const b = skillBinding(h, fieldsOf(payload));
+    return h.skills.bind(b.scope, b.ownerId, b.skillId);
+  },
+
+  [IPC_CHANNELS.skillUnbind]: (host, payload) => {
+    const h = host as AppHost;
+    const b = skillBinding(h, fieldsOf(payload));
+    return h.skills.unbind(b.scope, b.ownerId, b.skillId);
+  },
+
+  [IPC_CHANNELS.skillEnable]: (host, payload) => {
+    const h = host as AppHost;
+    const p = fieldsOf(payload);
+    const skillId = requireString(p, 'skillId');
+    if (typeof p.enabled !== 'boolean') throw new ChannelPayloadError('"enabled" must be a boolean');
+    return h.skills.setEnabled(skillId, p.enabled);
+  },
+
+  [IPC_CHANNELS.skillRemove]: (host, payload) => {
+    const h = host as AppHost;
+    const skillId = requireString(fieldsOf(payload), 'skillId');
+    return { removed: h.skills.uninstall(skillId) };
   },
 
   [IPC_CHANNELS.memoryList]: (host) => (host as AppHost).memory.list(),

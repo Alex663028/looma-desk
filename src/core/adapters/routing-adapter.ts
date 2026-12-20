@@ -57,6 +57,10 @@ export class RoutingAgentAdapter implements AgentAdapter {
     }
   }
 
+  adapterIdFor(agentId: Identifier): string {
+    return this.forAgent(agentId).id;
+  }
+
   /** Every distinct adapter this router has handed work to. */
   private selectedAdapters(): AgentAdapter[] {
     const seen = new Set<AgentAdapter>([this.fallback]);

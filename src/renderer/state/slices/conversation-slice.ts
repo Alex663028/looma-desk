@@ -60,6 +60,12 @@ export interface ConversationActions {
   /** The last round for the selected conversation, isolated from every other one. */
   lastRoundFor(groupId: Identifier | null): RoundOutcome | null;
   createGroup(title: string, agentIds: Identifier[]): Promise<void>;
+  updateGroup(groupId: Identifier, patch: {
+    title?: string;
+    turnPolicy?: Partial<Group['turnPolicy']>;
+    contextWindow?: Group['contextWindow'];
+    recentLimit?: number;
+  }): Promise<void>;
   runRound(groupId: Identifier, eventId: string, body: string): Promise<RoundOutcome>;
   /**
    * Changes a conversation's budget, then reloads.
@@ -125,8 +131,27 @@ export const conversationActions = {
     }
   },
 
+  async updateGroup(
+    this: AppStore,
+    groupId: Identifier,
+    patch: {
+      title?: string;
+      turnPolicy?: Partial<Group['turnPolicy']>;
+      contextWindow?: Group['contextWindow'];
+      recentLimit?: number;
+    },
+  ): Promise<void> {
+    try {
+      await this.invoke(IPC_CHANNELS.groupUpdate, { groupId, ...patch });
+      await this.refresh();
+    } catch (e) {
+      this.set({ error: e instanceof Error ? e.message : String(e) });
+      throw e;
+    }
+  },
+
   async runRound(this: AppStore, groupId: Identifier, eventId: string, body: string): Promise<RoundOutcome> {
-    this.set({ busy: true, error: null });
+    this.set({ roundBusy: true, error: null });
     // `busy` is conversation-wide and stays true across turns, between speakers
     // and while a stop unwinds. Only the host knows which agent is mid-call, so
     // poll that view for the duration of the round.
@@ -165,7 +190,7 @@ export const conversationActions = {
       // preview would render that answer twice.
       const liveByGroup = { ...this.state.liveByGroup };
       delete liveByGroup[groupId];
-      this.set({ busy: false, activeAgentIds: [], liveByGroup });
+      this.set({ roundBusy: false, activeAgentIds: [], liveByGroup });
     }
   },
 

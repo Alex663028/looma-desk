@@ -1,4 +1,4 @@
-name: Release
+﻿name: Release
 
 # Builds the distributables and publishes them when a version tag is pushed.
 #
@@ -26,17 +26,16 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           # The version written below comes from the tag; a shallow clone would still
           # work, but history makes the generated notes accurate.
           fetch-depth: 0
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
         with:
-          version: 10
-
-      - uses: actions/setup-node@v4
+          version: 11.22.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
           cache: pnpm
@@ -71,6 +70,12 @@ jobs:
         # win-unpacked before electron-builder zips it; GitHub's Windows runners use an
         # ASCII output path (see docs/SIGNING.md for local non-ASCII paths).
         run: pnpm run dist:release
+
+      - name: Hidden-renderer CDP check
+        # The packaging build has just produced dist/renderer. Run the real Electron
+        # navigation gate here as well; release previously called only `verify`,
+        # which deliberately does not inspect build output or run this check.
+        run: pnpm run verify:cdp
 
       # --- code signing -----------------------------------------------------------
       #
@@ -128,7 +133,7 @@ jobs:
 
       - name: Publish release
         if: github.event_name == 'push' || inputs.dry_run == false
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
         with:
           name: Looma Desk ${{ steps.version.outputs.value }}
           draft: false
@@ -140,7 +145,7 @@ jobs:
 
             **These builds are unsigned.** Windows SmartScreen will show
             *"Windows protected your PC"* until the project has a code-signing
-            certificate; choose **More info → Run anyway** after verifying the
+            certificate; choose **More info 鈫?Run anyway** after verifying the
             checksum below. See `docs/SIGNING.md`.
 
             ### Verify the download

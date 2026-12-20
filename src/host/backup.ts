@@ -171,7 +171,7 @@ export function backupFilename(at: number): string {
   const d = new Date(at);
   const pad = (n: number): string => String(n).padStart(2, '0');
   const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-  return `${MODULE_NAME}-backup-${stamp}.json`;
+  return `${MODULE_NAME}-export-${stamp}.json`;
 }
 
 /**

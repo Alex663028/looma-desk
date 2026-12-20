@@ -68,6 +68,21 @@ function deriveLabel(url: string): string {
   }
 }
 
+/**
+ * A credential name scoped to one unfinished provider form.
+ *
+ * The old form wrote every provider under `default`. After the first save the next
+ * provider silently inherited that key and sent it to a different endpoint. A fresh
+ * ref for every add attempt means the host's "one ref, one provider" rule holds even
+ * while the person tries several presets in the same form.
+ */
+function newPendingCredentialRef(): string {
+  const uuid = typeof globalThis.crypto?.randomUUID === 'function'
+    ? globalThis.crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  return `provider-draft:${uuid}`;
+}
+
 export function ModelsPanel({
   providers,
   models,
@@ -131,7 +146,8 @@ export function ModelsPanel({
   const [label, setLabel] = React.useState(initial?.label ?? '');
   const [baseUrl, setBaseUrl] = React.useState(initial?.baseUrl ?? '');
   const [protocol, setProtocol] = React.useState(initial?.protocol ?? 'auto');
-  const credRef = 'default';
+  // Each form session owns a fresh reference. See newPendingCredentialRef().
+  const [credRef, setCredRef] = React.useState(newPendingCredentialRef);
   const [secret, setSecret] = React.useState('');
   const [modelInputs, setModelInputs] = React.useState<Record<string, string>>({});
   const [addingProvider, setAddingProvider] = React.useState<string | null>(null);
@@ -181,12 +197,24 @@ export function ModelsPanel({
   const keyStored = credentialStatus?.refs.includes(credRef) ?? false;
   // A loopback runtime (Ollama, LM Studio) needs no key; anything else does.
   const canFetch = baseUrl.trim().length > 0 && (effectiveLocal || secret.trim().length > 0 || keyStored);
+  const rotateCredential = React.useCallback((): void => {
+    setCredRef(newPendingCredentialRef());
+    setSecret('');
+    setKeyError(null);
+    setDiscovered(null);
+    setSelectedModels(new Set());
+    setDraftTest(null);
+  }, []);
   // Fetching gives a candidate model for the test; typing one also works, so a
   // person can test before (or without) listing.
   const draftTestModel = draftModel.trim() || discovered?.models[0] || '';
   const canTestDraft = canFetch && draftTestModel.length > 0;
 
   function applyPreset(id: string): void {
+    // A key saved for the previous preset must never silently authenticate the new
+    // endpoint. Rotate before the next save/fetch; the old ref stays only for the
+    // provider that was actually added with it.
+    if (keyStored) rotateCredential();
     setPresetId(id);
     setDiscovered(null);
     setSelectedModels(new Set());
@@ -385,6 +413,9 @@ export function ModelsPanel({
         setFormError(result.detail);
         return;
       }
+      // The key ref is now owned by the saved provider. Any further addition from
+      // this panel must start with a fresh ref, never that provider's credential.
+      rotateCredential();
       // A success without an id would leave the selected models unadded and
       // silently lost; treat it as a failure instead of pretending otherwise.
       if (selectedModels.size > 0) {
@@ -564,7 +595,14 @@ export function ModelsPanel({
           <input
             className="input mono"
             value={baseUrl}
-            onChange={(e) => { setBaseUrl(e.target.value); setDiscovered(null); setSelectedModels(new Set()); }}
+            onChange={(e) => {
+              // A stored key belongs to the URL it was saved for. Editing the URL
+              // after saving must not send that key to the newly typed host.
+              if (keyStored) rotateCredential();
+              setBaseUrl(e.target.value);
+              setDiscovered(null);
+              setSelectedModels(new Set());
+            }}
           />
         </Field>
         <Field

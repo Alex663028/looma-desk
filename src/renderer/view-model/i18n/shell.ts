@@ -118,6 +118,7 @@ export const zh = {
   'remote.startFailed': '无法开启远程访问',
   'thread.tool': '工具',
   'common.requestFailed': '请求失败（{status}）',
+  'common.partialRefresh': '部分数据刷新失败，其他内容仍可使用；请稍后重试',
 } as const;
 
 export const en: Record<keyof typeof zh, string> = {
@@ -231,4 +232,5 @@ export const en: Record<keyof typeof zh, string> = {
   'remote.startFailed': 'Remote access could not start',
   'thread.tool': 'tool',
   'common.requestFailed': 'Request failed ({status})',
+  'common.partialRefresh': 'Some data could not be refreshed; the rest is still usable. Try again shortly.',
 };

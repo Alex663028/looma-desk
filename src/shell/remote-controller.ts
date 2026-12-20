@@ -7,7 +7,7 @@
 import { join } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { AppHost, RemoteController } from '../host/app-host.ts';
-import { SecureGateway, buildPairingOffer } from '../host/secure-gateway.ts';
+import { SecureGateway, buildPairingOffer, pairingOfferUrl } from '../host/secure-gateway.ts';
 import { loadOrCreateTls } from '../host/tls-context.ts';
 import { pairingQrSvg } from '../host/qr.ts';
 import { generateIdentity, serializeIdentity, deserializeIdentity } from '../core/remote/device-identity.ts';
@@ -111,7 +111,7 @@ export function createRemoteController(options: DesktopRemoteControllerOptions):
         expiresAt: challenge.expiresAt,
       });
       return {
-        svg: pairingQrSvg(offer, { moduleSize: 6 }),
+        svg: pairingQrSvg(pairingOfferUrl(lanUrl(g), offer), { moduleSize: 6 }),
         code: challenge.code,
         url: lanUrl(g),
         fingerprint: g.publicIdentity().fingerprint,

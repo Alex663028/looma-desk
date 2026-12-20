@@ -58,9 +58,43 @@ test('F2: duplicate eventId is idempotent (no second message, no second inferenc
   const callsAfterFirst = adapter.calls;
   const b = await engine.runRound(group.id, human);
   assert.equal(adapter.calls, callsAfterFirst, 'no extra inference on replay');
-  assert.equal(b.turns, 0);
-  assert.equal(b.messages.length, 1);
+  assert.equal(b.turns, a.turns, 'replay reports the committed round, not a synthetic zero-turn result');
+  assert.deepEqual(b.messages.map((m) => m.id), a.messages.map((m) => m.id));
+  assert.equal(b.replayed, true);
   assert.equal(engine.history(group.id).length, a.messages.length);
+});
+
+test('F2: an in-flight retry joins the original round instead of returning a synthetic completion', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let started!: () => void;
+  const startedP = new Promise<void>((resolve) => { started = resolve; });
+  const adapter: AgentAdapter = {
+    id: 'gated-replay',
+    capabilities: () => ['chat'],
+    async invoke() {
+      started();
+      await gate;
+      return {
+        body: 'the real answer',
+        usage: { tokensIn: 2, tokensOut: 2, cost: 0, costEstimated: true },
+        blocked: false,
+      };
+    },
+    cancel() {},
+  };
+  const engine = new GroupEngine({ adapter });
+  const group = engine.createGroup({ title: 'replay', agentIds: ['a', 'b'], budget: { maxTurns: 1 } });
+  const first = engine.runRound(group.id, human);
+  await startedP;
+  const second = engine.runRound(group.id, human);
+  release();
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a.stopReason, 'turn-limit');
+  assert.equal(b.stopReason, a.stopReason);
+  assert.equal(b.replayed, true);
+  assert.equal(b.turns, a.turns);
+  assert.deepEqual(b.messages.map((m) => m.id), a.messages.map((m) => m.id));
 });
 
 test('F2: tiny token cap stops the round before another inference', async () => {

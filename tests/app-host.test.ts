@@ -123,9 +123,10 @@ test('M2: save → close → reopen → restore keeps state', async () => {
   // Idempotency keys survive restore.
   const replay = await h2.dispatch(IPC_CHANNELS.groupRunRound, {
     groupId: g.id, eventId: 'e1', body: 'different',
-  }) as { messages: unknown[]; reason: string };
-  assert.equal(replay.messages.length, 1);
+  }) as { messages: unknown[]; reason: string; replayed?: boolean };
+  assert.equal(replay.messages.length, 4, 'the restored replay returns the original human prompt and replies');
   assert.equal(replay.reason, 'completed');
+  assert.equal(replay.replayed, true);
   h2.close();
   rmSync(path, { force: true });
 });

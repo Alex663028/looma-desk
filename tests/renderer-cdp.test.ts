@@ -25,7 +25,10 @@ function goodObservation(): CdpObservation {
     hasApp: true,
     hasMainBody: true,
     railCount: EXPECTED_RAIL_COUNT,
-    railLabels: ['Conversations', 'Agents', 'Store', 'Models', 'Skills', 'Memory', 'Remote', 'Usage', 'Settings'],
+    railLabels: [
+      'Conversations', 'Agents', 'Tasks', 'Store', 'Models', 'Skills', 'Memory',
+      'MCP tools', 'Remote', 'Usage', 'Settings',
+    ],
     loading: false,
     initialTitle: 'Conversations',
     initialActiveIndex: 0,

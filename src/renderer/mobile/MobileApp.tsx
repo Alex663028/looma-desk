@@ -22,6 +22,8 @@ import {
 import {
   classifyMobileRefreshFailure, isCapabilityRefusal, isSessionFailure, MobileRequestError,
 } from './mobile-session.ts';
+import { loadPhoneState, savePhoneState } from './phone-storage.ts';
+import { readPairingOffer } from './pairing-offer.ts';
 
 type Phase = 'checking' | 'unsupported' | 'pair' | 'connecting' | 'ready' | 'error';
 
@@ -75,14 +77,43 @@ export function MobileApp(): React.ReactElement {
   React.useEffect(() => {
     void (async () => {
       try {
-        const id = await createIdentity();
-        setIdentity(id);
+        const stored = await loadPhoneState();
+        let offer = null;
         try {
-          setServerIdentity(await fetchServerIdentity());
+          offer = await readPairingOffer();
         } catch (e) {
-          // The identity is shown for human comparison before pairing. Without it
-          // there is nothing to compare, so pairing stays disabled until a retry.
+          // A QR that names a different key/origin must not be silently ignored;
+          // falling back to "whatever /identity says" would recreate the MITM hole.
           setError(e instanceof Error ? e.message : String(e));
+          setPhase('error');
+          return;
+        }
+        const id = stored?.identity ?? await createIdentity();
+        setIdentity(id);
+        if (offer) {
+          setServerIdentity({ publicKey: offer.serverKey, fingerprint: offer.fingerprint });
+          setCode(offer.code);
+        }
+        const samePinnedServer = stored?.session
+          && (!offer || stored.session.serverPublicKey === offer.serverKey);
+        if (stored?.session && samePinnedServer) {
+          setSession(stored.session);
+          setServerIdentity({
+            publicKey: stored.session.serverPublicKey,
+            fingerprint: stored.session.serverFingerprint,
+          });
+          setPhase('ready');
+          await refresh(stored.session.deviceId, stored.session.token);
+          return;
+        }
+        if (!offer) {
+          try {
+            setServerIdentity(await fetchServerIdentity());
+          } catch (e) {
+            // The identity is shown for human comparison before pairing. Without it
+            // there is nothing to compare, so pairing stays disabled until a retry.
+            setError(e instanceof Error ? e.message : String(e));
+          }
         }
         setPhase('pair');
       } catch (e) {
@@ -91,6 +122,11 @@ export function MobileApp(): React.ReactElement {
       }
     })();
   }, []);
+
+  React.useEffect(() => {
+    if (!identity) return;
+    void savePhoneState({ identity, session });
+  }, [identity, session]);
 
   const sessionExpired = session !== null && session.expiresAt <= Date.now();
   const needsReauth = sessionExpired || sessionInvalid;

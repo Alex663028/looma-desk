@@ -55,7 +55,7 @@ import { newId, now } from '../core/util.ts';
 import { exportHostBackup } from './backup-export.ts';
 import { readCredentialsFile, writeCredentialsFile } from './credential-file.ts';
 import { TriggerScheduler } from './trigger-scheduler.ts';
-import { ChatClient, type RateLimitEvent } from '../core/models/chat-client.ts';
+import { ChatClient, DEFAULT_MAX_RETRIES, type RateLimitEvent } from '../core/models/chat-client.ts';
 import { RateWindowStore } from '../core/models/rate-windows.ts';
 import {
   MemoryCredentialStore, credentialsFileStore, plaintextCodec, type SecretsCodec,
@@ -63,7 +63,7 @@ import {
 import { ModelRegistry } from '../core/models/registry.ts';
 import { ModelAgentAdapter } from '../core/models/model-adapter.ts';
 import { priceForModel } from '../core/models/pricing.ts';
-import type { CredentialStore, ProviderConfig } from '../core/models/types.ts';
+import type { ChatToolCall, ChatToolDefinition, CredentialStore, ProviderConfig } from '../core/models/types.ts';
 import { HostError } from './host-error.ts';
 
 /** Files, directories and persisted settings the host reads or writes. */
@@ -227,6 +227,8 @@ export class AppHost {
   /** save/restore coordinator; kept separate to hold the cross-service table mapping */
   persistence: HostPersistence;
   bindings = new Map<Identifier, AgentModelBinding>();
+  /** Exposed model tool name -> MCP server/tool pair. */
+  private mcpToolRoutes = new Map<string, { serverId: Identifier; tool: string }>();
   /**
    * In-flight adapter calls per agent, refcounted rather than a set.
    * The same agent can be speaking in two groups at once; a set would let the
@@ -315,6 +317,8 @@ export class AppHost {
       // Read at call time, not captured: a window recorded one turn ago must change the
       // next turn's route without rebuilding the adapter.
       coolingFor: (target) => this.rateWindows.coolingAt(target.providerId, target.model, this.clock()),
+      toolsFor: (agentId) => this.toolsForAgent(agentId),
+      callTool: (agentId, call) => this.callAgentTool(agentId, call),
     });
     this.plugins = new PluginRegistry({ clock: this.clock });
     this.mcp = new McpRegistry({ clock: this.clock });
@@ -343,7 +347,10 @@ export class AppHost {
       // `maxCost` cap means the same thing whether the model is cheap or dear.
       priceFor: (agentId) => this.priceForAgent(agentId),
       personaFor: (agentId) => this.roster.get(agentId)?.persona ?? '',
+      nameFor: (agentId) => this.roster.get(agentId)?.displayName ?? agentId,
+      worktreeFor: (agentId) => this.worktrees.list(agentId).at(-1)?.path ?? null,
       outputTokensFor: (agentId) => this.modelAdapter.outputTokensFor(agentId),
+      attemptsFor: (agentId) => this.attemptsForAgent(agentId),
       onAgentActivity: (agentId, active) => this.noteAgentActivity(agentId, active),
       // The agent's own one-line report, kept for its card. Not persisted here: the
       // save path writes it, and a report that arrives mid-round must not force one.
@@ -355,7 +362,8 @@ export class AppHost {
           // A missing tray/notification service is not a conversation failure.
         }
       },
-      skillsFor: (agentId) => this.skills.forAgent(agentId).map((s) => `${s.frontmatter.name}: ${s.body}`),
+      skillsFor: (agentId, groupId) => this.skills.forAgent(agentId, groupId ?? null)
+        .map((s) => `${s.frontmatter.name}: ${s.body}`),
       // The query is the instruction the person just typed. Using the agent id made
       // retrieval score zero against every memory (no keyword overlap), so nothing
       // was ever injected — and the injection audit never had an entry to record.
@@ -433,7 +441,13 @@ export class AppHost {
     if (!group.members.some((m) => m.agentId === owner)) {
       throw new HostError("The owner is not a member of this task's group");
     }
-    const dispatch = this.tasks.dispatch(taskId, owner);
+    // The UI exposes "dispatch" and "run" as separate controls. A task dispatched
+    // by hand has an active attempt already; run must continue that attempt rather
+    // than call dispatch() again and reject itself as already dispatched.
+    const dispatch = task.status === 'dispatched'
+      ? this.tasks.activeDispatch(taskId)
+      : this.tasks.dispatch(taskId, owner);
+    if (!dispatch) throw new HostError('This task has no active dispatch to run');
     const body = task.detail ? `${task.title}\n\n${task.detail}` : task.title;
     let result;
     try {
@@ -472,14 +486,18 @@ export class AppHost {
    * A round already in flight is reported as `busy` rather than thrown; see
    * TriggerScheduler for the failure rules and the state changes.
    */
-  async fireTrigger(triggerId: Identifier, payload: string | null = null): Promise<{
+  async fireTrigger(
+    triggerId: Identifier,
+    payload: string | null = null,
+    deliveryId: string | null = null,
+  ): Promise<{
     trigger: Trigger;
     /** `completed`, the engine's own stop reason, `busy`, or `failed` */
     reason: string;
     detail: string | null;
     messages: Message[];
   }> {
-    return this.triggerScheduler.fire(triggerId, payload);
+    return this.triggerScheduler.fire(triggerId, payload, deliveryId);
   }
 
   /** Fires every trigger whose slot has come due; see TriggerScheduler.tick(). */
@@ -541,17 +559,136 @@ export class AppHost {
    * An unlisted model on a provider marked local is free, not "unknown".
    */
   priceForAgent(agentId: Identifier): { input: number; output: number } | null {
+    // The routers choose plugins before model bindings. A plugin has no declared
+    // price in this build, so a configured cost cap must treat it as unknown and
+    // fail closed rather than inheriting the offline mock's zero price.
+    if (this.plugins.adapterFor(agentId)) return null;
     const binding = this.bindings.get(agentId);
     if (!binding) return { ...MOCK_PRICE };
-    const info = this.registry.findModel(binding.providerId, binding.model);
+    const targets = [binding, ...(binding.fallback ? [binding.fallback] : [])];
+    let worst: { input: number; output: number } | null = null;
     try {
-      const provider = this.registry.getProvider(binding.providerId);
-      return priceForModel(binding.model, provider, info);
+      for (const target of targets) {
+        const info = this.registry.findModel(target.providerId, target.model);
+        const provider = this.registry.getProvider(target.providerId);
+        const price = priceForModel(target.model, provider, info);
+        // Any reachable target with unknown price makes the cap unenforceable.
+        if (price === null) return null;
+        worst = worst
+          ? { input: Math.max(worst.input, price.input), output: Math.max(worst.output, price.output) }
+          : { ...price };
+      }
+      return worst;
     } catch {
       // A binding can briefly outlive a removed provider; keep the engine's
       // fail-closed behaviour rather than treating a missing provider as free.
       return null;
     }
+  }
+
+  /** A model-visible, provider-safe name for one MCP tool. */
+  private exposedToolName(serverId: Identifier, tool: string): string {
+    const safe = (value: string, max: number): string =>
+      value.replace(/[^A-Za-z0-9_-]/g, '_').replace(/^_+|_+$/g, '').slice(0, max) || 'tool';
+    const base = `mcp_${safe(serverId, 20)}_${safe(tool, 32)}`.slice(0, 64);
+    let candidate = base;
+    const sameRoute = (name: string): boolean => {
+      const route = this.mcpToolRoutes.get(name);
+      return route?.serverId === serverId && route.tool === tool;
+    };
+    for (let n = 2; this.mcpToolRoutes.has(candidate) && !sameRoute(candidate); n += 1) {
+      const suffix = `_${n}`;
+      candidate = `${base.slice(0, 64 - suffix.length)}${suffix}`;
+      if (n > 100) break;
+    }
+    return candidate;
+  }
+
+  /**
+   * Tools an agent can call this turn, from every enabled MCP server.
+   *
+   * The model receives sanitized, unique names while the host keeps the mapping back
+   * to the server/tool. Tools the agent's allowed/denied sets exclude are not even
+   * advertised, so the model cannot discover them accidentally.
+   */
+  async toolsForAgent(agentId: Identifier): Promise<ChatToolDefinition[]> {
+    const agent = this.roster.get(agentId);
+    const allowed = new Set(agent?.tools.allowed ?? []);
+    const denied = new Set(agent?.tools.denied ?? []);
+    const tools: ChatToolDefinition[] = [];
+    for (const server of this.mcp.list()) {
+      if (!server.enabled) continue;
+      let listed = this.mcp.cachedTools(server.serverId);
+      if (listed === null) {
+        try {
+          listed = await this.mcp.tools(server.serverId);
+        } catch (e) {
+          this.recordError(`mcp tools for ${server.serverId} failed: ${e instanceof Error ? e.message : String(e)}`);
+          continue;
+        }
+      }
+      for (const tool of listed) {
+        const reference = `${server.serverId}/${tool.name}`;
+        const exposed = this.exposedToolName(server.serverId, tool.name);
+        const selectors = [reference, tool.name, exposed];
+        if (denied.has(reference) || denied.has(tool.name) || denied.has(exposed)) continue;
+        if (allowed.size > 0 && !selectors.some((name) => allowed.has(name))) continue;
+        this.mcpToolRoutes.set(exposed, { serverId: server.serverId, tool: tool.name });
+        tools.push({
+          name: exposed,
+          description: (tool.description || `${tool.name} on ${server.name}`).slice(0, 1024),
+          inputSchema: tool.inputSchema && typeof tool.inputSchema === 'object'
+            ? tool.inputSchema
+            : { type: 'object', properties: {} },
+        });
+      }
+    }
+    return tools.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** Executes a model tool call through the MCP registry. */
+  async callAgentTool(
+    agentId: Identifier,
+    call: ChatToolCall,
+    signal?: AbortSignal,
+  ): Promise<{ text: string; isError: boolean }> {
+    const agent = this.roster.get(agentId);
+    if (!agent) throw new HostError('Unknown agent');
+    const route = this.mcpToolRoutes.get(call.name);
+    if (!route) throw new HostError(`Unknown tool: ${call.name}`);
+    // The route map is shared across agents; re-check this agent's allow/deny set
+    // at execution time so a model cannot call a tool another agent was allowed
+    // merely by naming it.
+    const reference = `${route.serverId}/${route.tool}`;
+    const selectors = [reference, route.tool, call.name];
+    if (selectors.some((name) => agent.tools.denied.includes(name))) {
+      throw new HostError('This agent is not allowed to call that tool');
+    }
+    if (agent.tools.allowed.length > 0 && !selectors.some((name) => agent.tools.allowed.includes(name))) {
+      throw new HostError('This agent is not allowed to call that tool');
+    }
+    if (signal?.aborted) throw new HostError('The turn was cancelled');
+    let args: Record<string, unknown> = {};
+    if (call.arguments.trim()) {
+      const parsed: unknown = JSON.parse(call.arguments);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new HostError('Tool arguments must be a JSON object');
+      }
+      args = parsed as Record<string, unknown>;
+    }
+    const result = await this.mcp.call(route.serverId, route.tool, args);
+    return { text: result.text, isError: result.isError };
+  }
+
+  /** Worst-case input-bearing attempts reserved by the budget preflight. */
+  attemptsForAgent(agentId: Identifier): number {
+    if (this.plugins.adapterFor(agentId)) return 1;
+    const binding = this.bindings.get(agentId);
+    if (!binding) return 1;
+    const targets = binding.fallback ? 2 : 1;
+    // Each ChatClient call may retry up to DEFAULT_MAX_RETRIES times. A primary
+    // failure can therefore be followed by a full fallback retry sequence.
+    return targets * (DEFAULT_MAX_RETRIES + 1);
   }
 
   // Explicit desktop action: generate pairing material for the phone to scan.

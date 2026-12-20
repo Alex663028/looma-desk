@@ -138,10 +138,11 @@ export class PluginAgentAdapter implements AgentAdapter {
       remainingTokens: request.remainingTokens,
       sessionRef: request.sessionRef ?? null,
       taskId: request.taskId ?? null,
+      worktreePath: request.worktreePath ?? null,
       promptInContext: request.promptInContext === true,
     };
     const child = this.spawnImpl(this.record.command, this.record.args, {
-      cwd: this.record.workdir ?? tmpdir(),
+      cwd: request.worktreePath ?? this.record.workdir ?? tmpdir(),
       env: pluginEnvironment(process.env, this.extraEnv),
       shell: false,
       windowsHide: true,

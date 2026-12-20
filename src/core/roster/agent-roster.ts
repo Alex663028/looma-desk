@@ -76,8 +76,14 @@ export class AgentRoster {
     patch: Partial<Pick<Agent, 'displayName' | 'persona' | 'model' | 'tools' | 'skills' | 'memoryScope' | 'budgetLimit' | 'avatarRef'>>,
   ): Agent {
     const agent = this.require(id);
-    const next: Agent = { ...agent, ...patch, updatedAt: now() };
-    if (patch.displayName !== undefined) {
+    const cleanPatch = { ...patch };
+    if (cleanPatch.displayName !== undefined) {
+      const trimmed = cleanPatch.displayName.trim();
+      if (!trimmed) throw new RosterError('Agent display name is required');
+      cleanPatch.displayName = trimmed;
+    }
+    const next: Agent = { ...agent, ...cleanPatch, updatedAt: now() };
+    if (cleanPatch.displayName !== undefined) {
       for (const a of this.agents.values()) {
         if (a.id !== id && a.state !== 'archived' && a.displayName.toLowerCase() === next.displayName.toLowerCase()) {
           throw new RosterError(`Duplicate agent display name: ${next.displayName}`);
@@ -86,6 +92,27 @@ export class AgentRoster {
     }
     this.agents.set(id, next);
     return next;
+  }
+
+  /** Creates a new idle agent with the same configuration and a unique name. */
+  duplicate(id: Identifier): Agent {
+    const source = this.require(id);
+    const taken = new Set([...this.agents.values()]
+      .filter((agent) => agent.state !== 'archived')
+      .map((agent) => agent.displayName.toLowerCase()));
+    const base = `${source.displayName} copy`;
+    let displayName = base;
+    for (let n = 2; taken.has(displayName.toLowerCase()); n += 1) displayName = `${base} ${n}`;
+    return this.create({
+      displayName,
+      persona: source.persona,
+      model: { ...source.model, parameters: { ...source.model.parameters } },
+      ...(source.avatarRef !== null ? { avatarRef: source.avatarRef } : {}),
+      tools: { allowed: [...source.tools.allowed], denied: [...source.tools.denied] },
+      skills: [...source.skills],
+      memoryScope: source.memoryScope,
+      budgetLimit: source.budgetLimit,
+    });
   }
 
   transition(id: Identifier, to: AgentState): Agent {

@@ -37,6 +37,8 @@ function cloneRecord(record: McpServerRecord): McpServerRecord {
 export class McpRegistry {
   private records = new Map<Identifier, McpServerRecord>();
   private sessions = new Map<Identifier, Set<AbortController>>();
+  /** Tool lists are stable per installed manifest; avoid spawning a process every turn. */
+  private toolCache = new Map<Identifier, McpToolInfo[]>();
   private readonly clock: () => number;
   private readonly spawnImpl: McpSpawn | undefined;
   private readonly env: Record<string, string | undefined>;
@@ -75,6 +77,7 @@ export class McpRegistry {
     if (!enabled) this.stop(serverId);
     const next: McpServerRecord = { ...record, enabled, updatedAt: this.clock() };
     this.records.set(serverId, next);
+    if (!enabled) this.toolCache.delete(serverId);
     return cloneRecord(next);
   }
 
@@ -82,13 +85,21 @@ export class McpRegistry {
     if (!this.records.has(serverId)) return { removed: false };
     this.stop(serverId);
     this.records.delete(serverId);
+    this.toolCache.delete(serverId);
     return { removed: true };
   }
 
   /** Lists the tools of an enabled server by opening one short session. */
   async tools(serverId: Identifier): Promise<McpToolInfo[]> {
     const record = this.requireEnabled(serverId);
-    return await this.run(serverId, (config) => listMcpTools(record, config));
+    const list = await this.run(serverId, (config) => listMcpTools(record, config));
+    this.toolCache.set(serverId, list);
+    return list;
+  }
+
+  /** Last `tools/list` answer for a server, or null when it was never read. */
+  cachedTools(serverId: Identifier): McpToolInfo[] | null {
+    return this.toolCache.get(serverId) ?? null;
   }
 
   /** Calls one tool on an enabled server by opening one short session. */
@@ -115,6 +126,7 @@ export class McpRegistry {
   restore(rows: readonly unknown[]): number {
     this.close();
     this.records.clear();
+    this.toolCache.clear();
     let restored = 0;
     for (const row of rows) {
       if (typeof row !== 'object' || row === null) continue;

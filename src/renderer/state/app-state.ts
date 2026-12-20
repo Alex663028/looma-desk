@@ -5,7 +5,7 @@
 // subscription plumbing. Every domain keeps its own state fields here so the public
 // flat `AppState` shape stays unchanged for panels.
 import type {
-  Agent, AgentWorktree, Group, GroupBudget, Message, Skill, MemoryRecord, AuditRecord, TrustedDevice,
+  Agent, AgentWorktree, Group, GroupBudget, Message, Skill, SkillBinding, MemoryRecord, AuditRecord, TrustedDevice,
   Identifier, UsageEntry, AgentModelBinding, WorktreeDiffView, WorktreeStatusView,
   PluginRecord, PluginBinding, Trigger, RateWindow, McpServerRecord, McpToolInfo,
   WorkTask, TaskDispatch, MemoryScope, InjectionLog,
@@ -109,6 +109,8 @@ export interface AgentsState {
    */
   activeAgentIds: Identifier[];
   skills: Skill[];
+  /** global, agent and group bindings that decide which skills are injected. */
+  skillBindings: SkillBinding[];
   /** per-agent git worktrees, as the host persisted them */
   worktrees: AgentWorktree[];
   /** the worktree form's last failure; kept off the page-wide banner */
@@ -151,6 +153,8 @@ export interface ModelsState {
 export interface ConversationState {
   groups: Group[];
   messagesByGroup: Record<Identifier, Message[]>;
+  /** True while a group round is streaming; unrelated forms stay usable. */
+  roundBusy: boolean;
   selectedGroupId: Identifier | null;
   /**
    * The answer a model is producing right now, per running group.
@@ -260,6 +264,7 @@ export const INITIAL_AGENTS_STATE: AgentsState = {
   agents: [],
   activeAgentIds: [],
   skills: [],
+  skillBindings: [],
   worktrees: [],
   worktreeError: null,
   worktreeBusy: false,
@@ -282,6 +287,7 @@ export const INITIAL_MODELS_STATE: ModelsState = {
 export const INITIAL_CONVERSATION_STATE: ConversationState = {
   groups: [],
   messagesByGroup: {},
+  roundBusy: false,
   selectedGroupId: null,
   liveByGroup: {},
   usage: { tokensIn: 0, tokensOut: 0, cost: 0 },

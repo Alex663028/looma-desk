@@ -4,6 +4,7 @@ import type { Identifier } from '../../contracts/domain.ts';
 
 // The binding shape is shared with the host and the renderer, so it lives in the
 // contracts layer and is re-exported here where model code expects it.
+import type { UsageEntry } from '../../contracts/domain.ts';
 export type { AgentModelBinding, ModelTarget } from '../../contracts/domain.ts';
 
 export type WireProtocol = 'openai-chat' | 'anthropic-messages';
@@ -36,9 +37,29 @@ export interface ModelInfo {
   outputPricePerMTok: number | null;
 }
 
+/** One model-requested function call. `arguments` is the provider's JSON text. */
+export interface ChatToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+/** Tool schema advertised to a model; `inputSchema` is JSON Schema. */
+export interface ChatToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
 export interface ChatMessage {
-  role: 'system' | 'user' | 'assistant';
+  role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
+  /** assistant turn that asked for tools */
+  toolCalls?: ChatToolCall[];
+  /** tool-result turn identity */
+  toolCallId?: string;
+  toolName?: string;
+  isError?: boolean;
 }
 
 export interface ChatRequest {
@@ -47,6 +68,7 @@ export interface ChatRequest {
   maxTokens?: number;
   temperature?: number;
   stop?: string[];
+  tools?: ChatToolDefinition[];
 }
 
 export interface ChatUsage {
@@ -63,6 +85,8 @@ export interface ChatResponse {
   finishReason: string | null;
   model: string;
   raw?: unknown;
+  /** tool calls requested instead of (or alongside) a final text answer */
+  toolCalls?: ChatToolCall[];
 }
 
 export class ModelError extends Error {
@@ -79,6 +103,8 @@ export class ModelError extends Error {
    * caller catching a 429 through any layer still sees the provider's own deadline.
    */
   retryAfterMs: number | null;
+  /** Spend already incurred before this failure, so the caller can still charge it. */
+  usage?: UsageEntry;
   constructor(code: ModelError['code'], message: string, retryable = false, retryAfterMs: number | null = null) {
     super(message);
     this.code = code;

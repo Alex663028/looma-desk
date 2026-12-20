@@ -415,6 +415,12 @@ export function App(): React.ReactElement {
                 onClose: () => store.closeWorktree(),
               }}
               onCreate={(n, p) => { void store.createAgent(n, p); }}
+              onUpdate={(id, patch) => store.updateAgent(id, patch)}
+              onDuplicate={(id) => store.duplicateAgent(id)}
+              onArchive={(id) => store.archiveAgent(id)}
+              onRemove={(id) => store.removeAgent(id)}
+              onExport={() => store.exportRoster()}
+              onImport={(document) => store.importRoster(document)}
               onCreateWorktree={(id, path) => { void store.createWorktree(id, path); }}
               onRemoveWorktree={(id) => { void store.removeWorktree(id); }}
               plugins={state.plugins}
@@ -459,7 +465,7 @@ export function App(): React.ReactElement {
               lastRoundByGroup={state.lastRoundByGroup}
               selectedGroupId={state.selectedGroupId}
               now={now}
-              busy={state.busy}
+              busy={state.roundBusy || state.busy}
               activeAgentIds={state.activeAgentIds}
               live={selectSelectedLive(state)}
               onSelect={(id) => { void store.selectGroup(id); }}
@@ -468,6 +474,7 @@ export function App(): React.ReactElement {
               onRetryRound={(gid, body) => store.retryRound(gid, body)}
               onUpdateBudget={(gid, patch) => store.updateBudget(gid, patch)}
               onCreate={(t, ids) => { void store.createGroup(t, ids); }}
+              onUpdateGroup={(gid, patch) => store.updateGroup(gid, patch)}
             />
           ) : pane === 'models' ? (
             <ModelsPanel
@@ -497,9 +504,16 @@ export function App(): React.ReactElement {
           ) : pane === 'skills' ? (
             <SkillsPanel
               skills={state.skills}
+              bindings={state.skillBindings}
+              agents={state.agents}
+              groups={state.groups}
               now={now}
               busy={state.busy}
               onInstall={(doc, src) => store.installSkill(doc, src)}
+              onBind={(scope, ownerId, id) => store.bindSkill(scope, ownerId, id)}
+              onUnbind={(scope, ownerId, id) => store.unbindSkill(scope, ownerId, id)}
+              onSetEnabled={(id, enabled) => store.setSkillEnabled(id, enabled)}
+              onRemove={(id) => store.removeSkill(id)}
             />
           ) : pane === 'memory' ? (
             <MemoryPanel

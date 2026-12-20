@@ -247,6 +247,28 @@ test('task: runTask dispatches the owner, commits the answer and closes the task
   } finally { host.close(); }
 });
 
+test('task: a manual dispatch can be followed by run without being rejected as already dispatched', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'looma-tasks-'));
+  const adapter = new AnsweringAdapter();
+  const host = new AppHost({ dbPath: join(dir, 'state.sqlite'), adapter });
+  try {
+    const a = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'A', persona: '' }) as { id: string };
+    const b = await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'B', persona: '' }) as { id: string };
+    const group = await host.dispatch(IPC_CHANNELS.groupCreate, { title: 'Room', agentIds: [a.id, b.id] }) as { id: string };
+    const task = await host.dispatch(IPC_CHANNELS.taskCreate, {
+      groupId: group.id, title: 'Dispatch then run', ownerAgentId: a.id,
+    }) as { id: string };
+    const dispatched = await host.dispatch(IPC_CHANNELS.taskDispatch, { taskId: task.id, agentId: a.id }) as { id: string };
+    const result = await host.dispatch(IPC_CHANNELS.taskRun, { taskId: task.id }) as {
+      task: { status: string }; dispatch: { id: string; status: string }; messages: unknown[];
+    };
+    assert.equal(result.task.status, 'completed');
+    assert.equal(result.dispatch.id, dispatched.id, 'run continues the existing attempt');
+    assert.equal(result.dispatch.status, 'completed');
+    assert.equal(adapter.calls.length, 1);
+  } finally { host.close(); }
+});
+
 test('task: a provider that refuses the turn leaves the task retryable and records the attempt', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'looma-tasks-'));
   const adapter = new AnsweringAdapter();

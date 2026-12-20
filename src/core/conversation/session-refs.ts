@@ -38,13 +38,16 @@ export class SessionRefStore {
    * make every later turn claim it could resume, and an unbounded one is a way to
    * grow the database from inside a provider response.
    */
-  set(input: { groupId: Identifier; agentId: Identifier; ref: string; messageId: Identifier }): AgentSessionRef {
+  set(input: {
+    groupId: Identifier; agentId: Identifier; ref: string; messageId: Identifier; adapterId?: string;
+  }): AgentSessionRef {
     const ref = typeof input.ref === 'string' ? input.ref.trim() : '';
     if (!ref) throw new SessionRefError('A session ref cannot be empty');
     if (ref.length > MAX_REF_LENGTH) throw new SessionRefError('A session ref is too long to store');
     const record: AgentSessionRef = {
       groupId: input.groupId,
       agentId: input.agentId,
+      ...(typeof input.adapterId === 'string' && input.adapterId ? { adapterId: input.adapterId } : {}),
       ref,
       messageId: input.messageId,
       updatedAt: this.clock(),
@@ -89,6 +92,7 @@ export class SessionRefStore {
       this.refs.set(keyOf(row.groupId, row.agentId), {
         groupId: row.groupId,
         agentId: row.agentId,
+        ...(typeof row.adapterId === 'string' && row.adapterId ? { adapterId: row.adapterId } : {}),
         ref: row.ref,
         messageId: row.messageId,
         updatedAt: typeof row.updatedAt === 'number' ? row.updatedAt : this.clock(),

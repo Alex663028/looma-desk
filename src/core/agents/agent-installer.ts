@@ -153,6 +153,28 @@ export class AgentInstaller {
     return env;
   }
 
+  /**
+   * Environment for a package-manager lifecycle command.
+   *
+   * Installing a CLI executes third-party postinstall scripts. The inherited shell
+   * can contain provider keys, cloud tokens, or the headless credential master key,
+   * so those names are removed and package lifecycle scripts are disabled by default.
+   * A CLI that truly needs a postinstall can still be installed by the person through
+   * their own tools, outside this host's credential environment.
+   */
+  private installEnvironment(plan: ManagerPlan): Record<string, string | undefined> {
+    const env: Record<string, string | undefined> = { ...(this.planEnvironment(plan) ?? {}) };
+    for (const key of Object.keys(this.env)) {
+      if (key.startsWith('LOOMA_') || /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|SESSION_ID)/i.test(key)) {
+        env[key] = undefined;
+      }
+    }
+    env['npm_config_ignore_scripts'] = 'true';
+    env['PNPM_CONFIG_IGNORE_SCRIPTS'] = 'true';
+    env['YARN_IGNORE_SCRIPTS'] = '1';
+    return env;
+  }
+
   /** Removes a manager's pinned global home after an uninstall; see install-cleanup.ts. */
   private cleanupManagedDirs(plan: ManagerPlan): void {
     cleanupManagedDirs(plan, this.runtimeRoot());
@@ -474,7 +496,7 @@ export class AgentInstaller {
     // Global installs share one directory tree. Serialise them all, not just the
     // same package: staging in one prefix can otherwise collide.
     const result = await this.lock.run('global-package-tree', `install ${pkg.id}`, () =>
-      this.runner.run(plan.command, plan.args, 300_000, this.planEnvironment(plan)),
+      this.runner.run(plan.command, plan.args, 300_000, this.installEnvironment(plan)),
     );
     if (result.code !== 0) {
       return {
@@ -522,7 +544,7 @@ export class AgentInstaller {
     });
 
     const result = await this.lock.run('global-package-tree', `remove ${pkg.id}`, () =>
-      this.runner.run(plan.command, plan.args, 120_000, this.planEnvironment(plan)),
+      this.runner.run(plan.command, plan.args, 120_000, this.installEnvironment(plan)),
     );
     if (result.code !== 0) {
       return {

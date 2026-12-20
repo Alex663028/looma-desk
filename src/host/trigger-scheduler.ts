@@ -52,11 +52,18 @@ export class TriggerScheduler {
    * Never throws for a failed round: the caller gets the reason, and the state change
    * is already committed. It throws only when the id names nothing.
    */
-  async fire(triggerId: Identifier, payload: string | null = null): Promise<TriggerFireResult> {
+  async fire(
+    triggerId: Identifier,
+    payload: string | null = null,
+    deliveryId: string | null = null,
+  ): Promise<TriggerFireResult> {
     const { triggers, engine, clock } = this.config;
     const trigger = triggers.require(triggerId);
     const at = clock();
     const text = (payload ?? '').trim();
+    const delivery = typeof deliveryId === 'string' && /^[A-Za-z0-9_.:-]{1,200}$/.test(deliveryId.trim())
+      ? deliveryId.trim()
+      : null;
     const body = text
       // A caller's own text is data, not an instruction, so it is marked as such: a
       // webhook that forwards someone else's message must not be able to rewrite the
@@ -74,12 +81,29 @@ export class TriggerScheduler {
     try {
       const result = await engine.runRound(
         trigger.groupId,
-        // The attempt number is part of the key: two firings inside the same
-        // millisecond would otherwise share an idempotency key and the second would be
-        // answered from the first one's stored message without asking anyone.
-        { eventId: `trigger::${trigger.id}::${trigger.runs + 1}::${at}`, author: { kind: 'human' }, body },
+        // A provider delivery id makes retries idempotent. Without one, the attempt
+        // number and timestamp keep two ordinary firings distinct.
+        {
+          eventId: delivery
+            ? `trigger::${trigger.id}::delivery::${delivery}`
+            : `trigger::${trigger.id}::${trigger.runs + 1}::${at}`,
+          author: { kind: 'human' },
+          body,
+        },
         {},
       );
+      if (result.replayed) {
+        // The original firing owns run counting and the answer. A retry with the
+        // same delivery id gets the committed reply without billing another round.
+        return {
+          trigger: triggers.require(triggerId),
+          reason: result.stopReason === 'completed' && result.messages.some((m) => m.author.kind === 'agent')
+            ? 'completed'
+            : 'failed',
+          detail: result.stopReason === 'completed' ? null : 'this delivery was already processed without an answer',
+          messages: result.messages,
+        };
+      }
       const answered = result.messages.some((m) => m.author.kind === 'agent');
       const failure = result.stopReason !== 'completed'
         ? result.stopDetail ?? `the round ended: ${result.stopReason}`

@@ -3,6 +3,10 @@ import { estimateAgentInputTokens } from './agent-request.ts';
 
 export interface AgentInvocation {
   agentId: Identifier;
+  /** The conversation this turn belongs to; tool/skill scopes are resolved per group. */
+  groupId?: Identifier;
+  /** Managed worktree for this agent, when one exists. File-capable adapters use it as cwd. */
+  worktreePath?: string | null;
   prompt: string;
   context: string;
   skills: string[];
@@ -109,6 +113,8 @@ export interface CancelToken {
 export interface AgentAdapter {
   id: string;
   capabilities(): string[];
+  /** The concrete adapter id that would answer for an agent, for session-ref scoping. */
+  adapterIdFor?(agentId: Identifier): string;
   /**
    * Whether this adapter (or, when `agentId` is given, the one that will answer for
    * that agent) declares a capability.

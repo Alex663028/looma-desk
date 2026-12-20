@@ -1,9 +1,9 @@
 // Browser-side device identity and request signing.
 //
 // The phone must hold its own Ed25519 key and sign every request, so this uses
-// WebCrypto. Key material is kept in memory for the session; persisting it is the
-// job of platform storage (documented as a later step) so a stale key can never be
-// silently reused.
+// WebCrypto. `phone-storage.ts` persists the non-extractable CryptoKey in IndexedDB
+// so a page refresh does not mint a new device identity. Exporting the private key
+// as text is deliberately not supported.
 //
 // The wire format matches src/core/remote/device-identity.ts exactly: base64url of
 // the PKCS8 / SPKI DER encodings, and raw Ed25519 signatures.

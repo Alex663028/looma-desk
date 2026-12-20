@@ -252,6 +252,7 @@ export function MemoryPanel({
                 key={s}
                 type="button"
                 className={`chip${filter === s ? ' chip--on' : ''}`}
+                aria-pressed={filter === s}
                 onClick={() => setFilter(s)}
               >
                 {t(`memory.scope.${s}`)} ({n})
@@ -263,6 +264,7 @@ export function MemoryPanel({
           <button
             type="button"
             className={`chip${stateFilter === 'all' ? ' chip--on' : ''}`}
+            aria-pressed={stateFilter === 'all'}
             onClick={() => setStateFilter('all')}
           >
             {t('common.all')}
@@ -270,6 +272,7 @@ export function MemoryPanel({
           <button
             type="button"
             className={`chip${stateFilter === 'active' ? ' chip--on' : ''}`}
+            aria-pressed={stateFilter === 'active'}
             onClick={() => setStateFilter('active')}
           >
             {t('memory.state.active')}
@@ -277,6 +280,7 @@ export function MemoryPanel({
           <button
             type="button"
             className={`chip${stateFilter === 'expired' ? ' chip--on' : ''}`}
+            aria-pressed={stateFilter === 'expired'}
             onClick={() => setStateFilter('expired')}
           >
             {t('memory.state.expired')}

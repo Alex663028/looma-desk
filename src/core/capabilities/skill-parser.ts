@@ -1,5 +1,5 @@
 import type { SkillFrontmatter } from '../../contracts/domain.ts';
-import { fnv1a } from '../util.ts';
+import { createHash } from 'node:crypto';
 
 export class SkillDocumentError extends Error {
   reason: string;
@@ -103,5 +103,12 @@ export function parseSkillDocument(raw: string): ParsedSkill {
     license: asString(fields['license'] ?? 'UNSPECIFIED', 'license'),
   };
 
-  return { frontmatter, body, contentHash: fnv1a(text) };
+  return {
+    frontmatter,
+    body,
+    // A full cryptographic digest keeps version history useful for integrity, not
+    // just a 32-bit collision-prone change detector. Existing 8-char rows remain
+    // readable; the next content change replaces them with the stronger value.
+    contentHash: createHash('sha256').update(text, 'utf8').digest('hex'),
+  };
 }

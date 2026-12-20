@@ -130,7 +130,7 @@ test('backup: counts describe what was written, and empty means empty', () => {
 test('backup: the filename sorts chronologically and is filesystem-safe', () => {
   const a = backupFilename(new Date(2026, 0, 2, 3, 4, 5).getTime());
   const b = backupFilename(new Date(2026, 11, 31, 23, 59, 59).getTime());
-  assert.equal(a, 'looma-desk-backup-20260102-030405.json');
+  assert.equal(a, 'looma-desk-export-20260102-030405.json');
   assert.ok(a < b, 'lexical order equals chronological order');
   assert.equal(/[:*?"<>|/\\]/.test(a), false, 'no character a filesystem would reject');
 });

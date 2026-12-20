@@ -302,7 +302,12 @@ export class TriggerStore {
       // next future window, which is what `nextSlot` returns for a past base.
       const storedNext = Number(row.nextRunAt);
       const nextRunAt = row.kind === 'interval' && interval !== null
-        ? this.nextSlot(Number.isFinite(storedNext) ? storedNext : at, interval, at)
+        ? (Number.isFinite(storedNext) && storedNext > at
+          // A future slot is still valid: a restart must not add another full period
+          // (the old unconditional nextSlot made daily triggers starve when the app
+          // was restarted every day).
+          ? storedNext
+          : this.nextSlot(Number.isFinite(storedNext) && storedNext > 0 ? storedNext : at, interval, at))
         : null;
       this.triggers.set(row.id, {
         id: row.id,

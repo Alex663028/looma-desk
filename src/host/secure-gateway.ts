@@ -296,6 +296,10 @@ export class SecureGateway {
           this.send(res, 429, errorBody(ERROR_CODES.RATE_LIMITED, verdict.reason, { retryAfterMs: verdict.retryAfterMs }));
           return;
         }
+        // Consume the allowance before the first await. The old check-then-record
+        // gap let concurrent slow requests all pass the five-attempt check and then
+        // run the code comparison concurrently.
+        this.pairLimiter.recordAttempt(clientKey);
         let result: ReturnType<RemoteAccess['completePairing']>;
         try {
           const body = await this.readJson(req) as { code?: unknown; label?: unknown; publicKey?: unknown };
@@ -305,23 +309,22 @@ export class SecureGateway {
             typeof body.publicKey === 'string' ? body.publicKey : '',
           );
         } catch (e) {
-          this.pairLimiter.recordFailure(clientKey);
+          // The attempt was already consumed before reading the body, so a malformed
+          // request or an oversized body cannot be used for a free rate-limit slot.
           // The outer handler owns oversized-body auditing, including its 413
           // response. Recording it here as well would duplicate the security event.
           if (!(e instanceof BodyTooLargeError)) this.audit(context, 'denied', requestErrorDetail(e));
           throw e;
         }
         if (!result.ok || !result.deviceId) {
-          // Every failed attempt counts against the bucket, and a denied pairing is
-          // security-relevant: the audit trail claimed to record every allowed and
-          // denied action, but failures here were only counted in memory.
-          this.pairLimiter.recordFailure(clientKey);
           this.audit(context, 'denied', result.reason);
           this.send(res, 403, errorBody(ERROR_CODES.PAIRING_REJECTED, result.reason));
           return;
         }
         this.pairLimiter.recordSuccess(clientKey);
-        // RemoteAccess records the successful pairing against the new device id.
+        // Pairing and its audit row must be on disk before the phone is told it is
+        // paired. This route bypasses AppHost.dispatch, so it owns that durability.
+        this.host.save();
         this.send(res, 200, { deviceId: result.deviceId });
         return;
       }
@@ -414,6 +417,9 @@ export class SecureGateway {
         this.remote.devices.touch(device.id);
         this.audit({ ...context, deviceId: device.id }, 'allowed', 'session established');
         lastAuditContext = { deviceId: device.id, capability: 'session.handshake', target: 'proof' };
+        // Touch/lastSeen and the allowed handshake audit are state worth keeping even
+        // if no invoke follows before a crash.
+        this.host.save();
         this.send(res, 200, {
           deviceId: device.id,
           sessionToken: token,
@@ -518,6 +524,10 @@ export class SecureGateway {
             outcome: 'denied',
             detail: requestErrorDetail(e),
           });
+          // The allowed row was persisted by dispatch only after success. A failed
+          // dispatch has to correct it on disk too, otherwise a restart resurrects
+          // an "allowed" record for an action that failed.
+          this.host.save();
           throw e;
         }
         return;
@@ -672,6 +682,12 @@ export function buildPairingOffer(input: {
     expiresAt: input.expiresAt,
   };
   return JSON.stringify(offer);
+}
+
+/** The scannable URL form. The JSON offer travels in the fragment, never a log. */
+export function pairingOfferUrl(url: string, offer: string): string {
+  const safe = Buffer.from(offer, 'utf8').toString('base64url');
+  return `${url.replace(/\/+$/, '')}/m#offer=${safe}`;
 }
 
 export function parsePairingOffer(raw: string): PairingOffer {

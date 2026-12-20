@@ -22,7 +22,12 @@ export interface CommandRunner {
    * this call only, so a pnpm/yarn plan can pin its global home without leaking
    * that setting into the next command.
    */
-  run(command: string, args: string[], timeoutMs?: number, env?: Record<string, string>): Promise<CommandResult>;
+  run(
+    command: string,
+    args: string[],
+    timeoutMs?: number,
+    env?: Record<string, string | undefined>,
+  ): Promise<CommandResult>;
 }
 
 /** Keeps captured output under the ceiling execFile's maxBuffer was given. */
@@ -99,14 +104,19 @@ export class ProcessRunner implements CommandRunner {
     command: string,
     args: string[],
     timeoutMs = 30_000,
-    env?: Record<string, string>,
+    env?: Record<string, string | undefined>,
   ): Promise<CommandResult> {
     // Per-plan variables (PNPM_HOME, YARN_GLOBAL_FOLDER) must not mutate the
-    // runner: the next command may belong to a different manager.
-    const childEnv = normalizePathKey(
-      env ? { ...this.env, ...env } : { ...this.env },
-      env ? envValue(env, 'PATH') : undefined,
-    );
+    // runner: the next command may belong to a different manager. An explicit
+    // `undefined` removes an inherited variable; this is how the installer strips
+    // secret-shaped names before running third-party package lifecycle scripts.
+    const merged: Record<string, string | undefined> = { ...this.env };
+    for (const [name, value] of Object.entries(env ?? {})) {
+      const matches = Object.keys(merged).filter((key) => key.toLowerCase() === name.toLowerCase());
+      for (const key of matches) delete merged[key];
+      if (value !== undefined) merged[name] = value;
+    }
+    const childEnv = normalizePathKey(merged, env ? envValue(env, 'PATH') : undefined);
     const executable = this.resolve(command, childEnv);
     // Windows cannot spawn a .cmd/.bat shim directly: execFile of one fails with
     // EINVAL. It goes through cmd.exe instead, which is what typing the name in a

@@ -172,6 +172,8 @@ export interface RoundResult {
    * reply in a group that mixes model-backed and mock agents.
    */
   servedBy?: ModelTarget | null;
+  /** True when this result was served from the already committed event, with no new inference. */
+  replayed?: boolean;
 }
 
 /** One model on one provider: the target a binding or a failover points at. */
@@ -215,6 +217,13 @@ export interface Skill {
   enabled: boolean;
   installedAt: Timestamp;
   versions: SkillVersion[];
+}
+
+/** One scope's skill ids; ownerId is `*` for global and the agent/group id otherwise. */
+export interface SkillBinding {
+  scope: 'global' | 'agent' | 'group';
+  ownerId: Identifier;
+  skillIds: Identifier[];
 }
 
 export type MemoryScope = 'session' | 'long-term' | 'persona' | 'shared';
@@ -433,6 +442,8 @@ export interface AgentStatusLine {
 export interface AgentSessionRef {
   groupId: Identifier;
   agentId: Identifier;
+  /** Which adapter issued the handle; a handle must never be given to a different one. */
+  adapterId?: string;
   /** adapter-owned opaque handle; never parsed here */
   ref: string;
   /** the reply this ref was learned from */
