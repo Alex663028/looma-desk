@@ -130,7 +130,7 @@ function printHelp() {
     'Usage: node scripts/verify-renderer-cdp.mjs [options]',
     '  --exe <path>      packaged executable to launch (default: repository dev build)',
     '  --port <n>        loopback DevTools port (default: an unused port)',
-    '  --timeout <ms>    overall timeout (default: 30000 or LOOMA_CDP_TIMEOUT_MS)',
+    '  --timeout <ms>    overall timeout (default: 45000 or LOOMA_CDP_TIMEOUT_MS)',
     '  --report <path>   write a JSON report',
     '  --keep            keep the temporary data directory',
     '  --help            show this message',
@@ -265,7 +265,7 @@ function connectCdp(wsUrl, timeoutMs) {
   });
 }
 
-async function evaluate(conn, expression, timeoutMs = 5000) {
+async function evaluate(conn, expression, timeoutMs = 12000) {
   const result = await withTimeout(
     conn.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }),
     timeoutMs,
@@ -277,6 +277,20 @@ async function evaluate(conn, expression, timeoutMs = 5000) {
     throw new Error(`renderer evaluate threw: ${text}`);
   }
   return result ? result.result?.value : undefined;
+}
+
+/** Retries an evaluation once: a loaded CI runner can stall a fetch-backed probe. */
+async function evaluateWithRetry(conn, expression, attempts = 2) {
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return await evaluate(conn, expression);
+    } catch (e) {
+      lastError = e;
+      if (attempt < attempts) await sleep(300);
+    }
+  }
+  throw lastError;
 }
 
 const SNAPSHOT_EXPR = `(() => {
@@ -396,7 +410,7 @@ function stopChild(child, graceMs = 1500) {
 export async function runCdpCheck(options = {}) {
   const root = options.root ? resolve(options.root) : ROOT;
   const log = typeof options.log === 'function' ? options.log : (line) => console.log(line);
-  const timeoutMs = options.timeoutMs ?? 30000;
+  const timeoutMs = options.timeoutMs ?? 45000;
   const startedAt = Date.now();
   const result = { ok: false, durationMs: 0, failures: [], observation: null, target: null, stdoutTail: '', stderrTail: '' };
   let child = null;
@@ -540,8 +554,8 @@ export async function runCdpCheck(options = {}) {
       log(`[cdp] navigation "${snapshot.initialTitle}" -> "${after.clickedTitle}" (active=${after.activeIndex})`);
     }
 
-    const health = await evaluate(conn, HEALTH_EXPR);
-    const api = await evaluate(conn, AUTH_INVOKE_EXPR);
+    const health = await evaluateWithRetry(conn, HEALTH_EXPR);
+    const api = await evaluateWithRetry(conn, AUTH_INVOKE_EXPR);
     log(`[cdp] health=${health && health.ok ? 'ok' : 'FAIL'} authenticated-invoke=${api && api.ok ? 'ok' : 'FAIL'}`);
 
     // Let late console errors settle before judging them.
@@ -602,7 +616,7 @@ export async function main(argv = process.argv.slice(2)) {
   }
   if (options.help) { printHelp(); return 0; }
   const timeoutMs = options.timeoutMs
-    ?? (Number(process.env['LOOMA_CDP_TIMEOUT_MS']) > 0 ? Number(process.env['LOOMA_CDP_TIMEOUT_MS']) : 30000);
+    ?? (Number(process.env['LOOMA_CDP_TIMEOUT_MS']) > 0 ? Number(process.env['LOOMA_CDP_TIMEOUT_MS']) : 45000);
   const result = await runCdpCheck({ exe: options.exe, port: options.port, timeoutMs, keep: options.keep });
   for (const failure of result.failures) console.log(`FAIL  ${failure}`);
   if (result.observation) {

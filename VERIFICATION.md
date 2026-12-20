@@ -41,6 +41,10 @@ version they ran on.
     its own implicit publish on the tag and failed without `GH_TOKEN`; the four `dist*`
     scripts now pass `--publish never`, leaving publishing to the workflow's own
     `softprops/action-gh-release` step.
+  - the Release workflow's hidden-renderer CDP step timed out once on the runner
+    (`renderer evaluate timed out` right after navigation); the probe now retries the
+    health and authenticated-invoke evaluations once, allows 12 s per evaluation and
+    defaults to a 45 s overall timeout.
 - CI (`verify`, `package`, `cross-platform` on ubuntu-latest and macos-latest) and the
   Release workflow both pass on the `v0.5.3` tag commit. The Release workflow published
   the GitHub Release `Looma Desk 0.5.3` with the three unsigned artifacts,
