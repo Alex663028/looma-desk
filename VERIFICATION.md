@@ -1,7 +1,10 @@
 # Verification evidence
 
-Runtime for the current pass: Node v24.18.0 on Windows, pnpm 11.22.0,
+Runtime for the current pass: Node v26.12.1 on Windows, pnpm 11.22.0,
 TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3).
+The suite was also run under Node v24 on an ASCII-only path; the versions that
+matter (host runtime and the Electron it packages) are unchanged from earlier
+passes, which are recorded below with the Node version they ran on.
 
 > **How to read this file.** Every row is a command that was actually run, and the
 > numbers are copied from its output. A row is only true of the tree it was run
@@ -11,6 +14,51 @@ TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3)
 > after packaging and use `--require-distributables` (or
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
+
+## 2026-12-20 — versioning and locale-portability pass: release 0.5.1
+
+Two problems blocked a trustworthy release and were fixed at the source rather than
+worked around:
+
+- **The release named one version and shipped another.** `package.json` said `0.5.0`,
+  the local tag `v0.5.0` pointed at `c6f2f8d`, and HEAD was 89 commits ahead, so the
+  artifacts built from HEAD were labelled 0.5.0 while containing code the tag had never
+  seen. The old tag is left where it is (rewriting a tag is not a repair); the version is
+  now `0.5.1` and the release tag is created only at the final commit, after the last
+  build. Runtime code no longer spells its own version: `src/contracts/domain.ts` exports
+  `APP_VERSION`, used by `AppHost`, the headless `serve.ts` and the MCP client, while the
+  desktop shell keeps reading `app.getVersion()` from Electron. `tests/build-info.test.ts`
+  asserts `APP_VERSION === package.json.version`, so a release cannot answer "which
+  version is this?" two ways again.
+- **The MCP test suite was not locale-safe on Windows.** `tests/mcp.test.ts` builds a real
+  `.cmd` shim that re-launches `process.execPath`. `cmd.exe` reads a batch file in the
+  console OEM code page, so on a machine whose Node install path contains non-ASCII
+  characters (`E:\hermes 桌面\...`, code page 936 here) the UTF-8 path is mangled and the
+  server exits with `系统找不到指定的路径`. The shim now starts with `chcp 65001 >nul`.
+  The case passes 17/17 on Node v26.12.1 from the non-ASCII path and 17/17 on Node v24
+  from `C:\nvm4w\nodejs\node.exe`; the fix is in the test, not in what it exercises.
+
+The rest of this section is the full gate run for the 0.5.1 tree, followed by the
+packaging and boot checks performed after it.
+
+| Check | Command | Result |
+|---|---|---|
+| Compliance | `node scripts/compliance-check.mjs` | **PASS** — 336 files scanned, 15 declared dependencies, 8 built-in agent catalog entries |
+| Docs lint | `node scripts/doc-lint.mjs` | **PASS** — 16 markdown files, 8 links, 13 code paths, 11 security claims |
+| Quality gate (full tree) | `node scripts/quality-gate.mjs --all` | **PASS** — 341 files scanned, 14 with recorded debt, compliance scan 338 files, five typechecks |
+| Golden journey | `node scripts/golden-journey.mjs` | **PASS** — agents 2, groups 1, replies 2, messages 3, tokensIn 47, schema `looma-desk/backup@1`, 99 ms |
+| Runtime | `node scripts/verify-runtime.mjs` | **PASS** — host Node v26.12.1 with `node:sqlite`, packaged Electron 45.4.1 (Node 24.22.3) |
+| Locale-safe MCP shim | `node --test tests/mcp.test.ts` under Node v26.12.1 from a non-ASCII path, and under Node v24 from an ASCII path | **PASS** — 17/17 in both runs (previously 16 pass / 1 fail) |
+| Isolated behaviour suite | `node --test tests/*.test.ts` | **PASS — 1033 tests, 1033 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo**, 3.0 s |
+| Typechecks | five `tsc --noEmit` projects (`base`, `renderer`, `desktop`, `electron`, `node`) | **PASS** — all exit 0 |
+| Compiled bundles | `pnpm run verify:source` (Vite renderer, main bundle, `verify-desktop-bundle.mjs`) | **PASS** — main bundle 1478 KB, renderer 5 chunks 465 KB, build info written for the clean tree |
+| Release build | `pnpm run dist:release` from the clean release commit | **PASS** — `Looma Desk-0.5.1-portable.exe` (106 MB), `Looma Desk-0.5.1-x64.exe` NSIS (116 MB), `Looma Desk-0.5.1-x64.zip` (147 MB), `.blockmap` |
+| Release provenance | `node scripts/verify-release.mjs` with `LOOMA_RELEASE_TAG=v0.5.1` | **PASS** — version/tag match, build-info matches HEAD with a clean tree, zip `app.asar` byte-identical to the packaged tree, all 46 gate checks passed |
+| Packaged boot, from the extracted ZIP | `Looma Desk-0.5.1-x64.zip` unzipped outside the repo, `Looma Desk.exe` with `LOOMA_SMOKE=1` | **PASS** — `SMOKE PASS`, exit 0, `packaged true`, host + web server started, renderer served from `resources/renderer`, remote gateway off |
+| Checksums | `node scripts/checksum-release.mjs --require-all` → `node scripts/verify-checksums.mjs --require-distributables` | **PASS** — LF/no-BOM manifest, all 3 hashes match |
+
+The artifacts remain unsigned; per the owner's instruction for this pass, code signing
+is out of scope. Authoritative digests live in `release/SHA256SUMS.txt`, not here.
 
 ## 2026-12-20 — defect pass: payload validation, group turn policy, trigger flag
 
