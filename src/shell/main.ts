@@ -10,10 +10,8 @@ import { AppHost, type RemoteController } from '../host/app-host.ts';
 import type { RoundEndedSummary } from '../core/conversation/group-engine.ts';
 import { shouldNotify, formatRoundNotice } from '../core/notifications/policy.ts';
 import { WebServer } from '../host/web-server.ts';
-import { SecureGateway, buildPairingOffer } from '../host/secure-gateway.ts';
-import { loadOrCreateTls } from '../host/tls-context.ts';
-import { pairingQrSvg } from '../host/qr.ts';
-import { generateIdentity, serializeIdentity, deserializeIdentity } from '../core/remote/device-identity.ts';
+import type { SecureGateway } from '../host/secure-gateway.ts';
+import { createRemoteController } from './remote-controller.ts';
 import { networkInterfaces } from 'node:os';
 import { prepareStartup, reportFatal, alreadyRunningMessage } from './bootstrap-main.ts';
 import { appendSmokeTraceLine } from './smoke-trace.ts';
@@ -41,17 +39,6 @@ interface AppContext {
 }
 
 let ctx: AppContext | null = null;
-
-/**
- * The live TLS gateway, owned by this module.
- *
- * It used to be created inside an `ipcMain` handler. The renderer has no preload
- * bridge and reaches the host over loopback HTTP, so those handlers could never run:
- * pressing "Enable remote access" in the packaged app answered "run with --remote"
- * and the phone companion was unavailable in the shipped application. The host's
- * `RemoteController` is the same interface the headless server implements.
- */
-let gateway: SecureGateway | null = null;
 
 /**
  * Dedicated evidence left only after a sandbox-specific startup failure. Unlike
@@ -592,99 +579,22 @@ function trayFor(context: AppContext): Tray {
 }
 
 /**
- * The remote gateway as a host-level controller.
+ * Wires the host's remote controller to the desktop gateway implementation.
  *
- * Mirrors `serve.ts`: generate or reuse an Ed25519 identity, mint a self-signed TLS
- * context, then start the gateway on first use. Port 4311 is the documented one; if
- * something else owns it the gateway falls back to an ephemeral port and reports the
- * URL it actually bound, rather than failing with no way forward.
+ * The renderer has no preload bridge and reaches the host over loopback HTTP, so
+ * `ipcMain` handlers could never run; the host's `RemoteController` is the same
+ * interface the headless server implements.
  */
 function remoteControllerFor(context: AppContext): RemoteController {
-  const dataDir = userData();
-  const tlsDir = join(dataDir, 'tls');
-  const identityPath = join(tlsDir, 'device-identity.json');
-
-  async function ensureGateway(): Promise<SecureGateway> {
-    if (gateway) return gateway;
-    mkdirSync(tlsDir, { recursive: true });
-    const identity = existsSync(identityPath)
-      ? deserializeIdentity(readFileSync(identityPath, 'utf8'))
-      : generateIdentity();
-    if (!existsSync(identityPath)) {
-      // The private key is what a paired phone pins. Keep it out of other users'
-      // reach on POSIX; on Windows the profile ACL is the boundary.
-      writeFileSync(identityPath, serializeIdentity(identity), { encoding: 'utf8', mode: 0o600 });
-    }
-    const tls = await loadOrCreateTls({ dir: tlsDir, extraNames: lanAddresses() });
-    const startOn = async (port: number): Promise<SecureGateway> => {
-      const g = new SecureGateway(context.host, context.host.remote, identity, {
-        host: '0.0.0.0',
-        port,
-        tls: { cert: tls.cert, key: tls.key },
-        staticDir: context.staticDir,
-      });
-      context.host.beginPairing();
-      await g.start();
-      return g;
-    };
-    let started: SecureGateway;
-    try {
-      started = await startOn(4311);
-    } catch (e) {
-      note('remote gateway 4311 unavailable', e instanceof Error ? e.message : String(e));
-      started = await startOn(0);
-    }
-    gateway = started;
-    context.gateway = started;
-    trace(`remote gateway listening on ${started.status().port}`);
-    return started;
-  }
-
-  const lanUrl = (g: SecureGateway): string => {
-    const lan = lanAddresses()[0] ?? '127.0.0.1';
-    return `https://${lan}:${g.status().port}`;
-  };
-
-  return {
-    async start() {
-      const g = await ensureGateway();
-      const fingerprint = existsSync(join(tlsDir, 'gateway.json'))
-        ? (JSON.parse(readFileSync(join(tlsDir, 'gateway.json'), 'utf8')) as { fingerprint: string }).fingerprint
-        : '';
-      return {
-        url: lanUrl(g),
-        fingerprint: g.publicIdentity().fingerprint,
-        certFingerprint: fingerprint,
-      };
-    },
-    async pairingQr() {
-      // Asking for a code is itself a request to be reachable: start on demand so
-      // the command palette and the pane behave the same way.
-      const g = await ensureGateway();
-      const challenge = context.host.beginPairing();
-      if (!challenge) return { svg: null, code: null };
-      const offer = buildPairingOffer({
-        url: lanUrl(g),
-        fingerprint: g.publicIdentity().fingerprint,
-        serverKey: g.publicIdentity().publicKey,
-        code: challenge.code,
-        expiresAt: challenge.expiresAt,
-      });
-      return {
-        svg: pairingQrSvg(offer, { moduleSize: 6 }),
-        code: challenge.code,
-        url: lanUrl(g),
-        fingerprint: g.publicIdentity().fingerprint,
-      };
-    },
-    async stop() {
-      if (gateway) {
-        await gateway.disable();
-        gateway = null;
-        context.gateway = null;
-      }
-    },
-  };
+  return createRemoteController({
+    dataDir: userData(),
+    host: context.host,
+    staticDir: context.staticDir,
+    lanAddresses,
+    note,
+    trace,
+    onGatewayChange: (next) => { context.gateway = next; },
+  });
 }
 
 export async function bootstrap(): Promise<void> {
