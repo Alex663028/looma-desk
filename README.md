@@ -303,7 +303,7 @@ Two GitHub Actions workflows do this automatically:
 To cut a release:
 
 ```bash
-git tag v0.5.2 && git push origin v0.5.2
+git tag v0.5.3 && git push origin v0.5.3
 ```
 
 Both release and packaging jobs run on `windows-latest`, not Linux: the test suite
@@ -389,7 +389,7 @@ persistence layer or the remote surface.
   rejects non-boolean trigger flags. The same day's repair pass fixes per-provider
   credential isolation, route-aware cost caps, skill injection/persistence, model
   tool-call loops, task/trigger state machines, phone-key persistence, credential
-  and audit hardening, and the hidden-renderer gate. 345 files are scanned by the
+  and audit hardening, and the hidden-renderer gate. 343 files are scanned by the
   compliance gate (348 by the quality gate). The quality gate now ignores comment
   prose when looking for explicit `any`, a test keeps every contract channel in
   exactly one of the local API allow-list or its explicit exclusions, and unchanged

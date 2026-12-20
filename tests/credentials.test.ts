@@ -39,7 +39,7 @@ test('credentials: a tampered or foreign blob reads as absent, not garbage', () 
   const [version, iv, tag, body] = sealed.split('.');
   // Tampering must change the *bytes*, not just the text. The last base64url character
   // of a 13-byte body carries four bits and sixteen letters decode to the same bytes, so
-  // flipping it was a no-op about a quarter of the time 鈥?and a no-op tamper cannot be
+  // flipping it was a no-op about a quarter of the time — and a no-op tamper cannot be
   // rejected, so this test failed 1 run in 4 and every green suite was partly luck.
   // Round-tripping through the decoded bytes makes the flip unconditional.
   const bodyBytes = Buffer.from(body!, 'base64url');
@@ -109,7 +109,7 @@ test('credentials: an unopenable entry is skipped rather than throwing', () => {
 test('credentials: an unavailable keystore keeps the key for the session and does not lie', () => {
   // The bug this exists for: Electron's safeStorage returns false on a host with no
   // keyring. Sealing then wrote an empty string, which read back as "no credential"
-  // after a restart 鈥?a silent key loss 鈥?while the store still reported
+  // after a restart — a silent key loss — while the store still reported
   // `persistent: true`, so the settings card promised a restart it would not survive.
   let writable: CredentialsFile = { version: 1, entries: { other: 'sealed-elsewhere' } };
   const writes: CredentialsFile[] = [];

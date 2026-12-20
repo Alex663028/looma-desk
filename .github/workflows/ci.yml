@@ -1,4 +1,4 @@
-﻿name: CI
+name: CI
 
 # Runs the full verification gate on every push and pull request.
 #

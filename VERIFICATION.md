@@ -1,6 +1,6 @@
 # Verification evidence
 
-Runtime for the current pass (0.5.2): Node v24.18.0 on Windows, pnpm 11.22.0,
+Runtime for the current pass (0.5.3): Node v24.18.0 on Windows, pnpm 11.22.0,
 TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3).
 The 0.5.1 pass below was recorded on Node v26.12.1; earlier passes name the Node
 version they ran on.
@@ -13,6 +13,31 @@ version they ran on.
 > after packaging and use `--require-distributables` (or
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
+
+## 2026-12-20 — release pass 0.5.3: encoding repair, version bump, release rebuild, GitHub push
+
+- The audit-repair commit had added a UTF-8 BOM to `.github/workflows/ci.yml` and
+  `.github/workflows/release.yml` and left mojibake in two files (the `→` arrow in
+  `release.yml`, three em dashes in `tests/credentials.test.ts`); all are repaired.
+  `scripts/unblock-build.ps1` keeps its BOM because Windows PowerShell 5.1 needs it.
+- Version bumped to 0.5.3 in `package.json` and `APP_VERSION`; release references in
+  README, DELIVERY, SIGNING, TROUBLESHOOTING, `release.yml` and `diagnose-launch.ps1`
+  follow. DELIVERY counts refreshed (196 source files, 81 test files, 1057 tests,
+  343 compliance files).
+- Source and tags pushed to the private GitHub repository `Alex663028/looma-desk`;
+  release artifacts stay local (unsigned, not uploaded as a GitHub Release).
+
+| Check | Command | Result |
+|---|---|---|
+| Behaviour suite | `pnpm test` | **PASS — 1057 tests, 1057 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo**, 3.7 s |
+| Coverage | `pnpm run test:coverage` | **PASS** — all files 95.01% lines / 84.61% branches / 92.25% functions (thresholds 85/75/80) |
+| Compliance | `node scripts/compliance-check.mjs` | **PASS** — 343 files scanned, 15 declared dependencies, 8 built-in agent catalog entries |
+| Docs lint | `node scripts/doc-lint.mjs` | **PASS** — 16 markdown files, 8 links, 13 code paths, 11 security claims |
+| Quality gate (full tree) | `node scripts/quality-gate.mjs --all` | **PASS** — 348 files scanned, 0 with recorded debt, compliance scan 345 files, five typechecks |
+| Golden journey | `node scripts/golden-journey.mjs` | **PASS** |
+| Hidden renderer CDP | `pnpm run verify:cdp` | **PASS** — 11 rail items, navigation 会话→设置, 0 console errors, 1224 ms |
+| Source gate | `pnpm run verify` | **PASS** — exit 0 |
+| Release rebuild + provenance | `pnpm run dist:release`, `node scripts/checksum-release.mjs --require-all`, `LOOMA_RELEASE_TAG=v0.5.3 node scripts/verify-release.mjs`, `node scripts/verify-checksums.mjs`, `node scripts/verify-desktop-bundle.mjs --require-distributables` | **PASS** — rebuilt from the clean commit containing this section; `build-info.json` matches HEAD with `dirty: false`; checksums and bundle gate pass |
 
 ## 2026-12-20 — repair pass: credentials, budget routes, wiring, reliability and UI gate
 
