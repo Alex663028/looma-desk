@@ -49,13 +49,14 @@ import { t } from '../core/i18n.ts';
 import {
   buildToolchainReport, hasNodeInDir, persistToolchainDirsFile, readRememberedToolchainDirs,
 } from './toolchain.ts';
-import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, chmodSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { newId, now } from '../core/util.ts';
-import { buildBackup, backupFilename, isEmptyBackup, uniqueBackupName } from './backup.ts';
+import { exportHostBackup } from './backup-export.ts';
+import { readCredentialsFile, writeCredentialsFile } from './credential-file.ts';
 import { ChatClient, type RateLimitEvent } from '../core/models/chat-client.ts';
 import { RateWindowStore } from '../core/models/rate-windows.ts';
 import {
-  MemoryCredentialStore, credentialsFileStore, plaintextCodec, type CredentialsFile, type SecretsCodec,
+  MemoryCredentialStore, credentialsFileStore, plaintextCodec, type SecretsCodec,
 } from '../core/models/credentials.ts';
 import { ModelRegistry } from '../core/models/registry.ts';
 import { ModelAgentAdapter } from '../core/models/model-adapter.ts';
@@ -734,8 +735,8 @@ export class AppHost {
     const file = config.credentialsPath;
     const codec: SecretsCodec = config.secretsCodec ?? plaintextCodec;
     const store = credentialsFileStore(
-      () => this.readCredentialsFile(file),
-      (data) => this.writeCredentialsFile(file, data),
+      () => readCredentialsFile(file, this.log),
+      (data) => writeCredentialsFile(file, data),
       codec,
     );
     this.log('credentials', `persistent store at ${file}${config.secretsCodec ? ' (sealed)' : ' (plaintext)'}`);
@@ -759,40 +760,6 @@ export class AppHost {
     return ref;
   }
 
-  /** A missing or unreadable file is an empty store, never a startup failure. */
-  private readCredentialsFile(file: string): CredentialsFile {
-    try {
-      if (!existsSync(file)) return { version: 1, entries: {} };
-      const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<CredentialsFile>;
-      const entries = parsed.entries && typeof parsed.entries === 'object' ? parsed.entries : {};
-      const clean: Record<string, string> = {};
-      for (const [ref, value] of Object.entries(entries)) {
-        if (typeof value === 'string') clean[ref] = value;
-      }
-      return { version: 1, entries: clean };
-    } catch (e) {
-      this.log('credentials read failed', e instanceof Error ? e.message : String(e));
-      return { version: 1, entries: {} };
-    }
-  }
-
-  /**
-   * Writes the credential file, readable only by the current user.
-   *
-   * `mode` does most of this on POSIX and is ignored on Windows, where the data
-   * directory already belongs to the user profile; the explicit chmod keeps a
-   * restrictive mode on a file that already existed with a looser one.
-   */
-  private writeCredentialsFile(file: string, data: CredentialsFile): void {
-    mkdirSync(dirname(file), { recursive: true });
-    const tmp = `${file}.tmp`;
-    writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
-    // Write-then-rename: a crash mid-write cannot leave a half-parsed key file that
-    // would report every credential as absent on the next launch.
-    renameSync(tmp, file);
-    try { chmodSync(file, 0o600); } catch { /* Windows ignores POSIX modes */ }
-  }
-
   /** Builds the toolchain card's payload; see `toolchain.ts`. */
   async toolchainReport(): Promise<ToolchainStatus> {
     return buildToolchainReport(this.agentInstaller, this.toolchainDirs);
@@ -812,66 +779,18 @@ export class AppHost {
    * the caller as well, so a browser-only run can still download it and a person can
    * see what was written without opening the folder.
    */
-  exportBackup(): {
-    ok: boolean; reason: string | null; document: string | null;
-    filename: string; path: string | null;
-    counts: Record<string, number>; redactions: string[];
-  } {
-    const at = this.clock();
-    const snapshot = this.snapshot();
-    const archive = buildBackup({
+  exportBackup(): ReturnType<typeof exportHostBackup> {
+    return exportHostBackup({
       appName: this.appName,
       appVersion: this.appVersion,
-      at,
-      ...snapshot,
+      at: this.clock(),
+      dbPath: this.dbPath,
+      snapshot: this.snapshot(),
       providers: this.registry.listProviders(),
       models: this.registry.listModels(),
       bindings: Object.fromEntries(this.bindings),
+      log: this.log,
     });
-    const filename = backupFilename(at);
-
-    if (isEmptyBackup(archive)) {
-      return {
-        ok: false,
-        reason: 'empty',
-        document: null,
-        filename,
-        path: null,
-        counts: archive.counts,
-        redactions: archive.redactions,
-      };
-    }
-
-    const document = JSON.stringify(archive, null, 2);
-    // `:memory:` is a test or a throwaway run: there is nowhere to put a file, so the
-    // caller gets the text and decides. That is not a failure.
-    if (this.dbPath === ':memory:') {
-      return { ok: true, reason: null, document, filename, path: null, counts: archive.counts, redactions: archive.redactions };
-    }
-
-    try {
-      const dir = join(dirname(this.dbPath), 'backups');
-      mkdirSync(dir, { recursive: true });
-      // Two exports inside the same second must both survive: `-2`, `-3` rather than
-      // replacing a file the person already believes is their backup.
-      const name = uniqueBackupName(filename, (candidate) => existsSync(join(dir, candidate)));
-      const path = join(dir, name);
-      // Written to a temporary name first and renamed, so an interrupted export can
-      // never leave a truncated file that looks like a complete backup.
-      const temp = `${path}.part`;
-      writeFileSync(temp, document, 'utf8');
-      renameSync(temp, path);
-      this.log('backup written', path);
-      // Report the name actually written, not the first choice, so a download offered
-      // after this call does not carry a name that belongs to an earlier file.
-      return { ok: true, reason: null, document, filename: name, path, counts: archive.counts, redactions: archive.redactions };
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      this.log('backup failed', message);
-      // The archive itself is still valid; hand it back so the caller can offer a
-      // download instead of losing the work because one directory was read-only.
-      return { ok: true, reason: `write-failed: ${message}`, document, filename, path: null, counts: archive.counts, redactions: archive.redactions };
-    }
   }
 
   /**
