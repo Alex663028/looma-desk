@@ -3,28 +3,29 @@
 // The main process is compiled to CommonJS (see tsconfig.electron.json), which is
 // the loader Electron fully supports for process APIs. Under CommonJS the API comes
 // from the plain `electron` specifier; the `electron/main` subpath is ESM-only.
-import { app, BrowserWindow, shell, dialog, safeStorage, Notification } from 'electron';
+import { app, BrowserWindow, shell, dialog } from 'electron';
 import type { Tray } from 'electron';
 import { dirname, join } from 'node:path';
-import { mkdirSync, existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { mkdirSync, existsSync, writeFileSync } from 'node:fs';
 import { AppHost, type RemoteController } from '../host/app-host.ts';
-import type { RoundEndedSummary } from '../core/conversation/group-engine.ts';
-import { shouldNotify, formatRoundNotice } from '../core/notifications/policy.ts';
 import { WebServer } from '../host/web-server.ts';
 import type { SecureGateway } from '../host/secure-gateway.ts';
 import { createRemoteController } from './remote-controller.ts';
 import { trayFor, trayIconPath } from './tray.ts';
-import { networkInterfaces } from 'node:os';
 import { prepareStartup, reportFatal, alreadyRunningMessage } from './bootstrap-main.ts';
-import { checkForUpdate, shouldOfferUpdate } from './update-check.ts';
 import { appendSmokeTraceLine } from './smoke-trace.ts';
 import { generateLocalToken, TOKEN_FRAGMENT_KEY } from '../host/local-auth.ts';
-import type { SecretsCodec } from '../core/models/credentials.ts';
 import type { StartupLog } from './startup-log.ts';
 import { isAllowedExternalUrl, isLocalAppUrl, safeNavigationDetail } from './navigation.ts';
+import { lanAddresses, notifyRound, osKeyCodec } from './main-integrations.ts';
+import {
+  clearBootMarker, markBooting, readTextIfPresent, recordSandboxUnavailable,
+  sandboxMarkerPath, stampSandboxMarker,
+} from './main-markers.ts';
+import { scheduleUpdateCheck } from './update-prompt.ts';
 import {
   decideSandboxRelaunch, mergeStartupNotices, resolveSandboxPolicy,
-  resolveStartupSandbox, shouldRetryWithoutSandbox, writeSandboxMarkerFile,
+  resolveStartupSandbox, shouldRetryWithoutSandbox,
   type SandboxPolicy,
 } from './sandbox-policy.ts';
 
@@ -42,16 +43,6 @@ interface AppContext {
 }
 
 let ctx: AppContext | null = null;
-
-/**
- * Dedicated evidence left only after a sandbox-specific startup failure. Unlike
- * the boot marker, this changes security policy: later launches stay unsandboxed
- * until it is removed or LOOMA_RENDERER_SANDBOX=1 explicitly overrides it.
- */
-const SANDBOX_MARKER = 'renderer-sandbox-unavailable';
-
-/** Diagnostic only: its presence never changes the sandbox policy. */
-const BOOT_MARKER = 'startup-in-progress';
 
 // Must run before the app is ready, and before any window exists.
 //
@@ -148,90 +139,6 @@ function userData(): string {
   return dir;
 }
 
-/**
- * Seals credentials with the OS keystore (DPAPI on Windows, Keychain on macOS).
- *
- * This is the one backend that is actually stronger than a key file, because the
- * key is held by the platform for this user and this app rather than sitting next
- * to the ciphertext. It is offered through the same `SecretsCodec` shape the
- * headless run uses, so the store does not know which is in play.
- *
- * `isEncryptionAvailable()` is checked per call, not once: a Linux session without a
- * keyring reports false after the app is ready, and sealing there would throw. When
- * it is false the codec reports that it cannot seal, and the store keeps the key in
- * memory for the session instead of writing a blob nothing can open — the credential
- * card then says "this session only", which is true.
- */
-function osKeyCodec(): SecretsCodec {
-  return {
-    available: () => safeStorage.isEncryptionAvailable(),
-    seal(plain: string): string | null {
-      // Null, never an empty string: an empty sealed value reads back as "no
-      // credential" on the next launch and would silently drop the key.
-      if (!safeStorage.isEncryptionAvailable()) return null;
-      return `os.${safeStorage.encryptString(plain).toString('base64url')}`;
-    },
-    open(sealed: string): string | null {
-      if (!sealed.startsWith('os.')) return null;
-      if (!safeStorage.isEncryptionAvailable()) return null;
-      try {
-        return safeStorage.decryptString(Buffer.from(sealed.slice(3), 'base64url'));
-      } catch {
-        // A profile moved to another machine cannot decrypt: re-entry, not a crash.
-        return null;
-      }
-    },
-  };
-}
-
-function lanAddresses(): string[] {
-  const out: string[] = [];
-  for (const list of Object.values(networkInterfaces())) {
-    for (const net of list ?? []) {
-      if (net.family === 'IPv4' && !net.internal) out.push(net.address);
-    }
-  }
-  return out;
-}
-
-/**
- * Announces a finished round when the window cannot already show it.
- *
- * The policy is pure and tested; this function only supplies the live facts the
- * policy can't know (OS support, focus, visibility) and the click behaviour.
- */
-function notifyRound(summary: RoundEndedSummary): void {
-  const win = ctx?.window ?? null;
-  const payload = {
-    groupTitle: summary.groupTitle,
-    reason: summary.reason,
-    detail: summary.detail,
-    lastReply: summary.lastReply,
-  };
-  const state = {
-    // Smoke runs are unattended evidence collection, not a person waiting.
-    enabled: process.env['LOOMA_NOTIFY'] !== '0' && process.env['LOOMA_SMOKE'] !== '1' && !hiddenWindow,
-    supported: Notification.isSupported(),
-    windowVisible: win !== null && win.isVisible() && !win.isMinimized(),
-    windowFocused: win !== null && win.isFocused(),
-  };
-  if (!shouldNotify(state, payload)) return;
-
-  const notice = formatRoundNotice(payload);
-  const notification = new Notification({ title: notice.title, body: notice.body });
-  notification.on('click', () => {
-    const current = ctx?.window;
-    if (!current || current.isDestroyed()) {
-      if (ctx) ctx.window = createWindow(ctx);
-      return;
-    }
-    if (current.isMinimized()) current.restore();
-    current.show();
-    current.focus();
-  });
-  notification.show();
-}
-
 async function startServices(): Promise<AppContext> {
   trace('startServices: resolving data dir');
   // In smoke mode the userData API may need an initialised GUI session, so an
@@ -256,7 +163,15 @@ async function startServices(): Promise<AppContext> {
     // the person is told to re-enter rather than left with a plaintext key on disk.
     credentialsPath: join(dataDir, 'credentials.json'),
     secretsCodec: osKeyCodec(),
-    notify: (summary) => notifyRound(summary),
+    notify: (summary) => notifyRound(summary, {
+      hiddenWindow,
+      getWindow: () => ctx?.window ?? null,
+      ensureWindow: () => {
+        if (!ctx) return null;
+        ctx.window = createWindow(ctx);
+        return ctx.window;
+      },
+    }),
   });
   host.restore();
   // The schedule runs whether or not a window is open: a trigger is about the
@@ -337,7 +252,7 @@ function createWindow(context: AppContext): BrowserWindow {
       // Recording is a precondition, not a side effect: without the marker the next
       // launch re-enables the sandbox and crashes the same way, so relaunching would be
       // a loop with no end and no message.
-      const decision = decideSandboxRelaunch({ eligible, recorded: recordSandboxUnavailable(reason) });
+      const decision = decideSandboxRelaunch({ eligible, recorded: recordSandboxUnavailable(reason, note) });
       if (decision.relaunch) {
         sandboxRetried = true;
         note('renderer sandbox', 'restarting without the renderer sandbox');
@@ -441,98 +356,6 @@ function describeLogLocation(): string {
   return startupLog ? `Startup log: ${startupLog.location.path}` : 'No startup log was written.';
 }
 
-/** Directory that survives a crash: the data folder, or beside the executable. */
-function durableDir(): string {
-  try {
-    const dir = app.getPath('userData');
-    mkdirSync(dir, { recursive: true });
-    return dir;
-  } catch {
-    return dirname(process.execPath);
-  }
-}
-
-function bootMarkerPath(): string {
-  return join(durableDir(), BOOT_MARKER);
-}
-
-function readTextIfPresent(path: string): string | null {
-  try {
-    return existsSync(path) ? readFileSync(path, 'utf8') : null;
-  } catch {
-    return null;
-  }
-}
-
-function clearBootMarker(): void {
-  try {
-    if (existsSync(bootMarkerPath())) unlinkSync(bootMarkerPath());
-  } catch { /* a read-only folder only disables diagnostics, not startup */ }
-}
-
-function markBooting(): void {
-  try {
-    writeFileSync(bootMarkerPath(), new Date().toISOString(), 'utf8');
-  } catch { /* a read-only folder only disables the diagnostic marker */ }
-}
-
-/** Where the marker lives: beside the executable, or in the data folder. */
-function sandboxMarkerPath(): string {
-  try {
-    return join(app.getPath('userData'), SANDBOX_MARKER);
-  } catch {
-    return join(dirname(process.execPath), SANDBOX_MARKER);
-  }
-}
-
-/** Writes the marker atomically; the policy module owns the file format. */
-function writeSandboxMarker(reason: string): void {
-  writeSandboxMarkerFile(sandboxMarkerPath(), reason, new Date().toISOString());
-}
-
-/**
- * Records a proven sandbox startup failure, and reports whether the evidence is on disk.
- *
- * The return value is the point. A caller that relaunches regardless of it produces a
- * machine that restarts forever without ever learning anything: no marker, so the next
- * launch enables the sandbox, hits the same crash, and relaunches again. Swallowing the
- * failure here would hide that loop; refusing to relaunch turns it into one visible error.
- */
-function recordSandboxUnavailable(reason: string): boolean {
-  try {
-    writeSandboxMarker(reason);
-    note('renderer sandbox', `recorded as unavailable: ${reason}`);
-    return true;
-  } catch (e) {
-    note('renderer sandbox', `could not record: ${e instanceof Error ? e.message : String(e)}`);
-    return false;
-  }
-}
-
-/**
- * Dates a marker left by an older build. Returns whether the date is now on disk.
- *
- * The policy honours an undated marker once so an upgrade does not re-break a working
- * machine, but honouring it *without* dating it would be permanent: the relaunch path
- * that writes markers cannot run while the sandbox is already off, so nothing would
- * ever add the `Recorded:` line the TTL reads. Dating it now starts the clock.
- *
- * The return value matters: if the write fails (the data folder became read-only), the
- * marker would stay undated and be trusted again on every launch — the same unbounded
- * downgrade, just reached through a different door. The caller retries the sandbox
- * instead, which is a few seconds of risk against an indefinite one.
- */
-function stampSandboxMarker(reason: string): boolean {
-  try {
-    writeSandboxMarker(reason);
-    note('renderer sandbox', 'undated marker dated; the retry window now applies');
-    return true;
-  } catch (e) {
-    note('renderer sandbox', `could not date the marker: ${e instanceof Error ? e.message : String(e)}`);
-    return false;
-  }
-}
-
 /**
  * Whether `--no-sandbox` has been appended. Appending is one-way in practice: Electron
  * does expose `commandLine.removeSwitch()`, and both calls here happen before `ready`,
@@ -569,77 +392,6 @@ function remoteControllerFor(context: AppContext): RemoteController {
   });
 }
 
-const SKIPPED_UPDATE_FILE = 'skipped-update.json';
-
-/** The version the person asked not to hear about again, if any. */
-function readSkippedUpdate(): string | null {
-  try {
-    const raw: unknown = JSON.parse(readFileSync(join(app.getPath('userData'), SKIPPED_UPDATE_FILE), 'utf8'));
-    if (typeof raw !== 'object' || raw === null) return null;
-    const version = (raw as { version?: unknown }).version;
-    return typeof version === 'string' ? version : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Best-effort: a failed preference write must never disturb startup or shutdown. */
-function rememberSkippedUpdate(version: string): void {
-  try {
-    const dir = app.getPath('userData');
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, SKIPPED_UPDATE_FILE), JSON.stringify({ version }), 'utf8');
-  } catch {
-    // Update prompts are advisory; forgetting a skip is harmless.
-  }
-}
-
-/**
- * Offers a newer release once per launch, shortly after the window is up.
- *
- * Deliberately a notice, not a silent self-updater: the installer is unsigned, so
- * downloading and running a replacement behind the person's back would look the
- * same as tampering. Only the official repository's release page is ever opened.
- * Any failure is logged and ignored; the app works offline and must not depend on
- * GitHub being reachable. Set LOOMA_DISABLE_UPDATE_CHECK=1 to turn it off.
- */
-function scheduleUpdateCheck(window: BrowserWindow): void {
-  if (!app.isPackaged || hiddenWindow) return;
-  if (process.env['LOOMA_DISABLE_UPDATE_CHECK'] === '1') return;
-  let shown = false;
-  const timer = setTimeout(() => {
-    void (async () => {
-      try {
-        const info = await checkForUpdate({ currentVersion: app.getVersion(), arch: process.arch });
-        if (!info || shown || window.isDestroyed() || !shouldOfferUpdate(info.version, readSkippedUpdate())) return;
-        shown = true;
-        note('update available', `${info.version} asset=${info.assetName ?? 'release-page'}`);
-        const zh = app.getLocale().toLowerCase().startsWith('zh');
-        const result = await dialog.showMessageBox(window, {
-          type: 'info',
-          title: zh ? 'Looma Desk 更新' : 'Looma Desk update',
-          message: zh ? `发现新版本 ${info.version}` : `Looma Desk ${info.version} is available`,
-          detail: zh
-            ? `当前版本 ${app.getVersion()}。是否打开官方下载页？`
-            : `You are running ${app.getVersion()}. Open the official download page?`,
-          buttons: zh ? ['打开下载页', '跳过此版本', '稍后'] : ['Open download page', 'Skip this version', 'Later'],
-          defaultId: 0,
-          cancelId: 2,
-          noLink: true,
-        });
-        if (result.response === 0) await shell.openExternal(info.downloadUrl);
-        if (result.response === 1) {
-          rememberSkippedUpdate(info.version);
-          note('update skipped', info.version);
-        }
-      } catch (e) {
-        note('update check failed', e instanceof Error ? e.message : String(e));
-      }
-    })();
-  }, 8_000);
-  timer.unref?.();
-}
-
 export async function bootstrap(): Promise<void> {
   // Self-check mode: boot every service, prove the UI answers, then exit. Used by
   // `pnpm run smoke:desktop` so the packaged app can be verified on a machine with
@@ -666,7 +418,7 @@ export async function bootstrap(): Promise<void> {
     const decision = resolveStartupSandbox({
       envPolicy: sandboxPolicy,
       markerText: readTextIfPresent(sandboxMarkerPath()),
-      stamp: stampSandboxMarker,
+      stamp: (reason) => stampSandboxMarker(reason, note),
       clock: Date.now,
     });
     sandboxPolicy = decision.policy;
@@ -770,7 +522,7 @@ export async function bootstrap(): Promise<void> {
   note('creating window', `rendererSandbox=${sandboxPolicy.enabled}`);
   ctx.window = createWindow(ctx);
   note('window created');
-  scheduleUpdateCheck(ctx.window);
+  scheduleUpdateCheck(ctx.window, { hiddenWindow, note });
   // The tray is opt-in.
   //
   // Creating it is a native call, so a failure inside it cannot be caught by the

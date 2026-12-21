@@ -2,15 +2,11 @@
 // exposes ONE typed dispatch used by the desktop renderer and the remote gateway.
 // No Electron dependency: the same host runs headless and is fully testable.
 import type {
-  Agent,
-  Group,
   Message,
-  Skill,
-  MemoryRecord,
-  AuditRecord,
-  UsageEntry,
   Identifier,
   AgentModelBinding,
+  AgentStatusLine,
+  Trigger,
 } from '../contracts/domain.ts';
 import { APP_VERSION } from '../contracts/domain.ts';
 import { dirname, join } from 'node:path';
@@ -19,14 +15,14 @@ import type { IpcChannel, ToolchainStatus } from '../contracts/ipc.ts';
 import { IPC_CHANNELS } from '../contracts/ipc.ts';
 import { PersistenceError } from './persistence-error.ts';
 import { AgentRoster } from '../core/roster/agent-roster.ts';
-import { GroupEngine, type RoundEndedSummary } from '../core/conversation/group-engine.ts';
+import { GroupEngine } from '../core/conversation/group-engine.ts';
 import { SkillRegistry } from '../core/capabilities/skill-registry.ts';
 import { MemoryService } from '../core/recall/memory-service.ts';
 import { BudgetLedger } from '../core/ledger/budget-ledger.ts';
 import { RemoteAccess } from '../core/remote/remote-access.ts';
 import { AuditArchive } from '../core/remote/audit-archive.ts';
 import type { PairingChallenge } from '../core/remote/pairing.ts';
-import { MOCK_PRICE, MockAgentAdapter, type AgentAdapter } from '../core/adapters/agent-adapter.ts';
+import { MockAgentAdapter, type AgentAdapter } from '../core/adapters/agent-adapter.ts';
 import { RoutingAgentAdapter } from '../core/adapters/routing-adapter.ts';
 import { CollectingEventSink } from '../core/events.ts';
 import { LocalDatabase } from '../core/storage/database.ts';
@@ -34,7 +30,7 @@ import { IncrementalWriter } from './persistence.ts';
 import { HostPersistence } from './host-persistence.ts';
 import { CHANNELS_REQUIRING_SAVE, validateChannelPayload } from './channel-policy.ts';
 import { channelHandlers } from './handlers/index.ts';
-import { AgentInstaller, type CommandRunner } from '../core/agents/agent-installer.ts';
+import { AgentInstaller } from '../core/agents/agent-installer.ts';
 import { RuntimeManager } from '../core/agents/runtime-manager.ts';
 import { WorktreeManager, worktreeRootFor } from '../core/agents/worktree-manager.ts';
 import { SessionRefStore } from '../core/conversation/session-refs.ts';
@@ -42,121 +38,38 @@ import { TaskBoard } from '../core/tasks/task-board.ts';
 import { TriggerStore } from '../core/triggers/trigger-store.ts';
 import { PluginRegistry } from '../core/plugins/plugin-registry.ts';
 import { McpRegistry } from '../core/mcp/registry.ts';
-import type {
-  AgentStatusLine, TaskDispatch, Trigger, WorkTask,
-} from '../contracts/domain.ts';
-import { nodeInstallCandidates } from '../core/agents/binary-locator.ts';
-import { t } from '../core/i18n.ts';
-import {
-  buildToolchainReport, hasNodeInDir, persistToolchainDirsFile, readRememberedToolchainDirs,
-} from './toolchain.ts';
-import { readFileSync, existsSync } from 'node:fs';
+import { buildToolchainReport, persistToolchainDirsFile } from './toolchain.ts';
 import { newId, now } from '../core/util.ts';
 import { exportHostBackup } from './backup-export.ts';
-import { readCredentialsFile, writeCredentialsFile } from './credential-file.ts';
 import { TriggerScheduler } from './trigger-scheduler.ts';
-import { ChatClient, DEFAULT_MAX_RETRIES, type RateLimitEvent } from '../core/models/chat-client.ts';
+import { ChatClient, type RateLimitEvent } from '../core/models/chat-client.ts';
 import { RateWindowStore } from '../core/models/rate-windows.ts';
-import {
-  MemoryCredentialStore, credentialsFileStore, plaintextCodec, type SecretsCodec,
-} from '../core/models/credentials.ts';
 import { ModelRegistry } from '../core/models/registry.ts';
 import { ModelAgentAdapter } from '../core/models/model-adapter.ts';
-import { priceForModel } from '../core/models/pricing.ts';
-import type { ChatToolCall, ChatToolDefinition, CredentialStore, ProviderConfig } from '../core/models/types.ts';
+import type { ChatToolCall, ChatToolDefinition, CredentialStore } from '../core/models/types.ts';
 import { HostError } from './host-error.ts';
+import {
+  buildCredentialsStore, loadCatalog, loadToolchainDirs,
+} from './host-bootstrap.ts';
+import {
+  attemptsForAgent, priceForAgent as priceForAgentWith,
+} from './host-pricing.ts';
+import { callAgentTool as callMcpTool, exposedToolName, toolsForAgent as listAgentTools } from './host-tools.ts';
+import type { McpToolRoute } from './host-tools.ts';
+import { runTask as runHostTask, type TaskRunResult } from './host-tasks.ts';
+import type {
+  HostConfig, HostPresentationConfig, HostServiceConfig, HostSnapshot, HostStorageConfig, RemoteController,
+} from './host-config.ts';
 
-/** Files, directories and persisted settings the host reads or writes. */
-export interface HostStorageConfig {
-  dbPath?: string;
-  /**
-   * Absolute path of the credential file. When absent, secrets live in memory only
-   * and a restart requires re-entering the key. When present, they persist there.
-   */
-  credentialsPath?: string;
-  /**
-   * Seals each secret before it reaches disk: the desktop shell supplies the OS
-   * keystore here, so the file on disk holds ciphertext rather than a key.
-   *
-   * Without it a configured `credentialsPath` stores plaintext, which is only right
-   * for a headless development run the person asked for explicitly.
-   */
-  secretsCodec?: SecretsCodec;
-  /** directory that owns the private runtime */
-  runtimeDir?: string;
-  /** extra catalog entries, as JSON text; malformed input is reported, not fatal */
-  catalogDocument?: string;
-  /** path to a catalog file to read at startup */
-  catalogPath?: string;
-  /**
-   * Extra directories to search for node/npm before PATH.
-   *
-   * A portable Node install (for example extracted straight to D:\) is not on
-   * PATH, and the app would otherwise report "npm missing" forever. The person
-   * can point us at it once; it is remembered beside the database.
-   */
-  toolchainDirs?: string[];
-  /** root for per-agent worktrees; defaults to a directory beside the database */
-  worktreeRoot?: string;
-}
-
-/** Dependencies and side-effect hooks injected by the shell or by tests. */
-export interface HostServiceConfig {
-  adapter?: AgentAdapter;
-  clock?: () => number;
-  pairingCodeFactory?: () => string;
-  credentials?: CredentialStore;
-  fetchImpl?: typeof fetch;
-  /** injected in tests so no real process is spawned */
-  agentInstaller?: AgentInstaller;
-  /** injectable process runner for git, so tests never spawn one */
-  worktreeRunner?: CommandRunner;
-}
-
-/** Identity and advisory presentation hooks. None of these affect round logic. */
-export interface HostPresentationConfig {
-  appName?: string;
-  appVersion?: string;
-  /** optional diagnostic sink; the desktop shell wires this to the startup log */
-  log?: (step: string, detail?: string) => void;
-  /**
-   * Presentation hook for a finished round. The desktop shell plugs the native
-   * notification in here; headless runs simply leave it out. It is advisory and
-   * must never affect the round itself.
-   */
-  notify?: (summary: RoundEndedSummary) => void;
-}
-
-export interface HostConfig extends HostStorageConfig, HostServiceConfig, HostPresentationConfig {}
-
-export interface HostSnapshot {
-  agents: Agent[];
-  groups: Group[];
-  messages: Record<Identifier, Message[]>;
-  skills: Skill[];
-  memories: MemoryRecord[];
-  injections: ReturnType<MemoryService['export']>['injections'];
-  audits: AuditRecord[];
-  devices: ReturnType<RemoteAccess['trustedDevices']>;
-  usage: Record<string, UsageEntry>;
-  ledgerHardStops: string[];
-}
+// Re-exported so existing importers keep working after the type move.
+export type {
+  HostConfig, HostPresentationConfig, HostServiceConfig, HostSnapshot, HostStorageConfig, RemoteController,
+};
 
 // Re-exported so existing importers (`import { HostError } from '../app-host.ts'`)
 // keep working; the class itself lives in `host-error.ts` to keep the error
 // classifier free of a cycle through this module.
 export { HostError };
-
-/**
- * Optional hook owned by whoever can bring up TLS (serve.ts or the Electron main
- * process). Keeping it behind an interface means the host stays transport-agnostic
- * while the UI still has one dispatch path for every action.
- */
-export interface RemoteController {
-  start(): Promise<{ url: string; fingerprint: string; certFingerprint: string }>;
-  pairingQr(): Promise<{ svg: string | null; code: string | null; url?: string; fingerprint?: string }>;
-  stop(): Promise<void>;
-}
 
 // Channel classification lives in `channel-policy.ts`: every contract channel is
 // listed as either `save` (persist the SQLite snapshot after success) or `none`,
@@ -228,7 +141,7 @@ export class AppHost {
   persistence: HostPersistence;
   bindings = new Map<Identifier, AgentModelBinding>();
   /** Exposed model tool name -> MCP server/tool pair. */
-  private mcpToolRoutes = new Map<string, { serverId: Identifier; tool: string }>();
+  private mcpToolRoutes = new Map<string, McpToolRoute>();
   /**
    * In-flight adapter calls per agent, refcounted rather than a set.
    * The same agent can be speaking in two groups at once; a set would let the
@@ -265,7 +178,7 @@ export class AppHost {
     this.writer = new IncrementalWriter(this.db);
     // Remember where Node lives when PATH does not reach it. Loaded before the
     // installer so the same list is used for probing and for executing.
-    this.toolchainDirs = this.loadToolchainDirs(config);
+    this.toolchainDirs = loadToolchainDirs(config, this.dbPath);
     this.agentInstaller = config.agentInstaller
       ?? new AgentInstaller({ extraDirs: this.toolchainDirs });
     // The host's diagnostic sink reaches the installer through this hook; without
@@ -289,10 +202,10 @@ export class AppHost {
     // the runtime visible to detection (which probes an absolute path) but not to
     // the commands that actually install anything.
     if (this.runtimeManager) this.agentInstaller.setRuntime(this.runtimeManager);
-    this.catalogProblems = this.loadCatalog(config.catalogDocument, config.catalogPath);
+    this.catalogProblems = loadCatalog(this.agentInstaller, config.catalogDocument, config.catalogPath);
     this.sink = new CollectingEventSink();
     this.registry = new ModelRegistry(this.clock);
-    this.credentials = config.credentials ?? this.buildCredentialsStore(config);
+    this.credentials = config.credentials ?? buildCredentialsStore(config, this.log);
     this.fetchImpl = config.fetchImpl ?? fetch;
     this.rateWindows = new RateWindowStore({ clock: this.clock });
     this.chatClient = new ChatClient({
@@ -426,58 +339,8 @@ export class AppHost {
    * provider was answering, `complete()` refuses and the reply stands as a message
    * rather than silently closing work a person had already taken back.
    */
-  async runTask(taskId: Identifier): Promise<{
-    task: WorkTask;
-    dispatch: TaskDispatch;
-    reason: string;
-    detail: string | null;
-    messages: Message[];
-  }> {
-    const task = this.tasks.require(taskId);
-    const owner = task.ownerAgentId;
-    if (!owner) throw new HostError('This task has no owner to dispatch it to');
-    const group = this.engine.groups.get(task.groupId);
-    if (!group) throw new HostError('This task belongs to a group that no longer exists');
-    if (!group.members.some((m) => m.agentId === owner)) {
-      throw new HostError("The owner is not a member of this task's group");
-    }
-    // The UI exposes "dispatch" and "run" as separate controls. A task dispatched
-    // by hand has an active attempt already; run must continue that attempt rather
-    // than call dispatch() again and reject itself as already dispatched.
-    const dispatch = task.status === 'dispatched'
-      ? this.tasks.activeDispatch(taskId)
-      : this.tasks.dispatch(taskId, owner);
-    if (!dispatch) throw new HostError('This task has no active dispatch to run');
-    const body = task.detail ? `${task.title}\n\n${task.detail}` : task.title;
-    let result;
-    try {
-      result = await this.engine.runRound(
-        task.groupId,
-        { eventId: `task::${taskId}::${dispatch.id}`, author: { kind: 'human' }, body, mentions: [owner] },
-        { speakers: [owner], taskId },
-      );
-    } catch (e) {
-      // The dispatch must not stay `running` after a synchronous failure: nothing is
-      // in flight, and the task has to be dispatchable again.
-      this.tasks.fail(taskId, { dispatchId: dispatch.id, reason: e instanceof Error ? e.message : String(e) });
-      throw e;
-    }
-    const answered = result.messages.filter((m) => m.author.kind === 'agent').length > 0;
-    if (result.stopReason === 'completed' && answered) {
-      const last = result.messages.filter((m) => m.author.kind === 'agent').at(-1);
-      this.tasks.complete(taskId, { dispatchId: dispatch.id, note: last?.body ?? '' });
-    } else {
-      this.tasks.fail(taskId, { dispatchId: dispatch.id, reason: result.stopDetail ?? result.stopReason });
-    }
-    return {
-      task: this.tasks.require(taskId),
-      // The attempt as it stands now, not as it was when it was taken: a caller that
-      // shows this back to a person must not see `running` after the run returned.
-      dispatch: this.tasks.dispatches.get(dispatch.id) ?? dispatch,
-      reason: result.stopReason,
-      detail: result.stopDetail ?? null,
-      messages: result.messages,
-    };
+  async runTask(taskId: Identifier): Promise<TaskRunResult> {
+    return runHostTask(this, taskId);
   }
 
   /**
@@ -559,49 +422,12 @@ export class AppHost {
    * An unlisted model on a provider marked local is free, not "unknown".
    */
   priceForAgent(agentId: Identifier): { input: number; output: number } | null {
-    // The routers choose plugins before model bindings. A plugin has no declared
-    // price in this build, so a configured cost cap must treat it as unknown and
-    // fail closed rather than inheriting the offline mock's zero price.
-    if (this.plugins.adapterFor(agentId)) return null;
-    const binding = this.bindings.get(agentId);
-    if (!binding) return { ...MOCK_PRICE };
-    const targets = [binding, ...(binding.fallback ? [binding.fallback] : [])];
-    let worst: { input: number; output: number } | null = null;
-    try {
-      for (const target of targets) {
-        const info = this.registry.findModel(target.providerId, target.model);
-        const provider = this.registry.getProvider(target.providerId);
-        const price = priceForModel(target.model, provider, info);
-        // Any reachable target with unknown price makes the cap unenforceable.
-        if (price === null) return null;
-        worst = worst
-          ? { input: Math.max(worst.input, price.input), output: Math.max(worst.output, price.output) }
-          : { ...price };
-      }
-      return worst;
-    } catch {
-      // A binding can briefly outlive a removed provider; keep the engine's
-      // fail-closed behaviour rather than treating a missing provider as free.
-      return null;
-    }
+    return priceForAgentWith(this, agentId);
   }
 
   /** A model-visible, provider-safe name for one MCP tool. */
   private exposedToolName(serverId: Identifier, tool: string): string {
-    const safe = (value: string, max: number): string =>
-      value.replace(/[^A-Za-z0-9_-]/g, '_').replace(/^_+|_+$/g, '').slice(0, max) || 'tool';
-    const base = `mcp_${safe(serverId, 20)}_${safe(tool, 32)}`.slice(0, 64);
-    let candidate = base;
-    const sameRoute = (name: string): boolean => {
-      const route = this.mcpToolRoutes.get(name);
-      return route?.serverId === serverId && route.tool === tool;
-    };
-    for (let n = 2; this.mcpToolRoutes.has(candidate) && !sameRoute(candidate); n += 1) {
-      const suffix = `_${n}`;
-      candidate = `${base.slice(0, 64 - suffix.length)}${suffix}`;
-      if (n > 100) break;
-    }
-    return candidate;
+    return exposedToolName(this.mcpToolRoutes, serverId, tool);
   }
 
   /**
@@ -612,38 +438,12 @@ export class AppHost {
    * advertised, so the model cannot discover them accidentally.
    */
   async toolsForAgent(agentId: Identifier): Promise<ChatToolDefinition[]> {
-    const agent = this.roster.get(agentId);
-    const allowed = new Set(agent?.tools.allowed ?? []);
-    const denied = new Set(agent?.tools.denied ?? []);
-    const tools: ChatToolDefinition[] = [];
-    for (const server of this.mcp.list()) {
-      if (!server.enabled) continue;
-      let listed = this.mcp.cachedTools(server.serverId);
-      if (listed === null) {
-        try {
-          listed = await this.mcp.tools(server.serverId);
-        } catch (e) {
-          this.recordError(`mcp tools for ${server.serverId} failed: ${e instanceof Error ? e.message : String(e)}`);
-          continue;
-        }
-      }
-      for (const tool of listed) {
-        const reference = `${server.serverId}/${tool.name}`;
-        const exposed = this.exposedToolName(server.serverId, tool.name);
-        const selectors = [reference, tool.name, exposed];
-        if (denied.has(reference) || denied.has(tool.name) || denied.has(exposed)) continue;
-        if (allowed.size > 0 && !selectors.some((name) => allowed.has(name))) continue;
-        this.mcpToolRoutes.set(exposed, { serverId: server.serverId, tool: tool.name });
-        tools.push({
-          name: exposed,
-          description: (tool.description || `${tool.name} on ${server.name}`).slice(0, 1024),
-          inputSchema: tool.inputSchema && typeof tool.inputSchema === 'object'
-            ? tool.inputSchema
-            : { type: 'object', properties: {} },
-        });
-      }
-    }
-    return tools.sort((a, b) => a.name.localeCompare(b.name));
+    return listAgentTools({
+      mcp: this.mcp,
+      roster: this.roster,
+      routes: this.mcpToolRoutes,
+      recordError: (message) => this.recordError(message),
+    }, agentId);
   }
 
   /** Executes a model tool call through the MCP registry. */
@@ -652,43 +452,12 @@ export class AppHost {
     call: ChatToolCall,
     signal?: AbortSignal,
   ): Promise<{ text: string; isError: boolean }> {
-    const agent = this.roster.get(agentId);
-    if (!agent) throw new HostError('Unknown agent');
-    const route = this.mcpToolRoutes.get(call.name);
-    if (!route) throw new HostError(`Unknown tool: ${call.name}`);
-    // The route map is shared across agents; re-check this agent's allow/deny set
-    // at execution time so a model cannot call a tool another agent was allowed
-    // merely by naming it.
-    const reference = `${route.serverId}/${route.tool}`;
-    const selectors = [reference, route.tool, call.name];
-    if (selectors.some((name) => agent.tools.denied.includes(name))) {
-      throw new HostError('This agent is not allowed to call that tool');
-    }
-    if (agent.tools.allowed.length > 0 && !selectors.some((name) => agent.tools.allowed.includes(name))) {
-      throw new HostError('This agent is not allowed to call that tool');
-    }
-    if (signal?.aborted) throw new HostError('The turn was cancelled');
-    let args: Record<string, unknown> = {};
-    if (call.arguments.trim()) {
-      const parsed: unknown = JSON.parse(call.arguments);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new HostError('Tool arguments must be a JSON object');
-      }
-      args = parsed as Record<string, unknown>;
-    }
-    const result = await this.mcp.call(route.serverId, route.tool, args);
-    return { text: result.text, isError: result.isError };
+    return callMcpTool({ mcp: this.mcp, roster: this.roster, routes: this.mcpToolRoutes }, agentId, call, signal);
   }
 
   /** Worst-case input-bearing attempts reserved by the budget preflight. */
   attemptsForAgent(agentId: Identifier): number {
-    if (this.plugins.adapterFor(agentId)) return 1;
-    const binding = this.bindings.get(agentId);
-    if (!binding) return 1;
-    const targets = binding.fallback ? 2 : 1;
-    // Each ChatClient call may retry up to DEFAULT_MAX_RETRIES times. A primary
-    // failure can therefore be followed by a full fallback retry sequence.
-    return targets * (DEFAULT_MAX_RETRIES + 1);
+    return attemptsForAgent(this, agentId);
   }
 
   // Explicit desktop action: generate pairing material for the phone to scan.
@@ -749,49 +518,6 @@ export class AppHost {
   }
 
   /**
-   * Reads the directories the person asked us to search for node/npm.
-   *
-   * A portable Node install is not on PATH, so without this the app would report
-   * "npm missing" forever no matter how many times the person installed Node.
-   * The list is remembered beside the database so it survives a restart.
-   */
-  private loadToolchainDirs(config: HostConfig): string[] {
-    const fromConfig = (config.toolchainDirs ?? [])
-      .map((dir) => dir.trim())
-      .filter((dir) => dir.length > 0);
-    const remembered = fromConfig.length > 0
-      ? [...new Set(fromConfig)]
-      : readRememberedToolchainDirs(dirname(this.dbPath));
-
-    // Auto-detect first, so a portable Node on a drive root works with no setup.
-    const detected = nodeInstallCandidates(process.platform, process.env)
-      .filter((dir) => !remembered.includes(dir) && hasNodeInDir(dir));
-    return [...remembered, ...detected];
-  }
-
-  /**
-   * Chooses where secrets live.
-   *
-   * Default stays memory-only: persisting a secret is a decision the caller makes by
-   * passing `credentialsPath`, not something that starts happening because a database
-   * directory was available. With a path but no codec the file is plaintext, which
-   * the log says plainly so it is a visible choice, not a silent default.
-   */
-  private buildCredentialsStore(config: HostConfig): CredentialStore {
-    if (!config.credentialsPath) return new MemoryCredentialStore();
-
-    const file = config.credentialsPath;
-    const codec: SecretsCodec = config.secretsCodec ?? plaintextCodec;
-    const store = credentialsFileStore(
-      () => readCredentialsFile(file, this.log),
-      (data) => writeCredentialsFile(file, data),
-      codec,
-    );
-    this.log('credentials', `persistent store at ${file}${config.secretsCodec ? ' (sealed)' : ' (plaintext)'}`);
-    return store;
-  }
-
-  /**
    * Removes a credential once nothing refers to it any more.
    *
    * The renderer types every key under one shared ref, so two providers can point at
@@ -839,28 +565,6 @@ export class AppHost {
       bindings: Object.fromEntries(this.bindings),
       log: this.log,
     });
-  }
-
-  /**
-   * Reads the user catalog. A missing file is normal; a malformed one is reported
-   * and the built-in entries are used unchanged, because a broken catalog must never
-   * stop the application from starting.
-   */
-  private loadCatalog(document?: string, path?: string): string[] {
-    let text = document;
-    if (text === undefined && path && existsSync(path)) {
-      try {
-        text = readFileSync(path, 'utf8');
-      } catch (e) {
-        return [t('catalog.err.readFailed', { message: e instanceof Error ? e.message : String(e) })];
-      }
-    }
-    if (text === undefined) return [];
-    try {
-      return this.agentInstaller.mergeUserCatalog(JSON.parse(text));
-    } catch (e) {
-      return [t('catalog.err.invalidJson', { message: e instanceof Error ? e.message : String(e) })];
-    }
   }
 
   /** Restores persisted state into the live services; see HostPersistence. */

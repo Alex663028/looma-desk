@@ -22,7 +22,7 @@ $root = Split-Path -Parent $PSScriptRoot
 if (-not $ExePath) {
     $candidates = @(
         (Join-Path $root 'release\win-unpacked\Looma Desk.exe'),
-        (Join-Path $root 'release\Looma Desk-0.5.3-portable.exe')
+        (Join-Path $root 'release\Looma Desk-0.5.4-portable.exe')
     )
     $ExePath = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 }

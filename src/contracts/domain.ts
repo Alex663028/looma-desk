@@ -9,7 +9,7 @@ export type Milliseconds = number;
  * reads it from package.json through Electron instead; a test keeps the two in step so
  * a release cannot ship two different answers to "which version is this?".
  */
-export const APP_VERSION = '0.5.3';
+export const APP_VERSION = '0.5.4';
 
 export type AgentState =
   | 'idle'

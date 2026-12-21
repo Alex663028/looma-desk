@@ -22,8 +22,8 @@ No Node.js, pnpm or other runtime is needed: the Windows x64 installer bundles t
 Electron runtime (Chromium + Node 24), the host, the renderer and the built-in SQLite
 engine.
 
-1. Download `Looma Desk-0.5.3-x64.exe` (the NSIS installer) from the GitHub Release
-   for the version you want, or use `Looma Desk-0.5.3-x64.zip` / the
+1. Download `Looma Desk-0.5.4-x64.exe` (the NSIS installer) from the GitHub Release
+   for the version you want, or use `Looma Desk-0.5.4-x64.zip` / the
    `-portable.exe` when you prefer no installation.
 2. Double-click the installer. It installs for the current user without admin
    elevation, creates Desktop and Start-menu shortcuts and launches Looma Desk.
@@ -337,7 +337,7 @@ Two GitHub Actions workflows do this automatically:
 To cut a release:
 
 ```bash
-git tag v0.5.3 && git push origin v0.5.3
+git tag v0.5.4 && git push origin v0.5.4
 ```
 
 Both release and packaging jobs run on `windows-latest`, not Linux: the test suite
