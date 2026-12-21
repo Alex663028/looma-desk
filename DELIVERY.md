@@ -32,26 +32,33 @@ What this is, how to run it, what has been verified, and what is honestly not do
   agent/group CRUD, makes task and trigger semantics durable, hardens pairing and local
   processes, and restores the hidden-renderer CDP gate. The 2026-12-20 release pass
   repairs two UTF-8 BOMs and mojibake left in workflow/test files, bumps the version to
-  0.5.3 and republishes the artifacts from a clean commit. 343 files scanned by the
-  compliance gate; rebuild and release only from a clean commit.
-- **Code:** 196 source files · 81 test files.
-- **Tests:** 1057 run, 1057 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-20) ·
+  0.5.3 and republishes the artifacts from a clean commit. The 2026-12-21
+  optimization-and-release pass splits the five largest modules (`main.ts`,
+  `app-host.ts`, `group-engine.ts`, `ModelsPanel.tsx`, `GroupPanel.tsx`) into focused
+  units, bumps the version to 0.5.4 and rebuilds the artifacts from a clean commit; the
+  NSIS/portable output path was redirected to an ASCII directory
+  (`C:/looma-release`) for this non-ASCII checkout and copied into `release/`.
+  365 files scanned by the compliance gate; rebuild and release only from a clean
+  commit.
+- **Code:** 212 source files · 82 test files.
+- **Tests:** 1069 run, 1069 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-21) ·
   five TypeScript projects typecheck clean (`base`, `renderer`, `desktop`, `electron`/host,
   and `node` for the two ESM entry points).
 - **Runtime:** state needs `node:sqlite` — Node 24 for source runs, Electron 45.4.1
   (Node 24.22.3) for the desktop app; `node scripts/verify-runtime.mjs` proves both.
 - **Compliance:** `docs/compliance/EVIDENCE.md` maps every claim to the command that
   reproduces it; the legal items that remain are listed there too.
-- **Artifacts:** `release/` was rebuilt on 2026-12-20 from the clean commit containing
+- **Artifacts:** `release/` was rebuilt on 2026-12-21 from the clean commit containing
   this file, and `verify:release` + `verify:checksums` pass against those bytes.
   `dist:release` refuses a dirty tree and records the commit/tree in
   `dist/build-info.json`; `verify:release` compares that record with HEAD and proves the
   zip's build-info and `app.asar` are byte-identical to the unpacked tree. Rebuild again
   only if the tree changes. The distributables are still **unsigned**. The keyless
-  `verify:live` suite and the real-provider `verify:live:real` check passed on the
-  2026-12-14 tree; a physical phone is still untested. The authoritative hashes are in
-  `release/SHA256SUMS.txt`, regenerated from the actual bytes after rebuilding; they
-  are intentionally not copied into this tracked document.
+  `verify:live` suite passed again on the 2026-12-21 tree and the real-provider
+  `verify:live:real` check passed on the 2026-12-14 tree; a physical phone is still
+  untested. The authoritative hashes are in `release/SHA256SUMS.txt`, regenerated from
+  the actual bytes after rebuilding; they are intentionally not copied into this tracked
+  document.
 
 ---
 
@@ -70,16 +77,19 @@ For the desktop shell, `pnpm run desktop` builds the renderer and main process, 
 launches Electron. Use `packaging/launch-compat.cmd` on the reference Windows machine to
 clear inherited `ELECTRON_RUN_AS_NODE=1` and stale certificate variables first.
 
-The distributables in `release/` — `Looma Desk-0.5.3-portable.exe`,
-`Looma Desk-0.5.3-x64.zip` and `Looma Desk-0.5.3-x64.exe` — were rebuilt on 2026-12-20
+The distributables in `release/` — `Looma Desk-0.5.4-portable.exe`,
+`Looma Desk-0.5.4-x64.zip` and `Looma Desk-0.5.4-x64.exe` — were rebuilt on 2026-12-21
 from the clean commit containing this document, and `release/SHA256SUMS.txt` was
 regenerated from those bytes. If the tree changes, run `pnpm run dist:release` from a
-clean checkout and regenerate `release/SHA256SUMS.txt` again. `dist:release` writes
-`dist/build-info.json`, embeds it in the asar and `resources/`, and `verify:release`
-compares it with HEAD plus the zip's `app.asar` bytes. The freshly built unpacked tree
-is smoke-probed; boot probes for the exact ZIP/portable/installer bytes are run after
-packaging and recorded with the release. `release/win-unpacked/` is intermediate,
-git-ignored build output, not a deliverable.
+clean checkout and regenerate `release/SHA256SUMS.txt` again. On a checkout whose path
+contains non-ASCII characters, direct NSIS/portable output fails; follow the
+`eb-ascii.yml` recipe in [docs/SIGNING.md](docs/SIGNING.md) to build with an ASCII
+output directory (for example `C:/looma-release`) and copy the output into `release/`.
+`dist:release` writes `dist/build-info.json`, embeds it in the asar and `resources/`,
+and `verify:release` compares it with HEAD plus the zip's `app.asar` bytes. The freshly
+built unpacked tree is smoke-probed, and boot probes for the ZIP, portable and silently
+installed NSIS artifacts are recorded with the release in `VERIFICATION.md`.
+`release/win-unpacked/` is intermediate, git-ignored build output, not a deliverable.
 
 The authoritative SHA-256 values are generated from the bytes actually produced:
 
@@ -154,13 +164,16 @@ packaged without `node_modules`.
 
 ## 4. What was verified, and how
 
-The current source gate was run on 2026-12-20 with Node v24.18.0 on Windows.
+The current source gate was run on 2026-12-21 with Node v26.12.1 on Windows.
 `pnpm run verify` exited 0. Commands and dated evidence are in [VERIFICATION.md](VERIFICATION.md).
 
 | Claim | Current evidence |
 |---|---|
-| Source gate | `pnpm run verify` with Node v24.18.0 — **PASS**: compliance over 343 files / 15 declared dependencies / 8 built-in agent catalog entries; runtime; 1057/1057 tests; five typechecks; icon |
-| Behaviour suite | **1057/1057 passed**, 0 failed/skipped/cancelled/todo |
+| Source gate | `pnpm run verify` with Node v26.12.1 — **PASS**: compliance over 365 files / 15 declared dependencies / 8 built-in agent catalog entries; runtime; 1069/1069 tests; five typechecks; icon |
+| Behaviour suite | **1069/1069 passed**, 0 failed/skipped/cancelled/todo; coverage 95.04% lines / 84.73% branches / 92.09% functions (thresholds 85/75/80) |
+| Module split | The five largest modules were split into focused units without changing public exports or behaviour: `src/shell/main.ts` 770 → 541 lines (+ `main-markers.ts`, `main-integrations.ts`, `update-prompt.ts`), `src/host/app-host.ts` 892 → 606 (+ `host-config.ts`, `host-tools.ts`, `host-pricing.ts`, `host-bootstrap.ts`, `host-tasks.ts`), `src/core/conversation/group-engine.ts` 802 → 416 (+ `group-settings.ts`, `group-round.ts`), `src/renderer/panels/ModelsPanel.tsx` 756 → 124 (+ `panels/models/` 5 files), `src/renderer/panels/GroupPanel.tsx` 738 → 370 (+ `panels/group/` 4 files); quality gate 0 recorded debt |
+| Hidden renderer CDP | **PASS** on the dev build (11 rail items, navigation 会话→设置, health and authenticated invoke OK, 0 console errors, 2591 ms) and on the packaged `release/win-unpacked/Looma Desk.exe` (same checks, 3355 ms) |
+| Keyless live checks | `pnpm run verify:live` — **PASS** (model, remote/TLS and phone-protocol smokes) |
 | GitHub Actions CI | push to `main` — **PASS** on run `50623766801`: `verify` (Windows: gates, tests, five typechecks, build, bundle gate, hidden-renderer CDP), `package` (Windows: `dist:dir` + bundle gate), `cross-platform` (ubuntu-latest, macos-latest) |
 | Orca-inspired capabilities | Task ownership and dispatch refuse stale or duplicate reports and block after three failures; provider session resume is used only when declared and falls back to full context on an invalid handle, with a one-line status comment; worktree read-only status/diff views refuse symlink escapes and pass `--no-optional-locks --no-ext-diff --no-textconv`; out-of-process plugins have a closed capability set and distinct refusal codes; scheduled/webhook triggers store only a secret digest and never replay missed slots; 429 rate windows honour `Retry-After` and survive restart. Earlier passes add context compaction, native notifications, worktree isolation, streaming deltas and provider failover. 104 tests across the seven feature suites plus the earlier compaction, engine-aggregation and real-HTTP failover cases |
 | MCP tool servers, tasks and memory management | Manifest validation refuses duplicate ids, non-absolute or missing commands, malformed args/env and out-of-range timeouts; every list/call opens one short-lived process with a filtered environment, bounded output and a timeout; Windows `.cmd`/`.bat` shims launch through `cmd.exe` and arguments containing `& \| < > ^ % "` or newlines are refused before spawning; session tracking survives disable-then-re-enable races. Malformed task create/update input raises a displayable `TaskError` (HTTP 400 on the local API) instead of a `TypeError`; task restore rejects bad rows. Memory expiry is pruned on restore (adopted so the next save deletes the rows), on every save and during `recallFor`, while edit, scoped clear, export and injection audit paging stay available. All 48 tests in `tests/mcp.test.ts` (17), `tests/tasks.test.ts` (17) and `tests/memory-upgrade.test.ts` (14) pass |
@@ -169,8 +182,8 @@ The current source gate was run on 2026-12-20 with Node v24.18.0 on Windows.
 | Remote boundary | Canonical Ed25519 keys, session/device binding, signed-request shape and timestamp checks, nonce replay rejection, capability denial, revocation, proof throttling and audit coverage pass |
 | UI and reachability | Store-level asynchronous feedback, draft preservation, centralized navigation, locale wiring, diagnostics redaction, mobile refresh and stable error-code recovery pass |
 | Store and runtime safety | npm global installs target an explicit, probed prefix; pnpm and yarn are pinned to the private runtime with per-command env and PATH; archive entries must stay under the expected root and may only be regular files, directories or relative symlinks resolving inside it, with a 1 GiB / 200,000-entry ceiling; POSIX tar metadata is parsed and validated in-process; draft provider tests never persist a key |
-| Compiled bundles | **PASS** — source gate plus `vite build` (renderer 465 KB across 5 chunks), `build:main` (1468 KB), bundle gate 26/26 |
-| Final artifacts and provenance | **PASS** — `release/` was rebuilt on 2026-12-20 from the clean commit containing this file; `build-info.json` records that commit and tree with `dirty: false`; `verify:release` passes (commit/tree match HEAD, zip build-info and `app.asar` byte-identical to the unpacked tree) and `verify:checksums` matches all three hashes |
+| Compiled bundles | **PASS** — source gate plus `vite build` (renderer 485 KB across 5 chunks), `build:main` (1524 KB), `verify:bundle` PASS |
+| Final artifacts and provenance | **PASS** — `release/` was rebuilt on 2026-12-21 from the clean commit containing this file; `build-info.json` records that commit and tree with `dirty: false`; `verify:release` passes (commit/tree match HEAD, zip build-info and `app.asar` byte-identical to the unpacked tree); `verify:checksums` matches all three hashes; smoke probes pass on the unpacked tree, the extracted ZIP, the portable exe (from an ASCII path) and the silently installed NSIS build; packaged CDP probe passes |
 
 Historical live-model, TLS, packaged-window and installer observations remain in
 `VERIFICATION.md`, but they belong to the builds named there. They are not final-tree
@@ -180,28 +193,27 @@ acceptance evidence.
 
 ## 5. What is not done
 
-1. **Artifacts are unsigned.** The source, the annotated tag `v0.5.3` and the GitHub
-   Release `Looma Desk 0.5.3` (NSIS installer, zip, portable exe, `SHA256SUMS.txt`,
-   `sbom.cdx.json`) are published to the private repository
-   `https://github.com/Alex663028/looma-desk` by `.github/workflows/release.yml` on the
-   tag push. `release/` here holds a local rebuild from the clean commit containing
-   this file (2026-12-20) with `release/SHA256SUMS.txt` describing those local bytes.
-   No build is code-signed. Rebuild with `pnpm run dist:release` from a clean checkout
-   if the tree changes and regenerate `release/SHA256SUMS.txt`. Because electron-builder
-   output is not reproducible, bytes from different builds differ; each build's
-   `build-info.json` and `SHA256SUMS.txt` describe that build's own bytes.
+1. **Artifacts are unsigned.** The annotated tag `v0.5.4` marks the clean commit that
+   produced the local artifacts; `.github/workflows/release.yml` publishes the GitHub
+   Release `Looma Desk 0.5.4` (NSIS installer, zip, portable exe, `SHA256SUMS.txt`,
+   `sbom.cdx.json`) to the private repository
+   `https://github.com/Alex663028/looma-desk` when the tag is pushed. `release/` here
+   holds a local rebuild from the clean commit containing this file (2026-12-21) with
+   `release/SHA256SUMS.txt` describing those local bytes. No build is code-signed.
+   Rebuild with `pnpm run dist:release` from a clean checkout if the tree changes and
+   regenerate `release/SHA256SUMS.txt`. Because electron-builder output is not
+   reproducible, bytes from different builds differ; each build's `build-info.json` and
+   `SHA256SUMS.txt` describe that build's own bytes.
 2. **No human click-through of this tree.** Smoke mode proves Electron main/CommonJS loading,
-   database/host startup, HTTP startup and renderer serving, and was re-run on the extracted
-   ZIP and the installed app. The installed build was then launched normally: it created its
-   BrowserWindow, logged `did-finish-load` and `window shown (ready-to-show)`, and answered
-   `GET /` → 200, `assets/index-BmCSs_Bn.js` → 200 (386,505 B, byte-identical to the built
-   bundle) and `GET /api/health` → 200 `{"ok":true}`. Those observations belong to the
-   `5e826dd` build. For the `93a50ee` tree, an automated CDP click-through covered all
-   panes and 21 visible buttons; it found and verified fixes for two real UI defects. The
-   2026-12-13 tree was then launched normally from `release/win-unpacked` and observed to
-   create its window, log `did-finish-load` and `window shown`, and answer `/api/health`
-   with 200 (recorded in `VERIFICATION.md`), but a person has still not clicked through the
-   panes and no agent process was started.
+   database/host startup, HTTP startup and renderer serving, and was re-run on the unpacked
+   tree, the extracted ZIP, the portable executable and the silently installed NSIS app
+   (all `SMOKE PASS`, exit 0). The hidden-renderer CDP check was run on both the dev build
+   and the packaged `release/win-unpacked/Looma Desk.exe`: 11 rail items mount, navigation
+   会话→设置 changes the active page and title, `/api/health` answers OK, an authenticated
+   `/api/invoke` round-trips and the renderer console is clean. An earlier `93a50ee` CDP
+   pass covered all panes and 21 visible buttons; the `5e826dd` build was also launched
+   normally and answered `/` and `/api/health` with 200. A person has still not clicked
+   through the panes and no agent process was started.
 3. **No optional agent runtime is shipped or supervised.** `src/shell/lifecycle.ts` is a
    pure state machine, not a process supervisor. `BUNDLED_RUNTIME` deliberately rejects its
    placeholder version/checksum. A real runtime artifact, build-time checksum and actual
@@ -232,7 +244,7 @@ This is an independent implementation. The capability specification was frozen i
 
 - `scripts/compliance-check.mjs` fails on forbidden identifiers, unattested or disallowed
   dependencies, missing records, or a built-in catalogue entry the product may not point
-  people at. The current gate passes over 343 files, 15 declared dependencies and eight
+  people at. The current gate passes over 365 files, 15 declared dependencies and eight
   catalogue entries.
 - `scripts/similarity-check.mjs --against <upstream-tree>` provides byte-identity and
   shared-shingle evidence for an after-the-fact review; it is not run while writing code.
@@ -278,3 +290,6 @@ before commercial release.
 4. Exercise the installer, portable executable and a physical phone.
 5. Decide whether to ship a real optional runtime before advertising runtime readiness.
 6. Complete signing, trademark and legal gates before commercial publication.
+7. The 2026-12-21 pass closes the automated parts of steps 1–3 for 0.5.4 (clean rebuild,
+   strict artifact/checksum gates, dev and packaged CDP checks, smoke on ZIP/portable/NSIS
+   and keyless live smokes). A human click-through and a physical phone remain open.

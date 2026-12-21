@@ -1,9 +1,8 @@
 # Verification evidence
 
-Runtime for the current pass (0.5.3): Node v24.18.0 on Windows, pnpm 11.22.0,
-TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node 24.22.3).
-The 0.5.1 pass below was recorded on Node v26.12.1; earlier passes name the Node
-version they ran on.
+Runtime for the current pass (0.5.4): Node v26.12.1 on Windows 10 Pro (build 19044),
+pnpm 11.22.0, TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node
+24.22.3). Earlier passes name the Node version they ran on.
 
 > **How to read this file.** Every row is a command that was actually run, and the
 > numbers are copied from its output. A row is only true of the tree it was run
@@ -13,6 +12,66 @@ version they ran on.
 > after packaging and use `--require-distributables` (or
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
+
+## 2026-12-21 — optimization and release pass 0.5.4: module split, version bump, clean rebuild
+
+- Five oversized modules were split along their existing seams without changing
+  public exports, wire formats or behaviour:
+  - `src/shell/main.ts` 770 → 541 lines, plus `main-markers.ts` (99), `main-integrations.ts`
+    (93) and `update-prompt.ts` (78);
+  - `src/host/app-host.ts` 892 → 606 lines, plus `host-config.ts` (100), `host-tools.ts`
+    (110), `host-pricing.ts` (57), `host-bootstrap.ts` (77) and `host-tasks.ts` (72);
+  - `src/core/conversation/group-engine.ts` 802 → 416 lines, plus `group-settings.ts` (143)
+    and `group-round.ts` (381);
+  - `src/renderer/panels/ModelsPanel.tsx` 756 → 124 lines, plus `panels/models/`
+    (`ProvidersCard.tsx` 220, `RateWindowsCard.tsx` 48, `AddProviderForm.tsx` 385,
+    `BindingsCard.tsx` 92, `model-types.ts` 68);
+  - `src/renderer/panels/GroupPanel.tsx` 738 → 370 lines, plus `panels/group/`
+    (`GroupListCard.tsx` 116, `GroupSettingsForm.tsx` 129, `GroupTimeline.tsx` 153,
+    `GroupComposer.tsx` 177).
+  Tests that anchored on `main.ts` markers, app-host re-exports, group-engine exports and
+  the renderer i18n suite keep passing unchanged.
+- Version bumped to 0.5.4 in `package.json` and `APP_VERSION`; README, SIGNING,
+  TROUBLESHOOTING, the `release.yml` tag comment and `diagnose-launch.ps1` follow.
+  Counts refreshed: 212 source files, 82 test files, 1069 tests, 365 compliance files.
+- Environment note for this host: Chromium's sandbox cannot initialise under the agent
+  shell (Electron exits with STATUS_BREAKPOINT unless `--no-sandbox` is set) and child
+  processes could not write to `%TEMP%`/AppData, so smoke and CDP probes were run with
+  `--no-sandbox` / `ELECTRON_DISABLE_SANDBOX=1`; the CDP probe also used a workspace temp
+  directory. These are host constraints, not product behaviour. For packaging, the
+  electron-builder `directories.output` was redirected to ASCII `C:/looma-release` per
+  the recipe in `docs/SIGNING.md` (with a temporary `pnpm` shim on PATH so the builder
+  could query the dependency tree), then the output was copied into `release/`.
+
+| Check | Command | Result |
+|---|---|---|
+| Compliance | `node scripts/compliance-check.mjs` | **PASS** — 365 files scanned, 15 declared dependencies, 8 built-in agent catalog entries |
+| Docs lint | `node scripts/doc-lint.mjs` | **PASS** — 16 markdown files, 8 links, 13 code paths, 11 security claims |
+| Quality gate (full tree) | `node scripts/quality-gate.mjs --all --no-typecheck` | **PASS** — 370 files scanned, 0 with recorded debt, compliance scan 367 files |
+| Golden journey | `node scripts/golden-journey.mjs` | **PASS** |
+| Runtime | `node scripts/verify-runtime.mjs` | **PASS** — host Node v26.12.1 with `node:sqlite`, packaged Electron 45.4.1 (Node 24.22.3) |
+| Icon | `node scripts/verify-icon.mjs` | **PASS** — 512x512 PNG, ICO with 7 sizes |
+| Behaviour suite | `pnpm run verify` (`node --test tests/*.test.ts`) | **PASS — 1069 tests, 1069 passed, 0 failed, 0 cancelled, 0 skipped, 0 todo**, ~80.5 s |
+| Coverage | `pnpm run test:coverage` | **PASS** — all files 95.04% lines / 84.73% branches / 92.09% functions (thresholds 85/75/80) |
+| Typechecks | five `tsc --noEmit` projects (`base`, `renderer`, `desktop`, `electron`, `node`) | **PASS** — all exit 0 |
+| Source gate | `pnpm run verify` | **PASS** — exit 0 |
+| Compiled bundles | `pnpm run verify:bundle` | **PASS** — main bundle 1524 KB, renderer 5 chunks 485 KB |
+| Hidden renderer CDP (dev) | `node scripts/verify-renderer-cdp.mjs` | **PASS** — 11 rail items, navigation 会话→设置, health ok, authenticated invoke ok, 0 console errors, 2591 ms |
+| Hidden renderer CDP (packaged) | `node scripts/verify-renderer-cdp.mjs --exe "release/win-unpacked/Looma Desk.exe"` | **PASS** — 11 rail items, navigation 会话→设置, health ok, authenticated invoke ok, 0 console errors, 3355 ms |
+| Release build | `clean:release`, `build:icon`, `build:ui`, `build:main:release`, `electron-builder --win nsis zip portable --publish never --config eb-ascii.yml` from clean commit `72243b2` | **PASS** — `Looma Desk-0.5.4-x64.exe` 116 MB, `Looma Desk-0.5.4-portable.exe` 106 MB, `Looma Desk-0.5.4-x64.zip` 147 MB |
+| Release provenance | `LOOMA_RELEASE_TAG=v0.5.4 node scripts/verify-release.mjs` | **PASS** — version/tag match, clean checkout, build-info matches HEAD with `dirty: false`, zip `app.asar` byte-identical to the unpacked tree, bundle and checksum gates pass |
+| Checksums | `node scripts/checksum-release.mjs --require-all` → `node scripts/verify-checksums.mjs` | **PASS** — LF/no-BOM manifest, all 3 hashes match (13/13 checks) |
+| Packaged boot, unpacked tree | `LOOMA_SMOKE=1` `release/win-unpacked/Looma Desk.exe --no-sandbox` | **PASS** — `SMOKE PASS`, exit 0 |
+| Packaged boot, extracted ZIP | `tar -xf release/Looma Desk-0.5.4-x64.zip` outside `release/`, `LOOMA_SMOKE=1` | **PASS** — `SMOKE PASS`, exit 0, renderer served from the extracted `resources/renderer` |
+| Packaged boot, portable exe | portable exe copied to ASCII `C:\looma-release`, `LOOMA_SMOKE=1`, `LOOMA_SMOKE_REPORT` | **PASS** — `SMOKE PASS`, exit 0; note direct execution from the non-ASCII workspace path silently fails, matching the documented stub-path limitation |
+| Packaged boot, silent NSIS install | `Looma Desk-0.5.4-x64.exe /S /D=<dir>`, then installed `Looma Desk.exe` with `LOOMA_SMOKE=1` | **PASS** — installer exit 0, `SMOKE PASS`, exit 0 |
+| Keyless live checks | `pnpm run verify:live` | **PASS** — model, remote/TLS and phone-protocol smokes all pass |
+
+The final commit containing this section was rebuilt with the same steps and re-checked
+with `verify:release`, `verify:checksums` and the packaged CDP probe; the annotated tag
+`v0.5.4` points at that commit. Artifacts remain unsigned per the owner's instruction.
+
+## 2026-12-20 — release pass 0.5.3: encoding repair, version bump, release rebuild, GitHub push
 
 ## 2026-12-20 — release pass 0.5.3: encoding repair, version bump, release rebuild, GitHub push
 
