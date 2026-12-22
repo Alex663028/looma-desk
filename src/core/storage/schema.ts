@@ -11,7 +11,7 @@
 // created, so a fresh database and an upgraded one differed forever. Add a new
 // version instead of editing an old one.
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 export const TABLES = [
   'agents',
@@ -38,6 +38,7 @@ export const TABLES = [
   'plugins',
   'plugin_bindings',
   'mcp_servers',
+  'tool_call_audit',
   'schema_migrations',
 ] as const;
 
@@ -120,12 +121,20 @@ const V5_STATEMENTS: string[] = [entityTable('plugin_bindings')];
 const V6_STATEMENTS: string[] = [entityTable('mcp_servers')];
 
 /**
+ * v7: the MCP tool call audit trail.
+ *
+ * A tool call is a side effect in the person's name; this table is the record
+ * that it happened, who asked, and how it ended. Arguments are hashed, not kept.
+ */
+const V7_STATEMENTS: string[] = [entityTable('tool_call_audit')];
+
+/**
  * Every statement the current schema consists of, newest last.
  *
  * Useful for inspection and for a test that proves the frozen versions add up to
  * this list; it is not what `open()` runs.
  */
-export const DDL: string[] = [...V1_STATEMENTS, ...V2_STATEMENTS, ...V3_STATEMENTS, ...V4_STATEMENTS, ...V5_STATEMENTS, ...V6_STATEMENTS];
+export const DDL: string[] = [...V1_STATEMENTS, ...V2_STATEMENTS, ...V3_STATEMENTS, ...V4_STATEMENTS, ...V5_STATEMENTS, ...V6_STATEMENTS, ...V7_STATEMENTS];
 
 export interface Migration {
   version: number;
@@ -140,4 +149,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 4, name: 'persist tasks, sessions, status, triggers and rate limits', statements: V4_STATEMENTS },
   { version: 5, name: 'persist plugin bindings', statements: V5_STATEMENTS },
   { version: 6, name: 'persist mcp servers', statements: V6_STATEMENTS },
+  { version: 7, name: 'persist mcp tool call audit', statements: V7_STATEMENTS },
 ];

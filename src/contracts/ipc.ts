@@ -24,6 +24,7 @@ import type {
   PluginRecord,
   PluginBinding,
   McpServerView,
+  ToolCallAuditRecord,
   McpToolInfo,
   McpCallResult,
   RateWindow,
@@ -161,6 +162,7 @@ export const IPC_CHANNELS = {
   // External tool servers over the Model Context Protocol. Listing is read-only;
   // install/enable/remove change what can be launched; tools/call runs one tool.
   mcpList: 'looma:mcp.list',
+  mcpAudit: 'looma:mcp.audit',
   mcpInstall: 'looma:mcp.install',
   mcpEnable: 'looma:mcp.enable',
   mcpRemove: 'looma:mcp.remove',
@@ -473,6 +475,7 @@ export interface IpcRequestMap {
   'looma:plugin.bind': { agentId: Identifier; pluginId: Identifier | null };
   // The server manifest as JSON text; the host parses and validates it.
   'looma:mcp.list': undefined;
+  'looma:mcp.audit': undefined;
   'looma:mcp.install': { document: string };
   'looma:mcp.enable': { serverId: Identifier; enabled: boolean };
   'looma:mcp.remove': { serverId: Identifier };
@@ -644,6 +647,7 @@ export interface IpcResponseMap {
   'looma:plugin.remove': { removed: boolean; unbound: number };
   'looma:plugin.bind': { agentId: Identifier; pluginId: Identifier | null };
   'looma:mcp.list': McpServerView[];
+  'looma:mcp.audit': ToolCallAuditRecord[];
   'looma:mcp.install': McpServerView;
   'looma:mcp.enable': McpServerView;
   'looma:mcp.remove': { removed: boolean };

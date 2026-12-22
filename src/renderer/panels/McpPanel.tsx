@@ -1,5 +1,5 @@
 import React from 'react';
-import type { Agent, Identifier, McpServerView, McpToolInfo, ToolSet } from '../../contracts/domain.ts';
+import type { Agent, Identifier, McpServerView, McpToolInfo, ToolCallAuditRecord, ToolSet } from '../../contracts/domain.ts';
 import { Badge, Button, Card, EmptyState, ErrorBanner, Field, Toolbar } from '../components/primitives.tsx';
 import { t } from '../view-model/i18n.ts';
 import { agentHasServerGrant, withServerGrant } from '../view-model/mcp-access.ts';
@@ -28,6 +28,7 @@ function parseArgs(raw: string): Record<string, unknown> | null {
 export function McpPanel({
   servers,
   agents,
+  audit,
   busy,
   error,
   tools,
@@ -41,6 +42,7 @@ export function McpPanel({
 }: {
   servers: McpServerView[];
   agents: Agent[];
+  audit: ToolCallAuditRecord[];
   busy: boolean;
   error: string | null;
   tools: Record<Identifier, McpToolInfo[]>;
@@ -316,6 +318,37 @@ export function McpPanel({
             </div>
             <pre className="msg__toolpre">{callResult.text}</pre>
           </>
+        )}
+      </Card>
+
+      <Card title={t('mcp.audit')}>
+        <p className="hint">{t('mcp.auditHint')}</p>
+        {audit.length === 0 ? (
+          <EmptyState title={t('mcp.auditEmpty')} hint="" />
+        ) : (
+          <ul className="rows">
+            {audit.slice(0, 20).map((row) => (
+              <li className="row" key={row.id}>
+                <div className="row__main">
+                  <span className="row__name mono">{row.serverId}/{row.tool}</span>
+                  <span className="row__meta">
+                    {new Date(row.at).toLocaleString()}
+                    {' · '}
+                    {row.actor === 'local'
+                      ? t('mcp.auditLocal')
+                      : agents.find((a) => a.id === row.actor)?.displayName ?? row.actor}
+                    {' · '}
+                    {row.durationMs} ms
+                  </span>
+                </div>
+                <div className="row__side">
+                  <Badge tone={row.outcome === 'ok' ? 'active' : 'attention'}>
+                    {t(`mcp.auditOutcome.${row.outcome}`)}
+                  </Badge>
+                </div>
+              </li>
+            ))}
+          </ul>
         )}
       </Card>
     </div>

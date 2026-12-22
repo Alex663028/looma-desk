@@ -17,6 +17,8 @@ function requireServerId(value: unknown): Identifier {
 export const mcpHandlers: HandlerTable = {
   [IPC_CHANNELS.mcpList]: (host) => (host as AppHost).mcp.listViews(),
 
+  [IPC_CHANNELS.mcpAudit]: (host) => (host as AppHost).toolAudit.list(100),
+
   [IPC_CHANNELS.mcpInstall]: (host, payload) => {
     const h = host as AppHost;
     const p = payload as { document?: unknown };
@@ -65,10 +67,25 @@ export const mcpHandlers: HandlerTable = {
       && (typeof rawArgs !== 'object' || Array.isArray(rawArgs))) {
       throw new McpError('configuration', 'Tool arguments must be a JSON object');
     }
-    return await h.mcp.call(
-      serverId,
-      p.tool.trim(),
-      rawArgs === null || rawArgs === undefined ? undefined : rawArgs as Record<string, unknown>,
-    );
+    const tool = p.tool.trim();
+    const args = rawArgs === null || rawArgs === undefined
+      ? undefined
+      : rawArgs as Record<string, unknown>;
+    const started = Date.now();
+    try {
+      const result = await h.mcp.call(serverId, tool, args);
+      h.toolAudit.record({
+        actor: 'local', serverId, tool,
+        outcome: result.isError ? 'error' : 'ok',
+        durationMs: Date.now() - started, args: args ?? {},
+      });
+      return result;
+    } catch (e) {
+      h.toolAudit.record({
+        actor: 'local', serverId, tool,
+        outcome: 'error', durationMs: Date.now() - started, args: args ?? {},
+      });
+      throw e;
+    }
   },
 };

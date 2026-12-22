@@ -532,6 +532,7 @@ export function App(): React.ReactElement {
             <McpPanel
               servers={state.mcpServers}
               agents={state.agents}
+              audit={state.mcpAudit}
               busy={state.mcpBusy}
               error={state.mcpError}
               tools={state.mcpTools}

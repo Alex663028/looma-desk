@@ -652,6 +652,19 @@ export interface McpToolInfo {
   inputSchema: Record<string, unknown> | null;
 }
 
+/** One recorded MCP tool call attempt. Arguments are hashed, never stored. */
+export interface ToolCallAuditRecord {
+  id: Identifier;
+  at: Timestamp;
+  /** agent id, or 'local' for a manual call from the MCP pane */
+  actor: string;
+  serverId: Identifier;
+  tool: string;
+  outcome: 'ok' | 'error' | 'denied' | 'cancelled';
+  durationMs: number;
+  argsSha256: string;
+}
+
 /** The flattened answer of one `tools/call`. */
 export interface McpCallResult {
   text: string;

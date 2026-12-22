@@ -12,6 +12,7 @@ import type {
   AuditRecord,
   Group,
   McpServerRecord,
+  ToolCallAuditRecord,
   MemoryRecord,
   Message,
   PluginBinding,
@@ -32,6 +33,7 @@ import type { WorktreeManager } from '../core/agents/worktree-manager.ts';
 import type { ModelRegistry } from '../core/models/registry.ts';
 import type { ProviderConfig } from '../core/models/types.ts';
 import { MAX_AUDIT_RECORDS } from '../core/remote/audit-log.ts';
+import { MAX_TOOL_AUDIT_RECORDS } from '../core/mcp/tool-audit.ts';
 import { rateWindowKey } from '../core/models/rate-windows.ts';
 
 export class HostPersistence {
@@ -179,6 +181,11 @@ export class HostPersistence {
       () => ({ kind: 'plugin-binding' }),
     );
     w.write(
+      'tool_call_audit',
+      h.toolAudit.export().map((record) => ({ id: record.id, data: record })),
+      () => ({ kind: 'tool-call-audit' }),
+    );
+    w.write(
       'mcp_servers',
       h.mcp.exportRecords().map((record) => ({ id: record.serverId, data: record })),
       () => ({ kind: 'mcp-server' }),
@@ -274,6 +281,9 @@ export class HostPersistence {
     // Only the newest records survive AuditLog.restore(), so decode just that tail
     // instead of parsing an oversized legacy table in full. Every on-disk id is still
     // adopted (ids-only query) so the next save deletes exactly what was trimmed.
+    const toolAuditRows = h.db.tailEntries<ToolCallAuditRecord>('tool_call_audit', MAX_TOOL_AUDIT_RECORDS);
+    h.toolAudit.restore(toolAuditRows.map((row) => row.data));
+    h.writer.adopt('tool_call_audit', h.db.ids('tool_call_audit'));
     const auditRows = h.db.tailEntries<AuditRecord>('audit_records', MAX_AUDIT_RECORDS);
     h.remote.audit.restore(auditRows.map((row) => row.data));
     h.writer.adopt('audit_records', h.db.ids('audit_records'));

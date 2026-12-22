@@ -133,6 +133,7 @@ export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
   IPC_CHANNELS.pluginRemove,
   IPC_CHANNELS.pluginBind,
   IPC_CHANNELS.mcpList,
+  IPC_CHANNELS.mcpAudit,
   IPC_CHANNELS.mcpInstall,
   IPC_CHANNELS.mcpEnable,
   IPC_CHANNELS.mcpRemove,

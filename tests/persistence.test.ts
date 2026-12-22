@@ -17,9 +17,9 @@ test('M2: migrations apply once against a real SQLite file', () => {
   const db = new LocalDatabase(path);
   assert.deepEqual(db.appliedVersions(), []);
   const first = db.open();
-  assert.equal(first.length, 6);
-  assert.deepEqual(first.map((migration) => migration.version), [1, 2, 3, 4, 5, 6]);
-  assert.deepEqual(db.appliedVersions(), [1, 2, 3, 4, 5, 6]);
+  assert.equal(first.length, 7);
+  assert.deepEqual(first.map((migration) => migration.version), [1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(db.appliedVersions(), [1, 2, 3, 4, 5, 6, 7]);
   assert.equal(db.open().length, 0, 'idempotent on reopen');
   assert.equal(db.schemaVersion(), SCHEMA_VERSION);
   db.close();
@@ -154,10 +154,10 @@ test('persistence: an adopted deletion survives a failed save and retry', () => 
 });
 
 test('M2: migration planner validates gaps', () => {
-  assert.equal(planMigrations([], MIGRATIONS).length, 6);
-  assert.deepEqual(planMigrations([1], MIGRATIONS).map((migration) => migration.version), [2, 3, 4, 5, 6]);
+  assert.equal(planMigrations([], MIGRATIONS).length, 7);
+  assert.deepEqual(planMigrations([1], MIGRATIONS).map((migration) => migration.version), [2, 3, 4, 5, 6, 7]);
   // A version newer than this build knows about is refused rather than half-applied.
-  assert.throws(() => planMigrations([7], MIGRATIONS), MigrationPlanError);
+  assert.throws(() => planMigrations([8], MIGRATIONS), MigrationPlanError);
 });
 
 test('M2: a v1 database upgrades in place without losing existing data', () => {
@@ -169,8 +169,8 @@ test('M2: a v1 database upgrades in place without losing existing data', () => {
 
   const upgraded = new LocalDatabase(path);
   const pending = upgraded.open();
-  assert.deepEqual(pending.map((migration) => migration.version), [2, 3, 4, 5, 6]);
-  assert.deepEqual(upgraded.appliedVersions(), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(pending.map((migration) => migration.version), [2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(upgraded.appliedVersions(), [1, 2, 3, 4, 5, 6, 7]);
   assert.equal(upgraded.tableExists('ledger_hard_stops'), true);
   assert.equal(upgraded.tableExists('worktrees'), true);
   assert.equal(upgraded.tableExists('tasks'), true);

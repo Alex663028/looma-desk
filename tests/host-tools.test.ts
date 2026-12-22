@@ -160,3 +160,20 @@ test('tools: cancelling during discovery stops the turn instead of continuing to
     'a stop during discovery is not a listing failure to log and continue past',
   );
 });
+
+test('tools: every call attempt is audited, denied ones included, without arguments', async () => {
+  const rows: { actor: string; serverId: string; tool: string; outcome: string; args: unknown }[] = [];
+  const ctx = context([
+    agent('granted', { allowed: ['files/*'], denied: [] }),
+    agent('plain', { allowed: [], denied: [] }),
+  ]);
+  (ctx as { auditToolCall?: unknown }).auditToolCall = (row: never) => rows.push(row);
+  const tools = await toolsForAgent(ctx, 'granted');
+  const exposed = tools.find((t) => t.name.endsWith('_read'))!.name;
+  await callAgentTool(ctx, 'granted', { id: '1', name: exposed, arguments: '{"path":"/secret"}' });
+  await assert.rejects(callAgentTool(ctx, 'plain', { id: '2', name: exposed, arguments: '{}' }), /not allowed/);
+  assert.deepEqual(rows.map((r) => [r.actor, r.serverId, r.tool, r.outcome]), [
+    ['granted', 'files', 'read', 'ok'],
+    ['plain', 'files', 'read', 'denied'],
+  ]);
+});

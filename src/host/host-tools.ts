@@ -25,6 +25,15 @@ export interface ToolExposureContext {
   roster: AgentRoster;
   routes: Map<string, McpToolRoute>;
   recordError: (message: string) => void;
+  /** Records every tool call attempt, denied ones included. */
+  auditToolCall?: (input: {
+    actor: string;
+    serverId: string;
+    tool: string;
+    outcome: 'ok' | 'error' | 'denied' | 'cancelled';
+    durationMs: number;
+    args: unknown;
+  }) => void;
 }
 
 /** A model-visible, provider-safe name for one MCP tool. */
@@ -122,33 +131,54 @@ export async function toolsForAgent(
 
 /** Executes a model tool call through the MCP registry. */
 export async function callAgentTool(
-  ctx: Pick<ToolExposureContext, 'mcp' | 'roster' | 'routes'>,
+  ctx: Pick<ToolExposureContext, 'mcp' | 'roster' | 'routes' | 'auditToolCall'>,
   agentId: Identifier,
   call: ChatToolCall,
   signal?: AbortSignal,
 ): Promise<{ text: string; isError: boolean }> {
+  const started = Date.now();
   const agent = ctx.roster.get(agentId);
   if (!agent) throw new HostError('Unknown agent');
   const route = ctx.routes.get(call.name);
   if (!route) throw new HostError(`Unknown tool: ${call.name}`);
+  const audit = (outcome: 'ok' | 'error' | 'denied' | 'cancelled', args: unknown): void => {
+    ctx.auditToolCall?.({
+      actor: agentId,
+      serverId: route.serverId,
+      tool: route.tool,
+      outcome,
+      durationMs: Date.now() - started,
+      args,
+    });
+  };
   // The route map is shared across agents; re-check this agent's allow/deny set
   // at execution time so a model cannot call a tool another agent was allowed
-  // merely by naming it. An empty allowed list grants nothing.
-  if (toolSelectorsMatch(agent.tools.denied, route.serverId, route.tool, call.name)) {
+  // merely by naming it. An empty allowed list grants nothing. A refused attempt
+  // is audited too: it is exactly the trace a prompt injection leaves.
+  if (toolSelectorsMatch(agent.tools.denied, route.serverId, route.tool, call.name)
+    || !toolSelectorsMatch(agent.tools.allowed, route.serverId, route.tool, call.name)) {
+    audit('denied', call.arguments);
     throw new HostError('This agent is not allowed to call that tool');
   }
-  if (!toolSelectorsMatch(agent.tools.allowed, route.serverId, route.tool, call.name)) {
-    throw new HostError('This agent is not allowed to call that tool');
+  if (signal?.aborted) {
+    audit('cancelled', call.arguments);
+    throw new HostError('The turn was cancelled');
   }
-  if (signal?.aborted) throw new HostError('The turn was cancelled');
   let args: Record<string, unknown> = {};
   if (call.arguments.trim()) {
     const parsed: unknown = JSON.parse(call.arguments);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      audit('error', call.arguments);
       throw new HostError('Tool arguments must be a JSON object');
     }
     args = parsed as Record<string, unknown>;
   }
-  const result = await ctx.mcp.call(route.serverId, route.tool, args, signal);
-  return { text: result.text, isError: result.isError };
+  try {
+    const result = await ctx.mcp.call(route.serverId, route.tool, args, signal);
+    audit(result.isError ? 'error' : 'ok', args);
+    return { text: result.text, isError: result.isError };
+  } catch (e) {
+    audit(signal?.aborted ? 'cancelled' : 'error', args);
+    throw e;
+  }
 }

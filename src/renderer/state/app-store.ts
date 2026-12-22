@@ -7,7 +7,7 @@
 // below so the public `AppStore` API stays flat for every panel and test.
 import type {
   Agent, AgentWorktree, Group, Message, Skill, SkillBinding, MemoryRecord, TrustedDevice, Identifier,
-  PluginRecord, PluginBinding, Trigger, RateWindow, McpServerView,
+  PluginRecord, PluginBinding, Trigger, RateWindow, McpServerView, ToolCallAuditRecord,
   WorkTask, InjectionLog,
 } from '../../contracts/domain.ts';
 import type { UsageSummary } from '../../contracts/ipc.ts';
@@ -116,7 +116,7 @@ export class AppStore {
       const [
         agents, groups, skills, memories, usage, remote, providers, models, presets,
         devices, worktrees, plugins, triggers, rateWindows, mcpServers, taskRows, injectionRows,
-        skillBindingRows,
+        skillBindingRows, mcpAuditRows,
       ] = await Promise.all([
         this.invoke(IPC_CHANNELS.agentList, undefined),
         this.invoke(IPC_CHANNELS.groupList, undefined),
@@ -161,6 +161,9 @@ export class AppStore {
         this.invoke(IPC_CHANNELS.skillBindings, undefined)
           .then((r) => (Array.isArray(r) ? r as SkillBinding[] : this.state.skillBindings))
           .catch(() => { optionalFailed = true; return this.state.skillBindings; }),
+        this.invoke(IPC_CHANNELS.mcpAudit, undefined)
+          .then((r) => (Array.isArray(r) ? r as ToolCallAuditRecord[] : this.state.mcpAudit))
+          .catch(() => { optionalFailed = true; return this.state.mcpAudit; }),
       ]);
       const groupList = groups as Group[];
       const selected = this.state.selectedGroupId ?? groupList[0]?.id ?? null;
@@ -213,6 +216,7 @@ export class AppStore {
         pluginBindings: pluginPayload.bindings ?? [],
         triggers: triggerPayload,
         mcpServers: Array.isArray(mcpServers) ? mcpServers : this.state.mcpServers,
+        mcpAudit: Array.isArray(mcpAuditRows) ? mcpAuditRows : this.state.mcpAudit,
         tasks: Array.isArray(taskRows) ? taskRows : this.state.tasks,
         memoryInjections: injectionRows,
         rateWindows: Array.isArray((rateWindows as { windows?: RateWindow[] }).windows)

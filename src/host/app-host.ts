@@ -38,6 +38,7 @@ import { TaskBoard } from '../core/tasks/task-board.ts';
 import { TriggerStore } from '../core/triggers/trigger-store.ts';
 import { PluginRegistry } from '../core/plugins/plugin-registry.ts';
 import { McpRegistry } from '../core/mcp/registry.ts';
+import { ToolCallAuditLog } from '../core/mcp/tool-audit.ts';
 import { buildToolchainReport, persistToolchainDirsFile } from './toolchain.ts';
 import { newId, now } from '../core/util.ts';
 import { exportHostBackup } from './backup-export.ts';
@@ -131,6 +132,7 @@ export class AppHost {
   plugins: PluginRegistry;
   /** installed MCP tool servers; see mcp/ */
   mcp: McpRegistry;
+  toolAudit: ToolCallAuditLog;
   /** directories searched for node/npm before PATH; persisted beside the database */
   toolchainDirs: string[];
   /** path of the state database, used to locate the toolchain settings file */
@@ -235,6 +237,7 @@ export class AppHost {
     });
     this.plugins = new PluginRegistry({ clock: this.clock });
     this.mcp = new McpRegistry({ clock: this.clock });
+    this.toolAudit = new ToolCallAuditLog({ clock: this.clock });
     const mock = new MockAgentAdapter();
     this.adapter = config.adapter ?? new RoutingAgentAdapter({
       fallback: mock,
@@ -452,7 +455,12 @@ export class AppHost {
     call: ChatToolCall,
     signal?: AbortSignal,
   ): Promise<{ text: string; isError: boolean }> {
-    return callMcpTool({ mcp: this.mcp, roster: this.roster, routes: this.mcpToolRoutes }, agentId, call, signal);
+    return callMcpTool({
+      mcp: this.mcp,
+      roster: this.roster,
+      routes: this.mcpToolRoutes,
+      auditToolCall: (input) => { this.toolAudit.record(input); },
+    }, agentId, call, signal);
   }
 
   /** Worst-case input-bearing attempts reserved by the budget preflight. */

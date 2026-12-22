@@ -485,6 +485,17 @@ test('mcp: host channels install, enable, list tools, call, persist across resta
     assert.equal(servers.length, 1, 'installed server persists across restart');
     assert.equal(servers[0]?.serverId, 'stub');
     assert.equal(servers[0]?.enabled, true);
+    // The manual call above left an audit row, and it survives the restart.
+    const audit = await reopened.dispatch(IPC_CHANNELS.mcpAudit, undefined) as {
+      actor: string; serverId: string; tool: string; outcome: string; argsSha256: string;
+    }[];
+    assert.equal(audit.length, 1);
+    assert.deepEqual(
+      [audit[0]?.actor, audit[0]?.serverId, audit[0]?.tool, audit[0]?.outcome],
+      ['local', 'stub', 'echo', 'ok'],
+    );
+    assert.match(audit[0]?.argsSha256 ?? '', /^[0-9a-f]{64}$/);
+    assert.equal(JSON.stringify(audit).includes('from host'), false, 'arguments are hashed, not stored');
     const removed = await reopened.dispatch(IPC_CHANNELS.mcpRemove, { serverId: 'stub' }) as { removed: boolean };
     assert.equal(removed.removed, true);
     assert.equal(reopened.mcp.list().length, 0);
