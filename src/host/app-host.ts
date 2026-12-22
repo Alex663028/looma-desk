@@ -241,6 +241,7 @@ export class AppHost {
     this.mcp = new McpRegistry({ clock: this.clock });
     this.toolAudit = new ToolCallAuditLog({ clock: this.clock });
     this.toolApprovals = new ToolApprovalQueue({ clock: this.clock });
+    this.mcp.onServerInvalidated = (serverId) => { this.toolApprovals.forgetServer(serverId); };
     const mock = new MockAgentAdapter();
     this.adapter = config.adapter ?? new RoutingAgentAdapter({
       fallback: mock,

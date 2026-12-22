@@ -9,7 +9,7 @@ export type Milliseconds = number;
  * reads it from package.json through Electron instead; a test keeps the two in step so
  * a release cannot ship two different answers to "which version is this?".
  */
-export const APP_VERSION = '0.5.5';
+export const APP_VERSION = '0.6.0';
 
 export type AgentState =
   | 'idle'
@@ -675,6 +675,8 @@ export interface ToolApprovalView {
   tool: string;
   /** truncated JSON of the arguments, shown so the decision is informed */
   argsPreview: string;
+  /** true when argsPreview was cut; the person is not seeing the whole call */
+  argsTruncated: boolean;
   destructive: boolean;
   openWorld: boolean;
   requestedAt: Timestamp;

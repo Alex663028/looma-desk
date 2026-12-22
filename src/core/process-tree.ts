@@ -20,15 +20,22 @@ export function processGroupSpawnOptions(platform: NodeJS.Platform = process.pla
 export function killProcessTree(
   child: Pick<ChildProcess, 'pid' | 'kill'>,
   platform: NodeJS.Platform = process.platform,
+  spawnImpl: typeof spawn = spawn,
 ): void {
   const pid = child.pid;
   if (platform === 'win32') {
     if (pid !== undefined) {
       try {
-        const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        const killer = spawnImpl('taskkill', ['/PID', String(pid), '/T', '/F'], {
           shell: false,
           windowsHide: true,
           stdio: 'ignore',
+        });
+        // A taskkill that cannot even start must not take the host down with
+        // an unhandled error event, and must not leave the child running:
+        // fall back to killing the direct child.
+        killer.on('error', () => {
+          try { child.kill('SIGKILL'); } catch { /* already gone */ }
         });
         killer.unref();
         return;

@@ -213,7 +213,14 @@ export const toolsActions = {
   async refreshApprovals(this: AppStore): Promise<void> {
     try {
       const rows = await this.invoke(IPC_CHANNELS.mcpApprovals, undefined);
-      if (Array.isArray(rows)) this.set({ mcpApprovals: rows as ToolApprovalView[] });
+      if (!Array.isArray(rows)) return;
+      const next = rows as ToolApprovalView[];
+      const prev = this.state.mcpApprovals;
+      // Polled every second on every pane: only notify when something changed,
+      // or the whole app re-renders once a second for nothing.
+      const same = prev.length === next.length
+        && prev.every((row, i) => row.id === next[i]?.id && row.expiresAt === next[i]?.expiresAt);
+      if (!same) this.set({ mcpApprovals: next });
     } catch {
       // A host without the approval channel simply has nothing pending.
     }

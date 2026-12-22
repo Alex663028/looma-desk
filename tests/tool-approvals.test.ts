@@ -55,3 +55,18 @@ test('approvals: annotation defaults are fail-closed', () => {
   assert.equal(toolNeedsApproval(null), true);
   assert.equal(toolNeedsApproval(undefined), true);
 });
+
+test('approvals: forgetting a server drops its session approvals', async () => {
+  const queue = new ToolApprovalQueue({ timeoutMs: 5_000 });
+  const first = queue.request(request);
+  queue.decide(queue.list()[0]!.id, 'session');
+  assert.equal(await first, true);
+  assert.equal(await queue.request(request), true);
+  queue.forgetServer('files');
+  const again = queue.request(request);
+  assert.equal(queue.list().length, 1, 'after removal/reinstall the call prompts again');
+  queue.decide(queue.list()[0]!.id, 'deny');
+  assert.equal(await again, false);
+  assert.equal(toolNeedsApproval({ readOnly: true, destructive: true }), true,
+    'contradictory hints fail closed');
+});

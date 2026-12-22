@@ -30,6 +30,7 @@ export function ToolApprovalPrompt({
         {approvals.length > 1 ? ` · ${t('mcp.approvalMore', { n: approvals.length - 1 })}` : ''}
       </span>
       <pre className="msg__toolpre">{current.argsPreview}</pre>
+      {current.argsTruncated ? <span>{t('mcp.approvalTruncated')}</span> : null}
       <span>
         <Button variant="danger" onClick={() => onDecide(current.id, 'deny')}>
           {t('mcp.approvalDeny')}

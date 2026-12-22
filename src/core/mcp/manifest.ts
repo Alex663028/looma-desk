@@ -10,6 +10,7 @@ import { existsSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { McpServerManifestFields } from '../../contracts/domain.ts';
 import { isLaunchHijackingName } from '../child-env.ts';
+import { isUnsafeWorkdir } from '../sandbox.ts';
 
 export const MCP_LIMITS = {
   minTimeoutMs: 1_000,
@@ -145,6 +146,10 @@ export function parseMcpManifest(raw: unknown): McpServerManifestFields {
       problems.push('workdir must be an absolute path');
     } else if (!isDirectory(workdirRaw)) {
       problems.push(`workdir is not a directory: ${workdirRaw}`);
+    } else if (isUnsafeWorkdir(workdirRaw)) {
+      // A workdir at or above home would be bound back into the sandbox
+      // read-write, silently cancelling the isolation the toggle promises.
+      problems.push('workdir must not be the home directory, an ancestor of it, or a filesystem root');
     } else {
       workdir = workdirRaw;
     }

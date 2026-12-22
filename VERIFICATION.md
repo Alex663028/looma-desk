@@ -13,6 +13,19 @@ pnpm 11.22.0, TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
 
+## 2026-12-22 — plugin/MCP trust-boundary pass (0.6.0, unreleased)
+
+- `pnpm run verify` on Linux (Node 24.22.1, pnpm 11.22.0,
+  `ELECTRON_SKIP_BINARY_DOWNLOAD=1`): **PASS** — 1105 tests, 1098 passing,
+  0 failed, 7 skipped (Windows-only paths), five typechecks, compliance scan
+  382 files, quality gate 385 files with 0 recorded debt, docs lint 17 docs /
+  12 security claims. CI run #33 on commit `725865b` (ubuntu, macos, verify,
+  package) also passed; the review-fix commit after it re-ran the same local
+  gate.
+- Version is 0.6.0 in `package.json` and `APP_VERSION` because MCP default-deny
+  is a breaking behaviour change; no 0.6.0 tag or GitHub Release exists yet,
+  and the published release remains v0.5.5 (`4366379`).
+
 ## 2026-12-22 — release pass 0.5.5: release metadata cleanup, artifact-name fix, tag publish
 
 - `electron-builder.yml` sets `publish: null` and `nsis.differentialPackage: false`;

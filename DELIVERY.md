@@ -3,6 +3,21 @@
 What this is, how to run it, what has been verified, and what is honestly not done.
 
 - **Product:** Looma Desk — a local-first desktop control plane for a team of AI agents.
+
+- **2026-12-22 plugin/MCP trust-boundary pass (unreleased, version 0.6.0 in
+  `package.json`/`APP_VERSION`; the published GitHub Release is still v0.5.5):**
+  MCP tool access is default-deny per agent (breaking: agents that relied on
+  empty-allowed-means-everything must be re-granted in the MCP pane), destructive
+  tool calls wait for human approval, approved plugin/MCP binaries are SHA-256
+  hash-pinned, manifest env values are sealed in the credential store and never
+  reach the renderer, every tool call attempt is audit-logged with hashed
+  arguments, cancellation propagates into tool sessions, stopping kills the
+  whole process tree, and each server/plugin has an opt-in OS sandbox
+  (bubblewrap/Seatbelt; refused on Windows where none is reachable from Node).
+  221 source files · 87 test files · 1105 tests (1098 passing, 7 skipped on
+  Linux; the Windows-only paths skip there) · compliance scan 382 files ·
+  quality gate 385 files, 0 recorded debt. See `docs/SECURITY.md`
+  "Plugins and MCP servers".
 - **Repository:** repair pass on branch `main`. The source of the current artifacts is the
   commit that contains this file (`git rev-parse HEAD`); it carries the Orca-inspired work:
   task ownership and dispatch, provider session resume with a status line, worktree

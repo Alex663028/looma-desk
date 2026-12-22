@@ -154,7 +154,14 @@ export async function callAgentTool(
   const agent = ctx.roster.get(agentId);
   if (!agent) throw new HostError('Unknown agent');
   const route = ctx.routes.get(call.name);
-  if (!route) throw new HostError(`Unknown tool: ${call.name}`);
+  if (!route) {
+    // Even a call naming no real tool is an attempt worth tracing.
+    ctx.auditToolCall?.({
+      actor: agentId, serverId: 'unknown', tool: call.name,
+      outcome: 'denied', durationMs: Date.now() - started, args: call.arguments,
+    });
+    throw new HostError(`Unknown tool: ${call.name}`);
+  }
   const audit = (outcome: 'ok' | 'error' | 'denied' | 'cancelled' | 'approval-denied', args: unknown): void => {
     ctx.auditToolCall?.({
       actor: agentId,

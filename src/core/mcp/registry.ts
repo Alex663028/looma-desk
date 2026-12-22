@@ -66,6 +66,11 @@ function cloneRecord(record: McpServerRecord): McpServerRecord {
 }
 
 export class McpRegistry {
+  /**
+   * Called when a server is installed, disabled or removed, so session-scoped
+   * trust (destructive-call approvals) can be dropped with the old binary.
+   */
+  onServerInvalidated: ((serverId: Identifier) => void) | null = null;
   private records = new Map<Identifier, McpServerRecord>();
   private sessions = new Map<Identifier, Set<AbortController>>();
   /** Tool lists are stable per installed manifest; avoid spawning a process every turn. */
@@ -95,6 +100,7 @@ export class McpRegistry {
       sandboxed: false,
     };
     this.records.set(record.serverId, record);
+    this.onServerInvalidated?.(record.serverId);
     return cloneRecord(record);
   }
 
@@ -117,7 +123,10 @@ export class McpRegistry {
   setEnabled(serverId: Identifier, enabled: boolean): McpServerRecord {
     const record = this.records.get(serverId);
     if (!record) throw new McpError('unknown', 'Unknown MCP server');
-    if (!enabled) this.stop(serverId);
+    if (!enabled) {
+      this.stop(serverId);
+      this.onServerInvalidated?.(serverId);
+    }
     const next: McpServerRecord = { ...record, enabled, updatedAt: this.clock() };
     this.records.set(serverId, next);
     if (!enabled) this.toolCache.delete(serverId);
@@ -139,6 +148,7 @@ export class McpRegistry {
     this.stop(serverId);
     this.records.delete(serverId);
     this.toolCache.delete(serverId);
+    this.onServerInvalidated?.(serverId);
     return { removed: true };
   }
 

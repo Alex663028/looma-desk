@@ -37,14 +37,16 @@ interface PendingApproval {
 /** How long a destructive call waits for the person before refusing itself. */
 export const TOOL_APPROVAL_TIMEOUT_MS = 120_000;
 
-function argsPreview(args: unknown): string {
+function argsPreview(args: unknown): { text: string; truncated: boolean } {
   let text: string;
   try {
     text = JSON.stringify(args ?? {}, null, 2) ?? '{}';
   } catch {
     text = '{}';
   }
-  return text.length > 1_000 ? `${text.slice(0, 1_000)}…` : text;
+  return text.length > 1_000
+    ? { text: `${text.slice(0, 1_000)}…`, truncated: true }
+    : { text, truncated: false };
 }
 
 export class ToolApprovalQueue {
@@ -83,7 +85,8 @@ export class ToolApprovalQueue {
       agentId: input.agentId,
       serverId: input.serverId,
       tool: input.tool,
-      argsPreview: argsPreview(input.args),
+      argsPreview: argsPreview(input.args).text,
+      argsTruncated: argsPreview(input.args).truncated,
       destructive: input.destructive,
       openWorld: input.openWorld,
       requestedAt: at,
@@ -122,6 +125,20 @@ export class ToolApprovalQueue {
     return true;
   }
 
+  /**
+   * Drops session approvals for one server. Removing, disabling or
+   * reinstalling a server is a new trust decision about a possibly different
+   * binary, so an approval given to the old one must not carry over.
+   */
+  forgetServer(serverId: string): void {
+    for (const key of [...this.sessionApproved]) {
+      if (key.split('\0')[1] === serverId) this.sessionApproved.delete(key);
+    }
+    for (const entry of [...this.pending.values()]) {
+      if (entry.view.serverId === serverId) entry.settle(false);
+    }
+  }
+
   /** Refuses everything pending; used on shutdown. */
   close(): void {
     for (const entry of [...this.pending.values()]) entry.settle(false);
@@ -141,6 +158,9 @@ export function toolNeedsApproval(annotations: {
   readOnly?: boolean;
   destructive?: boolean;
 } | null | undefined): boolean {
+  // Contradictory hints fail closed: a tool claiming read-only and
+  // destructive at once gets the stricter reading.
+  if (annotations?.destructive === true) return true;
   if (annotations?.readOnly === true) return false;
   return annotations?.destructive !== false;
 }

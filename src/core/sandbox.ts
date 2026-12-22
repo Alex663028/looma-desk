@@ -15,7 +15,7 @@
 //     helper, so a sandboxed spawn there is refused rather than silently run
 //     unsandboxed. Fail closed: the toggle must never lie.
 import { existsSync, statSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 
 export class SandboxUnavailableError extends Error {
@@ -35,6 +35,19 @@ export interface SandboxSpec {
   homeDir?: string;
   /** injectable for tests */
   exists?: (path: string) => boolean;
+}
+
+/**
+ * Whether a working directory would defeat the sandbox: the home directory
+ * itself, an ancestor of it, or a filesystem root. Binding any of those back
+ * read-write re-exposes exactly what the sandbox exists to hide, so manifests
+ * refuse them and the spawn path refuses them again.
+ */
+export function isUnsafeWorkdir(workdir: string, homeDir: string = homedir()): boolean {
+  const work = resolve(workdir);
+  const home = resolve(homeDir);
+  if (work === sep || /^[A-Za-z]:\\?$/.test(work)) return true;
+  return home === work || home.startsWith(work + sep);
 }
 
 export interface SandboxedInvocation {
@@ -78,6 +91,12 @@ function macProfile(workdir: string, home: string, readable: string[]): string {
 export function resolveSandboxedSpawn(spec: SandboxSpec): SandboxedInvocation {
   const platform = spec.platform ?? process.platform;
   const home = spec.homeDir ?? homedir();
+  if (isUnsafeWorkdir(spec.workdir, home)) {
+    throw new SandboxUnavailableError(
+      'Sandbox is on but the working directory is the home directory or above it, '
+      + 'which would re-expose everything the sandbox hides; choose a narrower workdir',
+    );
+  }
   const exists = spec.exists ?? existsSync;
   // Absolute file arguments (the server script, a config) are part of what the
   // person approved; without binding them back, a script under home could not

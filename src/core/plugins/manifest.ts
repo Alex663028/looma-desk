@@ -9,6 +9,7 @@
 // out-of-range timeout is rejected by name instead of being dropped or clamped: a
 // plugin loaded with fewer powers than it advertises fails later, in a way nobody can
 // attribute to the manifest that was wrong.
+import { isUnsafeWorkdir } from '../sandbox.ts';
 import { existsSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { PluginManifestFields } from '../../contracts/domain.ts';
@@ -163,6 +164,10 @@ export function parsePluginManifest(raw: unknown): PluginManifestFields {
       problems.push('workdir must be an absolute path');
     } else if (!isDirectory(workdirRaw)) {
       problems.push(`workdir is not a directory: ${workdirRaw}`);
+    } else if (isUnsafeWorkdir(workdirRaw)) {
+      // A workdir at or above home would be bound back into the sandbox
+      // read-write, silently cancelling the isolation the toggle promises.
+      problems.push('workdir must not be the home directory, an ancestor of it, or a filesystem root');
     } else {
       workdir = workdirRaw;
     }

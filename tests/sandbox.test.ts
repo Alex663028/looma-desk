@@ -93,3 +93,22 @@ test('sandbox: a sandboxed MCP server still lists and calls tools', {
   const result = await registry.call('stub', 'echo', { text: 'boxed' });
   assert.equal(result.text, 'echo:boxed');
 });
+
+test('sandbox: a workdir at or above home is refused, in manifest and at spawn', async () => {
+  const { isUnsafeWorkdir } = await import('../src/core/sandbox.ts');
+  assert.equal(isUnsafeWorkdir('/home/x', '/home/x'), true);
+  assert.equal(isUnsafeWorkdir('/home', '/home/x'), true);
+  assert.equal(isUnsafeWorkdir('/', '/home/x'), true);
+  assert.equal(isUnsafeWorkdir('/home/x/work', '/home/x'), false);
+  assert.throws(
+    () => resolveSandboxedSpawn({
+      command: '/usr/bin/node', args: [], workdir: homedir(), platform: 'linux', exists: () => true,
+    }),
+    /re-expose/,
+  );
+  const { parseMcpManifest } = await import('../src/core/mcp/manifest.ts');
+  assert.throws(
+    () => parseMcpManifest({ id: 'x', command: process.execPath, workdir: homedir() }),
+    /workdir must not be the home directory/,
+  );
+});

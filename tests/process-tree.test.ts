@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { killProcessTree, processGroupSpawnOptions } from '../src/core/process-tree.ts';
+import { EventEmitter } from 'node:events';
 
 test('process tree: killing the child also kills its grandchild', { skip: process.platform === 'win32' }, async () => {
   // The child spawns a grandchild that would sleep for a minute, prints its
@@ -48,4 +49,22 @@ test('process tree: killing the child also kills its grandchild', { skip: proces
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   assert.equal(alive, false, 'the grandchild must not outlive the tree kill');
+});
+
+test('process tree: a failing taskkill on Windows falls back to the direct kill', () => {
+  let directKills = 0;
+  const child = { pid: 4242, kill: () => { directKills += 1; return true; } };
+  const failingSpawn = (() => {
+    const proc = new EventEmitter() as InstanceType<typeof EventEmitter> & { unref: () => void };
+    proc.unref = () => {};
+    queueMicrotask(() => proc.emit('error', new Error('taskkill missing')));
+    return proc;
+  }) as never;
+  killProcessTree(child, 'win32', failingSpawn);
+  return new Promise<void>((resolve) => {
+    setTimeout(() => {
+      assert.equal(directKills, 1, 'the direct child is killed when taskkill cannot start');
+      resolve();
+    }, 20);
+  });
 });

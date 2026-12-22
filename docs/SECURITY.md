@@ -316,6 +316,40 @@ the user cannot tell a crash from a block. `src/shell/startup-log.ts` makes ever
 startup step observable, and an unwritable data directory is reported and worked
 around instead of crashing Chromium's singleton lock.
 
+## Plugins and MCP servers
+
+External processes are the widest trust boundary in the app, and the interface
+says so where they are installed: a plugin or MCP server runs as the user,
+unsandboxed by default, with the user's files and network. The controls around
+that fact, each verified by the mapped tests:
+
+- **Default-deny tool access.** An agent sees no MCP tools until the person
+  grants a server or tool in the MCP pane; denied selectors win over allowed.
+  A server no grant can match is never spawned just to list tools, and a newly
+  installed server starts disabled.
+- **Destructive calls wait for the person.** A tool declared destructive, or
+  not declared read-only (the MCP annotation defaults), prompts with the exact
+  arguments before running. Deny, timeout and turn cancellation refuse;
+  "approve for this session" is memory-only and is dropped when the server is
+  removed, disabled or reinstalled.
+- **Approved binaries are hash-pinned.** Install records the executable's
+  SHA-256; a changed binary is refused at spawn until removed and reinstalled.
+  The pin covers the executable, not script files an interpreter loads.
+- **Env secrets stay in the host.** Manifest env values are sealed in the
+  credential store, never returned to the renderer (names only), and a manifest
+  may not set launch-altering variables such as `PATH` or `NODE_OPTIONS`.
+  Inherited secret-shaped variable names are filtered from the child
+  environment.
+- **Every tool call attempt is audited**, refused ones included, with a SHA-256
+  of the canonical argument JSON rather than the arguments themselves.
+- **Optional OS sandbox per server/plugin.** When enabled, the process cannot
+  read the home directory and writes only its working directory (bubblewrap on
+  Linux, Seatbelt on macOS). A workdir at or above home is refused, since
+  binding it back would cancel the isolation. Windows has no sandbox reachable
+  from Node yet, so enabling it there refuses to start instead of pretending.
+- **Stopping kills the whole process tree**, and turn cancellation propagates
+  into in-flight tool sessions.
+
 ## Known gaps
 
 | Gap | Why it stands |
