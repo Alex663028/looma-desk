@@ -1,6 +1,6 @@
 # Verification evidence
 
-Runtime for the current pass (0.5.4): Node v26.12.1 on Windows 10 Pro (build 19044),
+Runtime for the current pass (0.5.5): Node v26.13.1 on Windows 10 Pro (build 19044),
 pnpm 11.22.0, TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node
 24.22.3). Earlier passes name the Node version they ran on.
 
@@ -12,6 +12,34 @@ pnpm 11.22.0, TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled
 > after packaging and use `--require-distributables` (or
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
+
+## 2026-12-22 — release pass 0.5.5: release metadata cleanup, artifact-name fix, tag publish
+
+- `electron-builder.yml` sets `publish: null` and `nsis.differentialPackage: false`;
+  packaging no longer writes a mismatched `latest.yml` or a stray `*.blockmap`.
+  `clean:release` removes stale copies and `verify-desktop-bundle.mjs` rejects them.
+  A temporary NSIS build to an ASCII output directory produced only the installer,
+  `win-unpacked` and `builder-debug.yml`.
+- The update check normalises GitHub's dotted asset names, so a live query from 0.5.4
+  returned the direct `v0.5.5` installer URL (`Looma.Desk-0.5.5-x64.exe`); a query at
+  0.5.5 returned `null` (no self-notification).
+- Version bumped to 0.5.5 in `package.json` and `APP_VERSION`; README, SIGNING,
+  TROUBLESHOOTING, the release workflow comment, `diagnose-launch.ps1` and DELIVERY
+  follow. The repo was made public before this pass.
+- Node v26.13.1 on Windows: 1071 tests pass, five `tsc --noEmit` projects pass,
+  compliance (366 files), doc-lint, quality gate (371 files, 0 recorded debt) and
+  golden journey pass. Keyless `smoke-model-live`, `smoke-remote-live` and
+  `smoke-mobile-live` all pass.
+- Release workflow run `51043790084` succeeded on tag `v0.5.5` (commit `4366379`) and
+  published `Looma Desk 0.5.5` at 2026-12-22T11:25:44Z with five assets:
+  `Looma.Desk-0.5.5-x64.exe` (110,951,804 bytes), `Looma.Desk-0.5.5-x64.zip`
+  (153,871,139), `Looma.Desk-0.5.5-portable.exe` (110,800,856), `SHA256SUMS.txt`
+  (278) and `sbom.cdx.json` (135,928). The attached checksum file lists the three
+  distributables under their local names.
+- CI run `51043773368` on the same commit: `verify` (including CDP and packaged
+  runtime checks), `package` and `cross-platform (ubuntu-latest)` passed;
+  `cross-platform (macos-latest)` never received a runner and was cancelled by the
+  service after 15 minutes with no steps executed.
 
 ## 2026-12-21 — optimization and release pass 0.5.4: module split, version bump, clean rebuild
 

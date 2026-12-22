@@ -43,8 +43,9 @@ What this is, how to run it, what has been verified, and what is honestly not do
   material, stops electron-builder writing unused `latest.yml`/`*.blockmap` metadata
   (`publish: null`, `nsis.differentialPackage: false`), and makes the bundle gate
   reject stray updater metadata. The 2026-12-22 release pass bumps the version to
-  0.5.5 so those fixes ship through a fresh tag build; rebuild and release only from
-  a clean commit. 366 files scanned by the compliance gate.
+  0.5.5, and its GitHub Actions Release run published the three distributables,
+  `SHA256SUMS.txt` and `sbom.cdx.json` from the tagged clean commit. Rebuild and
+  release only from a clean commit. 366 files scanned by the compliance gate.
 - **Code:** 216 source files · 82 test files.
 - **Tests:** 1071 run, 1071 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-22) ·
   five TypeScript projects typecheck clean (`base`, `renderer`, `desktop`, `electron`/host,
@@ -53,20 +54,20 @@ What this is, how to run it, what has been verified, and what is honestly not do
   (Node 24.22.3) for the desktop app; `node scripts/verify-runtime.mjs` proves both.
 - **Compliance:** `docs/compliance/EVIDENCE.md` maps every claim to the command that
   reproduces it; the legal items that remain are listed there too.
-- **Artifacts:** GitHub Release `v0.5.5` is produced by
-  `.github/workflows/release.yml` from the tagged `v0.5.5` commit, with
-  `SHA256SUMS.txt` and `sbom.cdx.json` attached beside the three Windows
-  distributables. The earlier `v0.5.4` release was built from `5962bc0`; the local
-  `release/` folder still holds that 0.5.4 rebuild from 2026-12-21 until a local
-  `pnpm run dist:release` replaces it. `dist:release` refuses a dirty tree and records
-  the commit/tree in `dist/build-info.json`; `verify:release` compares that record
-  with HEAD and proves the zip's build-info and `app.asar` are byte-identical to the
-  unpacked tree. The distributables are still **unsigned**. The keyless `verify:live`
-  suite passed again on 2026-12-22 and the real-provider `verify:live:real` check
-  passed on the 2026-12-14 tree; a physical phone is still untested. The authoritative
-  hashes for a published release are the `SHA256SUMS.txt` attached to that GitHub
-  Release; local rebuilds produce their own `release/SHA256SUMS.txt` from the actual
-  bytes and are intentionally not copied into this tracked document.
+- **Artifacts:** GitHub Release `v0.5.5` was published on 2026-12-22 by Release run
+  `51043790084` from tagged commit `4366379`, with the three Windows distributables,
+  `SHA256SUMS.txt` and `sbom.cdx.json` attached. The earlier `v0.5.4` release was
+  built from `5962bc0`; the local `release/` folder still holds that 0.5.4 rebuild from
+  2026-12-21 until a local `pnpm run dist:release` replaces it. `dist:release` refuses a
+  dirty tree and records the commit/tree in `dist/build-info.json`; `verify:release`
+  compares that record with HEAD and proves the zip's build-info and `app.asar` are
+  byte-identical to the unpacked tree. The distributables are still **unsigned**. The
+  keyless `verify:live` suite passed again on 2026-12-22 and the real-provider
+  `verify:live:real` check passed on the 2026-12-14 tree; a physical phone is still
+  untested. The authoritative hashes for a published release are the `SHA256SUMS.txt`
+  attached to that GitHub Release; local rebuilds produce their own
+  `release/SHA256SUMS.txt` from the actual bytes and are intentionally not copied into
+  this tracked document.
 
 ---
 
@@ -196,7 +197,7 @@ gate and golden journey all pass. Commands and dated evidence are in
 | UI and reachability | Store-level asynchronous feedback, draft preservation, centralized navigation, locale wiring, diagnostics redaction, mobile refresh and stable error-code recovery pass |
 | Store and runtime safety | npm global installs target an explicit, probed prefix; pnpm and yarn are pinned to the private runtime with per-command env and PATH; archive entries must stay under the expected root and may only be regular files, directories or relative symlinks resolving inside it, with a 1 GiB / 200,000-entry ceiling; POSIX tar metadata is parsed and validated in-process; draft provider tests never persist a key |
 | Compiled bundles | **PASS** — source gate plus `vite build` (renderer 485 KB across 5 chunks), `build:main` (1524 KB), `verify:bundle` PASS |
-| Final artifacts and provenance | **PASS for tag `v0.5.4`** — the 0.5.4 artifacts were rebuilt on 2026-12-21 from `5962bc0` with `build-info.json` recording that commit and tree with `dirty: false`; `verify:release` passed against that tree (zip build-info and `app.asar` byte-identical to the unpacked tree); `verify:checksums` matched all three hashes; smoke probes passed on the unpacked tree, the extracted ZIP, the portable exe (from an ASCII path) and the silently installed NSIS build; packaged CDP probe passed. `v0.5.5` is built and published by the release workflow from its tag, which re-runs the same source and artifact gates |
+| Final artifacts and provenance | **PASS for tags `v0.5.4` and `v0.5.5`** — the 0.5.4 artifacts were rebuilt on 2026-12-21 from `5962bc0` with `build-info.json` recording that commit and tree with `dirty: false`; `verify:release` passed against that tree (zip build-info and `app.asar` byte-identical to the unpacked tree); `verify:checksums` matched all three hashes; smoke probes passed on the unpacked tree, the extracted ZIP, the portable exe (from an ASCII path) and the silently installed NSIS build; packaged CDP probe passed. Release run `51043790084` built and published `v0.5.5` from tagged commit `4366379`; its five assets are downloadable and the attached `SHA256SUMS.txt` lists the three distributables |
 
 Historical live-model, TLS, packaged-window and installer observations remain in
 `VERIFICATION.md`, but they belong to the builds named there. They are not final-tree
@@ -207,15 +208,15 @@ acceptance evidence.
 ## 5. What is not done
 
 1. **Artifacts are unsigned.** The annotated tag `v0.5.5` marks the current release
-   commit; `.github/workflows/release.yml` publishes the GitHub Release `Looma Desk
-   0.5.5` (NSIS installer, zip, portable exe, `SHA256SUMS.txt`, `sbom.cdx.json`) to the
-   public repository `https://github.com/Alex663028/looma-desk` when a version tag is
-   pushed. The earlier `v0.5.4` tag marks `5962bc0`. The local `release/` folder still
-   holds the 0.5.4 rebuild from 2026-12-21; rebuild with `pnpm run dist:release` from a
-   clean checkout if you need matching bytes and regenerate `release/SHA256SUMS.txt`.
-   No build is code-signed. Because electron-builder output is not reproducible, bytes
-   from different builds differ; each build's `build-info.json` and `SHA256SUMS.txt`
-   describe that build's own bytes.
+   commit `4366379`; `.github/workflows/release.yml` published the GitHub Release
+   `Looma Desk 0.5.5` (NSIS installer, zip, portable exe, `SHA256SUMS.txt`,
+   `sbom.cdx.json`) to the public repository `https://github.com/Alex663028/looma-desk`
+   from that tag. The earlier `v0.5.4` tag marks `5962bc0`. The local `release/` folder
+   still holds the 0.5.4 rebuild from 2026-12-21; rebuild with `pnpm run dist:release`
+   from a clean checkout if you need matching bytes and regenerate
+   `release/SHA256SUMS.txt`. No build is code-signed. Because electron-builder output is
+   not reproducible, bytes from different builds differ; each build's `build-info.json`
+   and `SHA256SUMS.txt` describe that build's own bytes.
 2. **No human click-through of this tree.** Smoke mode proves Electron main/CommonJS loading,
    database/host startup, HTTP startup and renderer serving, and was re-run on the unpacked
    tree, the extracted ZIP, the portable executable and the silently installed NSIS app
