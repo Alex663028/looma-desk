@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -528,6 +528,53 @@ test('mcp: the local HTTP API shows a configuration error verbatim, not request 
   } finally {
     await server.stop();
     host.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mcp: env values are sealed into the credential store, not the database', async () => {
+  const dir = tempDir();
+  const dbPath = join(dir, 'state.sqlite');
+  // A persistent credential store double: same map across the restart, like the
+  // sealed file the shell supplies.
+  const secrets = new Map<string, string>();
+  const credentials = {
+    persistent: true,
+    get: (ref: string) => secrets.get(ref) ?? null,
+    set: (ref: string, secret: string) => { secrets.set(ref, secret); },
+    remove: (ref: string) => { secrets.delete(ref); },
+    list: () => [...secrets.keys()],
+  };
+  const host = new AppHost({ dbPath, credentials });
+  try {
+    await host.dispatch(IPC_CHANNELS.mcpInstall, {
+      document: JSON.stringify(stubManifest('normal', { env: { LOOMA_TEST_SECRET: 'sealed-on-purpose' } })),
+    });
+    assert.equal(
+      readFileSync(dbPath).includes('sealed-on-purpose'),
+      false,
+      'the database row must not contain the env value',
+    );
+    assert.ok(secrets.has('mcp-env:stub:LOOMA_TEST_SECRET'), 'the value lives in the credential store');
+  } finally {
+    host.close();
+  }
+
+  const reopened = new AppHost({ dbPath, credentials });
+  try {
+    reopened.restore();
+    await reopened.dispatch(IPC_CHANNELS.mcpEnable, { serverId: 'stub', enabled: true });
+    const result = await reopened.dispatch(IPC_CHANNELS.mcpCall, {
+      serverId: 'stub', tool: 'env', args: {},
+    }) as { text: string };
+    const seen = JSON.parse(result.text) as { secret: string | null };
+    assert.equal(seen.secret, 'sealed-on-purpose', 'the server still receives its env after a restart');
+
+    // Removing the server prunes its credential refs on the next save.
+    await reopened.dispatch(IPC_CHANNELS.mcpRemove, { serverId: 'stub' });
+    assert.equal(secrets.has('mcp-env:stub:LOOMA_TEST_SECRET'), false);
+  } finally {
+    reopened.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

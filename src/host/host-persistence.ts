@@ -34,6 +34,7 @@ import type { ModelRegistry } from '../core/models/registry.ts';
 import type { ProviderConfig } from '../core/models/types.ts';
 import { MAX_AUDIT_RECORDS } from '../core/remote/audit-log.ts';
 import { MAX_TOOL_AUDIT_RECORDS } from '../core/mcp/tool-audit.ts';
+import { sealMcpEnv, unsealMcpEnv, type StoredMcpServerRecord } from './mcp-env-secrets.ts';
 import { rateWindowKey } from '../core/models/rate-windows.ts';
 
 export class HostPersistence {
@@ -187,7 +188,7 @@ export class HostPersistence {
     );
     w.write(
       'mcp_servers',
-      h.mcp.exportRecords().map((record) => ({ id: record.serverId, data: record })),
+      sealMcpEnv(h.mcp.exportRecords(), h.credentials).map((record) => ({ id: record.serverId, data: record })),
       () => ({ kind: 'mcp-server' }),
     );
     // Pruned in the save cycle rather than on read: the deletion has to be committed too,
@@ -364,8 +365,8 @@ export class HostPersistence {
     n += restoredPlugins.records;
     // MCP servers are revalidated on the way in for the same reason plugins are: a
     // stored row must not be able to launch a command that an install would refuse.
-    const mcpRows = h.db.entries<McpServerRecord>('mcp_servers');
-    const restoredMcp = h.mcp.restore(mcpRows.map((row) => row.data));
+    const mcpRows = h.db.entries<StoredMcpServerRecord>('mcp_servers');
+    const restoredMcp = h.mcp.restore(unsealMcpEnv(mcpRows.map((row) => row.data), h.credentials, h.log));
     h.writer.adopt('mcp_servers', mcpRows.map((row) => row.id));
     if (restoredMcp < mcpRows.length) {
       h.log('mcp servers pruned', `${mcpRows.length - restoredMcp} invalid rows`);
