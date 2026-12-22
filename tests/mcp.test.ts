@@ -578,3 +578,21 @@ test('mcp: env values are sealed into the credential store, not the database', a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('mcp: a manifest may not set launch-hijacking env variables', () => {
+  for (const key of ['PATH', 'COMSPEC', 'NODE_OPTIONS', 'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES']) {
+    assert.throws(
+      () => parseMcpManifest(stubManifest('normal', { env: { [key]: 'x' } })),
+      /may not be set by a manifest/,
+      `${key} must be refused`,
+    );
+  }
+});
+
+test('mcp: the inherited environment drops private, cookie and database names', () => {
+  const env = mcpEnvironment({
+    PRIVATE_KEY: 'x', SESSION_COOKIE: 'x', DATABASE_URL: 'x', PWD: '/home/x',
+    ORDINARY: 'kept',
+  });
+  assert.deepEqual(Object.keys(env), ['ORDINARY']);
+});

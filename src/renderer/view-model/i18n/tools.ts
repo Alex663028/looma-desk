@@ -6,7 +6,8 @@ export const zh = {
   // ---- plugins ---------------------------------------------------------------------
   'plugins.title': '适配器插件',
   'plugins.count': '{n} 个已安装',
-  'plugins.hint': '插件是一个独立进程，用一行一个 JSON 的协议回答对话。启用前请确认 command 指向的程序是你信任的。',
+  'plugins.hint': '插件是一个独立进程，用一行一个 JSON 的协议回答对话。它没有沙箱：以你的身份运行，' +
+    '可以读写你的文件、访问网络。只安装你完全信任的程序。',
   'plugins.document': 'Manifest',
   'plugins.documentHint': '粘贴 JSON。command 必须是绝对路径；被拒绝时会把所有问题一次列出。',
   'plugins.documentPlaceholder': `{
@@ -37,7 +38,8 @@ export const zh = {
 
   // ---- mcp -------------------------------------------------------------------------
   'mcp.title': 'MCP 服务器',
-  'mcp.hint': 'MCP 服务器是外部工具进程，通过标准 MCP 协议（stdio）列出并调用工具。安装后默认停用；启用前请确认 command 指向的程序是你信任的。智能体默认不能调用任何工具，需要在下面逐个授权。',
+  'mcp.hint': 'MCP 服务器是外部工具进程（stdio），没有沙箱：以你的身份运行，可以读写你的文件、访问网络。' +
+    '安装后默认停用，智能体默认不能调用任何工具；只启用并授权你完全信任的程序。',
   'mcp.count': '{n} 个已安装',
   'mcp.document': 'Manifest',
   'mcp.documentHint': '粘贴 JSON。command 必须是绝对路径；env 里写的值会原样传给服务器进程。',
@@ -200,8 +202,8 @@ export const en: Record<keyof typeof zh, string> = {
   'plugins.title': 'Adapter plugins',
   'plugins.count': '{n} installed',
   'plugins.hint':
-    'A plugin is a separate process that answers a turn over a one-JSON-object-per-line protocol. Check that the program named in command is ' +
-    'one you trust before enabling it.',
+    'A plugin is a separate process that answers a turn over a one-JSON-object-per-line protocol. It is not sandboxed: it runs as you, ' +
+    'with your files and network. Only install programs you fully trust.',
   'plugins.document': 'Manifest',
   'plugins.documentHint': 'Paste the JSON. command must be an absolute path, and a refusal lists every problem at once.',
   'plugins.documentPlaceholder': `{
@@ -230,7 +232,8 @@ export const en: Record<keyof typeof zh, string> = {
   'plugins.bound': 'Now using the "{name}" plugin',
   'plugins.unbound': 'Back on the default adapter',
   'mcp.title': 'MCP servers',
-  'mcp.hint': 'An MCP server is an external tool process (stdio). It installs disabled, and agents get no tools until granted below.',
+  'mcp.hint': 'An MCP server is an external process (stdio), not sandboxed: it runs as you, with your files and network. ' +
+    'Agents get no tools until granted below.',
   'mcp.count': '{n} installed',
   'mcp.document': 'Manifest',
   'mcp.documentHint': 'Paste the JSON. command must be an absolute path, and env values are passed to the server process exactly as written.',

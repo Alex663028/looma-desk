@@ -14,6 +14,8 @@ import { tmpdir } from 'node:os';
 import type { McpCallResult, McpServerManifestFields, McpToolInfo } from '../../contracts/domain.ts';
 import { APP_VERSION } from '../../contracts/domain.ts';
 import { isSafeArgument } from '../agents/catalog.ts';
+import { childEnvironment } from '../child-env.ts';
+import { killProcessTree, processGroupSpawnOptions } from '../process-tree.ts';
 
 export const MCP_PROTOCOL_VERSION = '2025-06-18';
 
@@ -115,18 +117,7 @@ export function mcpEnvironment(
   inherited: Record<string, string | undefined> = process.env,
   extra: Record<string, string | undefined> = {},
 ): Record<string, string> {
-  const secretShaped = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|SESSION_ID)/i;
-  const env: Record<string, string> = {};
-  for (const [name, value] of Object.entries(inherited)) {
-    if (value === undefined) continue;
-    if (secretShaped.test(name)) continue;
-    env[name] = value;
-  }
-  for (const [name, value] of Object.entries(extra)) {
-    if (value === undefined) delete env[name];
-    else env[name] = value;
-  }
-  return env;
+  return childEnvironment(inherited, extra);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -155,12 +146,13 @@ async function withSession<T>(
     shell: false,
     windowsHide: true,
     windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+    ...processGroupSpawnOptions(config.platform),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const stdout = child.stdout;
   const stdin = child.stdin;
   if (!stdout || !stdin) {
-    try { child.kill('SIGKILL'); } catch { /* already gone */ }
+    killProcessTree(child, config.platform);
     throw new McpError('configuration', 'the MCP server process has no stdio pipes');
   }
 
@@ -175,7 +167,7 @@ async function withSession<T>(
   const kill = (): void => {
     // 'SIGKILL' is not a Windows signal; node maps it to TerminateProcess, which is
     // the only way to stop a child that ignores the polite one.
-    try { child.kill('SIGKILL'); } catch { /* already gone */ }
+    killProcessTree(child, config.platform);
   };
 
   const timer = setTimeout(() => {

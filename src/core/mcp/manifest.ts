@@ -9,6 +9,7 @@
 import { existsSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { McpServerManifestFields } from '../../contracts/domain.ts';
+import { isLaunchHijackingName } from '../child-env.ts';
 
 export const MCP_LIMITS = {
   minTimeoutMs: 1_000,
@@ -162,6 +163,10 @@ export function parseMcpManifest(raw: unknown): McpServerManifestFields {
         for (const [key, value] of entries) {
           if (!ENV_KEY_PATTERN.test(key) || key.length > MCP_LIMITS.maxEnvKeyLength) {
             problems.push(`env key "${key.slice(0, 40)}" is not a valid variable name`);
+          } else if (isLaunchHijackingName(key)) {
+            // PATH/COMSPEC/NODE_OPTIONS and friends change which code runs, not
+            // what it sees; a manifest may not repoint its own approved command.
+            problems.push(`env.${key} may not be set by a manifest; it changes how the command is launched`);
             continue;
           }
           if (typeof value !== 'string') {

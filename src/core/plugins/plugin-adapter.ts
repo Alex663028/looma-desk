@@ -19,6 +19,9 @@ import { tmpdir } from 'node:os';
 import type { Identifier, PluginRecord, UsageEntry } from '../../contracts/domain.ts';
 import type { AgentAdapter, AgentInvocation, AgentReply, CancelToken } from '../adapters/agent-adapter.ts';
 import { verifyCommandPin } from '../command-pin.ts';
+import { childEnvironment } from '../child-env.ts';
+import { killProcessTree, processGroupSpawnOptions } from '../process-tree.ts';
+import { resolveMcpSpawn } from '../mcp/client.ts';
 import { estimateAgentInputTokens } from '../adapters/agent-request.ts';
 import { estimateTokens } from '../util.ts';
 import { PLUGIN_PROTOCOL_VERSION } from './manifest.ts';
@@ -68,17 +71,7 @@ export function pluginEnvironment(
   inherited: Record<string, string | undefined> = process.env,
   extra: Record<string, string | undefined> = {},
 ): Record<string, string> {
-  const secretShaped = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|SESSION_ID)/i;
-  const env: Record<string, string> = {};
-  for (const [name, value] of Object.entries(inherited)) {
-    if (value === undefined) continue;
-    if (secretShaped.test(name)) continue;
-    env[name] = value;
-  }
-  for (const [name, value] of Object.entries(extra)) {
-    if (value === undefined) delete env[name];
-    else env[name] = value;
-  }
+  const env = childEnvironment(inherited, extra);
   env['LOOMA_PLUGIN_PROTOCOL'] = String(PLUGIN_PROTOCOL_VERSION);
   return env;
 }
@@ -154,11 +147,21 @@ export class PluginAgentAdapter implements AgentAdapter {
             + 'remove and reinstall the plugin to approve the new binary',
       );
     }
-    const child = this.spawnImpl(this.record.command, this.record.args, {
+    // A Windows .cmd/.bat plugin goes through cmd.exe with the same
+    // metacharacter refusal MCP servers get; spawning it directly is EINVAL.
+    let invocation;
+    try {
+      invocation = resolveMcpSpawn(this.record);
+    } catch (e) {
+      throw new PluginError('configuration', e instanceof Error ? e.message : String(e));
+    }
+    const child = this.spawnImpl(invocation.command, invocation.args, {
       cwd: request.worktreePath ?? this.record.workdir ?? tmpdir(),
       env: pluginEnvironment(process.env, this.extraEnv),
       shell: false,
       windowsHide: true,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      ...processGroupSpawnOptions(),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
@@ -177,9 +180,9 @@ export class PluginAgentAdapter implements AgentAdapter {
       };
 
       const kill = (): void => {
-        // 'SIGKILL' is not a Windows signal; node maps it to TerminateProcess, which is
-        // the only way to stop a child that ignores the polite one.
-        try { child.kill('SIGKILL'); } catch { /* already gone */ }
+        // The whole tree, not just the direct child: a helper the plugin
+        // spawned must not outlive the stop that was meant to end it.
+        killProcessTree(child);
       };
 
       const fail = (error: PluginError): void => {
@@ -230,6 +233,10 @@ export class PluginAgentAdapter implements AgentAdapter {
         }
         const kind = message['kind'];
         if (kind === 'delta') {
+          if (!this.record.capabilities.includes('streaming:delta')) {
+            fail(new PluginError('configuration', 'the plugin streamed deltas without declaring the "streaming:delta" capability'));
+            return;
+          }
           const text = message['text'];
           if (typeof text !== 'string') {
             fail(new PluginError('bad-response', 'a delta must carry a text string'));
@@ -259,6 +266,10 @@ export class PluginAgentAdapter implements AgentAdapter {
         const sessionRef = message['sessionRef'];
         if (sessionRef !== undefined && sessionRef !== null && typeof sessionRef !== 'string') {
           fail(new PluginError('bad-response', 'sessionRef must be a string when it is given'));
+          return;
+        }
+        if (typeof sessionRef === 'string' && sessionRef.length > 512) {
+          fail(new PluginError('bad-response', 'sessionRef is longer than 512 characters'));
           return;
         }
         if (typeof sessionRef === 'string' && sessionRef && !this.record.capabilities.includes('session:resume')) {
@@ -379,10 +390,12 @@ function usageOf(raw: unknown, request: AgentInvocation, body: string): UsageEnt
     const tokensOut = finiteNumber(raw['tokensOut']);
     const cost = finiteNumber(raw['cost']);
     if (tokensIn !== null && tokensOut !== null) {
+      // Self-reported usage is clamped to what one turn could plausibly spend:
+      // an unbounded report would poison the ledger and every budget after it.
       return {
-        tokensIn,
-        tokensOut,
-        cost: cost ?? 0,
+        tokensIn: Math.min(tokensIn, 100_000_000),
+        tokensOut: Math.min(tokensOut, 100_000_000),
+        cost: Math.min(cost ?? 0, 10_000),
         costEstimated: cost === null,
       };
     }

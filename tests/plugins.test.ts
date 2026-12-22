@@ -108,7 +108,7 @@ test('plugins: every problem is reported at once, not one refusal at a time', ()
 // ---------------------------------------------------------------------------
 
 test('plugins: a turn is answered by the plugin process, deltas included', async () => {
-  const adapter = new PluginAgentAdapter({ record: record({ args: [FIXTURE, 'stream'] }) });
+  const adapter = new PluginAgentAdapter({ record: record({ args: [FIXTURE, 'stream'], capabilities: ['chat', 'streaming:delta'] }) });
   const deltas: string[] = [];
   const reply = await adapter.invoke(invocation({ onDelta: (d) => deltas.push(d) }));
   assert.deepEqual(deltas, ['hel', 'lo'], 'each delta reaches the observer in order');
@@ -155,7 +155,7 @@ test('plugins: a plugin that exits without answering reports why', async () => {
 });
 
 test('plugins: a crash mid-stream clears the turn and the next turn starts clean', async () => {
-  const adapter = new PluginAgentAdapter({ record: record({ args: [FIXTURE, 'flaky'] }) });
+  const adapter = new PluginAgentAdapter({ record: record({ args: [FIXTURE, 'flaky'], capabilities: ['chat', 'streaming:delta'] }) });
   const deltas: string[] = [];
   await assert.rejects(
     () => adapter.invoke(invocation({ prompt: 'please crash', onDelta: (d) => deltas.push(d) })),
@@ -195,7 +195,7 @@ test('plugins: an unknown message kind is a protocol violation, not something to
 
 test('plugins: a plugin that outruns its byte ceiling is stopped', async () => {
   const adapter = new PluginAgentAdapter({
-    record: record({ args: [FIXTURE, 'flood'], maxOutputBytes: 4096 }),
+    record: record({ args: [FIXTURE, 'flood'], maxOutputBytes: 4096, capabilities: ['chat', 'streaming:delta'] }),
   });
   await assert.rejects(
     () => adapter.invoke(invocation()),
@@ -417,4 +417,12 @@ test('plugins: a stored record that today\'s rules refuse is dropped on restore'
     restored.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('plugins: deltas without the streaming capability are refused', async () => {
+  const adapter = new PluginAgentAdapter({ record: record({ args: [FIXTURE, 'stream'] }) });
+  await assert.rejects(
+    () => adapter.invoke(invocation()),
+    /without declaring the "streaming:delta" capability/,
+  );
 });

@@ -151,6 +151,12 @@ export class McpRegistry {
     signal?: AbortSignal,
   ): Promise<McpCallResult> {
     const record = this.requireEnabled(serverId);
+    // When the tool list is already known, a name outside it is refused here
+    // instead of spawning a session to be told the same thing.
+    const cached = this.toolCache.get(serverId);
+    if (cached && !cached.some((entry) => entry.name === tool)) {
+      throw new McpError('unknown-tool', `unknown tool "${tool}" on MCP server "${serverId}"`);
+    }
     return await this.run(serverId, (config) => callMcpTool(record, tool, args, config), signal);
   }
 
