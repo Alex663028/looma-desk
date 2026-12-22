@@ -128,12 +128,17 @@ test('locator: a directory the person pointed at is searched first', () => {
 });
 
 test('locator: a directory that is not on PATH is searched before PATH', () => {
+  // The filesystem is injected empty on purpose: on a real Linux host /usr/bin/node
+  // usually exists, so the locator finds node on PATH and returns before ever
+  // reaching the npm-global candidates — which made this test pass on Windows
+  // (where /usr/bin does not exist) and fail on Linux.
   const report = resolveCommand(
     'node',
     '/usr/bin',
     'linux',
     {},
     ['/opt/node/bin'],
+    fakeFs([]),
   );
   assert.equal(report.searched[0], '/opt/node/bin');
   assert.ok(report.searched.includes('/usr/bin'));
@@ -141,7 +146,9 @@ test('locator: a directory that is not on PATH is searched before PATH', () => {
 });
 
 test('locator: empty extra directories are ignored', () => {
-  const report = resolveCommand('node', '/usr/bin', 'linux', {}, ['', '  ']);
+  // Injected empty filesystem, as above: the result must not depend on whether
+  // this host happens to have a node in /usr/bin or /usr/local/bin.
+  const report = resolveCommand('node', '/usr/bin', 'linux', {}, ['', '  '], fakeFs([]));
   assert.equal(report.searched[0], '/usr/bin');
   assert.equal(report.outsidePath, false);
 });
