@@ -38,7 +38,7 @@ function manifest(overrides: Record<string, unknown> = {}): Record<string, unkno
 
 function record(overrides: Record<string, unknown> = {}): PluginRecord {
   const parsed = parsePluginManifest(manifest(overrides));
-  return { ...parsed, enabled: true, installedAt: 1, updatedAt: 1 };
+  return { ...parsed, enabled: true, installedAt: 1, updatedAt: 1, commandPin: null };
 }
 
 function invocation(over: Partial<AgentInvocation> = {}): AgentInvocation {

@@ -11,8 +11,11 @@
 //      that an install had to pass.
 //   3. Removing a plugin removes its bindings. An agent left pointing at a plugin
 //      that is gone would report "no adapter" instead of the honest fallback.
+//   4. The executable is hash-pinned at install and verified before every spawn;
+//      a changed binary is refused until remove + reinstall re-approves it.
 import type { Identifier, PluginBinding, PluginRecord } from '../../contracts/domain.ts';
 import { now } from '../util.ts';
+import { pinCommand, storedCommandPin } from '../command-pin.ts';
 import { parsePluginManifest, ManifestError } from './manifest.ts';
 import { PluginAgentAdapter, PluginError, type PluginSpawn } from './plugin-adapter.ts';
 
@@ -56,7 +59,13 @@ export class PluginRegistry {
       throw new PluginError('duplicate', `A plugin with the id "${manifest.pluginId}" is already installed`);
     }
     const ts = this.clock();
-    const record: PluginRecord = { ...manifest, enabled: true, installedAt: ts, updatedAt: ts };
+    const record: PluginRecord = {
+      ...manifest,
+      enabled: true,
+      installedAt: ts,
+      updatedAt: ts,
+      commandPin: pinCommand(manifest.command),
+    };
     this.records.set(record.pluginId, record);
     return { ...record };
   }
@@ -199,7 +208,8 @@ export class PluginRegistry {
       const enabled = candidate.enabled === true;
       const installedAt = typeof candidate.installedAt === 'number' ? candidate.installedAt : this.clock();
       const updatedAt = typeof candidate.updatedAt === 'number' ? candidate.updatedAt : installedAt;
-      this.records.set(manifest.pluginId, { ...manifest, enabled, installedAt, updatedAt });
+      const commandPin = storedCommandPin(candidate.commandPin) ?? pinCommand(manifest.command);
+      this.records.set(manifest.pluginId, { ...manifest, enabled, installedAt, updatedAt, commandPin });
       restoredRecords += 1;
     }
     let restoredBindings = 0;

@@ -416,7 +416,10 @@ export function RosterPanel({
                   <Badge tone={p.enabled ? 'active' : 'attention'}>
                     {p.enabled ? t('plugins.enabled') : t('plugins.disabled')}
                   </Badge>
-                  <span className="row__meta">{t('plugins.timeout', { n: p.timeoutMs })}</span>
+                  <span className="row__meta">
+                    {t('plugins.timeout', { n: p.timeoutMs })}
+                    {p.commandPin ? ` · sha256:${p.commandPin.sha256.slice(0, 12)}…` : ''}
+                  </span>
                   <Button
                     variant="ghost"
                     disabled={pluginBusy}

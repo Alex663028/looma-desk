@@ -165,6 +165,7 @@ export function McpPanel({
                       <span className="row__meta">
                         {t('mcp.timeout', { n: server.timeoutMs })}
                         {envKeys.length > 0 ? ` · ${t('mcp.envCount', { n: envKeys.length })}` : ''}
+                        {server.commandSha256 ? ` · sha256:${server.commandSha256.slice(0, 12)}…` : ''}
                       </span>
                     </div>
                     <div className="row__side">

@@ -18,6 +18,7 @@ import { basename } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { Identifier, PluginRecord, UsageEntry } from '../../contracts/domain.ts';
 import type { AgentAdapter, AgentInvocation, AgentReply, CancelToken } from '../adapters/agent-adapter.ts';
+import { verifyCommandPin } from '../command-pin.ts';
 import { estimateAgentInputTokens } from '../adapters/agent-request.ts';
 import { estimateTokens } from '../util.ts';
 import { PLUGIN_PROTOCOL_VERSION } from './manifest.ts';
@@ -141,6 +142,18 @@ export class PluginAgentAdapter implements AgentAdapter {
       worktreePath: request.worktreePath ?? null,
       promptInContext: request.promptInContext === true,
     };
+    // The binary the person approved is the binary that runs. A replaced
+    // executable is refused here, before spawn, not discovered afterwards.
+    const verdict = verifyCommandPin(this.record.command, this.record.commandPin);
+    if (verdict === 'changed' || verdict === 'missing') {
+      throw new PluginError(
+        'command-changed',
+        verdict === 'missing'
+          ? `The plugin executable ${this.record.command} no longer exists`
+          : `The plugin executable ${this.record.command} changed since it was installed; `
+            + 'remove and reinstall the plugin to approve the new binary',
+      );
+    }
     const child = this.spawnImpl(this.record.command, this.record.args, {
       cwd: request.worktreePath ?? this.record.workdir ?? tmpdir(),
       env: pluginEnvironment(process.env, this.extraEnv),

@@ -13,8 +13,12 @@
 //   4. A freshly installed server starts disabled. Installing records the
 //      declaration; enabling is the separate, explicit decision to run that
 //      process, and granting its tools to an agent is a third one (host-tools).
+//   5. The executable is hash-pinned at install. If the binary at that path
+//      changes, sessions are refused until the person removes and reinstalls,
+//      which is the moment they re-approve what will run.
 import type { Identifier, McpCallResult, McpServerRecord, McpServerView, McpToolInfo } from '../../contracts/domain.ts';
 import { now } from '../util.ts';
+import { pinCommand, storedCommandPin, verifyCommandPin } from '../command-pin.ts';
 import { parseMcpManifest, McpManifestError } from './manifest.ts';
 import { callMcpTool, listMcpTools, McpError, type McpClientConfig, type McpSpawn } from './client.ts';
 
@@ -44,6 +48,7 @@ export function mcpServerView(record: McpServerRecord): McpServerView {
     args: [...record.args],
     workdir: record.workdir,
     envKeys: Object.keys(record.env).sort(),
+    commandSha256: record.commandPin?.sha256 ?? null,
     timeoutMs: record.timeoutMs,
     enabled: record.enabled,
     installedAt: record.installedAt,
@@ -80,7 +85,13 @@ export class McpRegistry {
       throw new McpError('duplicate', `An MCP server with the id "${manifest.serverId}" is already installed`);
     }
     const ts = this.clock();
-    const record: McpServerRecord = { ...manifest, enabled: false, installedAt: ts, updatedAt: ts };
+    const record: McpServerRecord = {
+      ...manifest,
+      enabled: false,
+      installedAt: ts,
+      updatedAt: ts,
+      commandPin: pinCommand(manifest.command),
+    };
     this.records.set(record.serverId, record);
     return cloneRecord(record);
   }
@@ -172,7 +183,10 @@ export class McpRegistry {
       const enabled = candidate.enabled === true;
       const installedAt = typeof candidate.installedAt === 'number' ? candidate.installedAt : this.clock();
       const updatedAt = typeof candidate.updatedAt === 'number' ? candidate.updatedAt : installedAt;
-      this.records.set(manifest.serverId, { ...manifest, enabled, installedAt, updatedAt });
+      // A row from before pinning has no hash; pin what is there now rather than
+      // refusing every pre-existing server on upgrade. From here on, changes refuse.
+      const commandPin = storedCommandPin(candidate.commandPin) ?? pinCommand(manifest.command);
+      this.records.set(manifest.serverId, { ...manifest, enabled, installedAt, updatedAt, commandPin });
       restored += 1;
     }
     return restored;
@@ -210,6 +224,20 @@ export class McpRegistry {
     // merged into the one controller the client listens to, so either source
     // kills the session instead of leaving a side effect running to timeout.
     if (signal?.aborted) throw new McpError('cancelled', 'the MCP session was stopped');
+    const record = this.records.get(serverId);
+    if (record) {
+      const verdict = verifyCommandPin(record.command, record.commandPin);
+      if (verdict === 'changed' || verdict === 'missing') {
+        this.toolCache.delete(serverId);
+        throw new McpError(
+          'command-changed',
+          verdict === 'missing'
+            ? `The MCP server executable ${record.command} no longer exists`
+            : `The MCP server executable ${record.command} changed since it was installed; `
+              + 'remove and reinstall the server to approve the new binary',
+        );
+      }
+    }
     const controller = new AbortController();
     const onAbort = (): void => controller.abort();
     signal?.addEventListener('abort', onAbort, { once: true });
