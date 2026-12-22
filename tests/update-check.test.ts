@@ -59,6 +59,26 @@ test('update: installer is preferred over portable and unrelated names are ignor
   assert.equal(selectUpdateAsset(assets, '0.5.4', 'arm64'), null);
 });
 
+test('update: GitHub-normalised dotted asset names still select the installer', async () => {
+  const dotted = release({
+    assets: [
+      { name: 'Looma.Desk-0.5.4-x64.zip', browser_download_url: `${DOWNLOAD_BASE}/Looma.Desk-0.5.4-x64.zip` },
+      { name: 'Looma.Desk-0.5.4-portable.exe', browser_download_url: `${DOWNLOAD_BASE}/Looma.Desk-0.5.4-portable.exe` },
+      { name: 'Looma.Desk-0.5.4-x64.exe', browser_download_url: `${DOWNLOAD_BASE}/Looma.Desk-0.5.4-x64.exe` },
+    ],
+  });
+  const info = await checkForUpdate({ currentVersion: '0.5.3', fetchImpl: async () => response(200, dotted) });
+  assert.deepEqual(info, {
+    version: '0.5.4',
+    downloadUrl: `${DOWNLOAD_BASE}/Looma.Desk-0.5.4-x64.exe`,
+    assetName: 'Looma.Desk-0.5.4-x64.exe',
+  });
+  const portableOnly = [
+    { name: 'Looma.Desk-0.5.4-portable.exe', browser_download_url: `${DOWNLOAD_BASE}/Looma.Desk-0.5.4-portable.exe` },
+  ];
+  assert.equal(selectUpdateAsset(portableOnly, '0.5.4')?.name, 'Looma.Desk-0.5.4-portable.exe');
+});
+
 test('update: a newer release returns the installer url', async () => {
   let seenUrl = '';
   const fetchImpl: UpdateFetch = async (url) => {

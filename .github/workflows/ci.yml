@@ -163,6 +163,11 @@ jobs:
       - name: Verify the packaged layout
         run: pnpm run verify:bundle
 
+      - name: Verify the packaged runtime
+        # Packaging has downloaded the Electron binary; confirm the shipped runtime
+        # still exposes node:sqlite (the earlier source gate could only skip this).
+        run: pnpm run verify:runtime
+
       - name: Upload packaged app
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

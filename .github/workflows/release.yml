@@ -85,23 +85,79 @@ jobs:
         # which deliberately does not inspect build output or run this check.
         run: pnpm run verify:cdp
 
+      - name: Verify packaged runtime
+        # `verify` runs before packaging, when the Electron binary has not been
+        # downloaded yet, so its packaged-runtime check only skipped. Packaging has
+        # just installed Electron; prove the runtime that ships still exposes
+        # node:sqlite before artifacts are signed or published.
+        run: pnpm run verify:runtime
+
       # --- code signing -----------------------------------------------------------
       #
-      # Signing happens inside `dist:release` when WIN_CSC_LINK + WIN_CSC_KEY_PASSWORD
-      # are configured as repository secrets (see docs/SIGNING.md). The step below
-      # inspects the produced bytes either way: with a certificate configured it fails
-      # the release unless both executables carry a valid Authenticode signature;
-      # without one it records `unsigned` so the release notes can say so plainly.
+      # Two optional routes, both inert until configured (see docs/SIGNING.md):
       #
-      # For post-build signing services such as SignPath.io (free for OSS), upload
-      # the unsigned artifacts and run the signing action before this step; the
-      # checksums below must be generated after any signature is attached.
+      # 1. Certificate secrets (WIN_CSC_LINK + WIN_CSC_KEY_PASSWORD): electron-builder
+      #    signs inside `dist:release`; nothing below changes.
+      # 2. SignPath Foundation (free for OSS): once SIGNPATH_ORGANIZATION_ID is set,
+      #    upload the unsigned executables as a workflow artifact (SignPath verifies
+      #    they came from this GitHub-hosted workflow), have SignPath sign them with
+      #    the repository artifact configuration, and copy the signed files back into
+      #    release/ before the checksum and verification steps run.
+      #
+      # The signature step below inspects the final bytes either way: with a signing
+      # route configured it fails the release unless both executables carry a valid
+      # Authenticode signature; without one it records `unsigned` for the notes.
+
+      - name: Upload unsigned executables for SignPath
+        id: upload-unsigned-artifact
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-release-exes
+          path: |
+            release/Looma Desk-${{ steps.version.outputs.value }}-x64.exe
+            release/Looma Desk-${{ steps.version.outputs.value }}-portable.exe
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Sign with SignPath
+        id: signpath
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'looma-desk' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'release-executables' }}
+          github-artifact-id: ${{ steps.upload-unsigned-artifact.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+          parameters: |
+            version: "${{ steps.version.outputs.value }}"
+
+      - name: Use signed executables
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        shell: pwsh
+        run: |
+          $exes = @(Get-ChildItem -Path signed -Recurse -Filter '*.exe' -File -ErrorAction SilentlyContinue)
+          foreach ($archive in @(Get-ChildItem -Path signed -Recurse -Filter '*.zip' -File -ErrorAction SilentlyContinue)) {
+            $dest = Join-Path 'signed-unpacked' $archive.BaseName
+            Expand-Archive -LiteralPath $archive.FullName -DestinationPath $dest -Force
+            $exes += @(Get-ChildItem -Path $dest -Recurse -Filter '*.exe' -File)
+          }
+          if ($exes.Count -eq 0) { throw 'SignPath returned no executables' }
+          foreach ($file in $exes) {
+            Copy-Item -LiteralPath $file.FullName -Destination (Join-Path 'release' $file.Name) -Force
+            Write-Host ("signed back: " + $file.Name)
+          }
 
       - name: Verify code signature
         id: signature
         env:
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
         run: node scripts/verify-signature.mjs --github-output --require-when-configured
 
       - name: Verify release artifacts
@@ -144,20 +200,25 @@ jobs:
 
             ### Verify the download
 
-            `SHA256SUMS.txt` lists a SHA-256 for every artifact. Compare it with:
+            GitHub replaces spaces in release attachment names with dots, so the
+            downloaded files are named `Looma.Desk-…`. `SHA256SUMS.txt` lists the same
+            bytes under their local names (`Looma Desk-…`). Hash the file you downloaded:
 
             ```powershell
-            Get-FileHash "Looma Desk-${{ steps.version.outputs.value }}-x64.exe" -Algorithm SHA256
+            Get-FileHash ".\Looma.Desk-${{ steps.version.outputs.value }}-x64.exe" -Algorithm SHA256
             ```
 
             ### Artifacts
 
             | File | Purpose |
             |---|---|
-            | `Looma Desk-${{ steps.version.outputs.value }}-x64.exe` | One-click NSIS installer (installs per-user, no admin needed, launches after install) |
-            | `Looma Desk-${{ steps.version.outputs.value }}-x64.zip` | Portable folder; extract and run |
-            | `Looma Desk-${{ steps.version.outputs.value }}-portable.exe` | Single-file portable |
+            | `Looma.Desk-${{ steps.version.outputs.value }}-x64.exe` | One-click NSIS installer (installs per-user, no admin needed, launches after install) |
+            | `Looma.Desk-${{ steps.version.outputs.value }}-x64.zip` | Portable folder; extract and run |
+            | `Looma.Desk-${{ steps.version.outputs.value }}-portable.exe` | Single-file portable |
             | `sbom.cdx.json` | CycloneDX 1.5 software bill of materials for the packaged dependencies |
+
+            Code signing policy: [README § Code signing policy](https://github.com/Alex663028/looma-desk#code-signing-policy) ·
+            [Privacy policy](https://github.com/Alex663028/looma-desk/blob/main/docs/PRIVACY.md)
           # Exact names only: a wildcard would publish stale versions left in release/.
           files: |
             release/Looma Desk-${{ steps.version.outputs.value }}-x64.exe

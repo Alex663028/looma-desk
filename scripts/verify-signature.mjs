@@ -1,7 +1,8 @@
 // Reports whether the Windows release executables carry a valid Authenticode
 // signature. Unsigned is the expected default for this project; passing
-// --require-signed (or --require-when-configured while WIN_CSC_LINK / CSC_LINK is
-// set) makes a missing or untrusted signature fail the release gate instead.
+// --require-signed (or --require-when-configured while WIN_CSC_LINK / CSC_LINK or
+// SIGNPATH_ORGANIZATION_ID is set) makes a missing or untrusted signature fail the
+// release gate instead.
 //
 // Usage: node scripts/verify-signature.mjs [--require-signed] [--require-when-configured] [--github-output]
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
@@ -26,7 +27,9 @@ function writeGitHubOutput(status) {
   if (target) appendFileSync(target, `status=${status}\n`);
 }
 
-const configured = Boolean(process.env['WIN_CSC_LINK'] || process.env['CSC_LINK']);
+const configured = Boolean(
+  process.env['WIN_CSC_LINK'] || process.env['CSC_LINK'] || process.env['SIGNPATH_ORGANIZATION_ID'],
+);
 const requireSigned = args.has('--require-signed')
   || (args.has('--require-when-configured') && configured);
 

@@ -41,18 +41,36 @@ change is the shape: the key lives in an HSM, and the build authenticates to it.
 ### Route 1 — SignPath.io, free for open source
 
 SignPath signs the **already-built artifact** in a post-processing step, so electron-builder
-needs no signing configuration at all. The hook is already present in
-`.github/workflows/release.yml`, commented out, with the exact action and inputs.
+needs no signing configuration at all. The repository side is prepared:
 
-To turn it on:
+- `README.md` carries the required **Code signing policy** section with roles and the
+  link to `docs/PRIVACY.md`.
+- `.signpath/artifact-configuration.xml` signs the NSIS installer and the portable
+  executable inside the workflow artifact archive and restricts their PE metadata
+  (`ProductName` / `ProductVersion` / `FileVersion` / `CompanyName`) to this build.
+- `.github/workflows/release.yml` uploads the two unsigned executables with
+  `actions/upload-artifact`, submits them to SignPath, copies the signed executables
+  back into `release/`, and then runs the signature check (`--require-when-configured`
+  treats a configured `SIGNPATH_ORGANIZATION_ID` as requiring `Valid`). The steps are
+  skipped while `SIGNPATH_ORGANIZATION_ID` is unset, so an unapproved fork still builds.
 
-1. Apply to the SignPath open-source programme with this repository.
-2. Create a project, a signing policy (for example `release-signing`) and an artifact
-   configuration for a Windows installer.
-3. Add `SIGNPATH_API_TOKEN` as a repository secret, and `SIGNPATH_ORGANIZATION_ID` as a
-   repository variable.
-4. Uncomment the `Sign with SignPath` step. The `if:` guard means it stays inert until
-   the variable exists, so a fork without credentials is unaffected.
+To turn it on after the application is approved:
+
+1. Apply at <https://signpath.org/apply> with the repository URL, license (Apache-2.0),
+   release page and description. The maintainer needs MFA on GitHub and SignPath.
+2. In SignPath, link the *GitHub.com* trusted build system, create the project (slug
+   `looma-desk`), a signing policy (`release-signing`) and an artifact configuration
+   (`release-executables`) using the XML above; upload one unsigned artifact to verify
+   the metadata restrictions pass.
+3. Add repository **variable** `SIGNPATH_ORGANIZATION_ID` (and optionally
+   `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG`,
+   `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG` if they differ from the defaults above) and
+   the **secret** `SIGNPATH_API_TOKEN`.
+4. Push a version tag and approve the signing request in SignPath. The signed
+   installer and portable exe replace the unsigned ones before `SHA256SUMS.txt` is
+   generated. The ZIP distributable is built before signing and therefore still
+   contains the unsigned `win-unpacked` executable; treat the signed installer or
+   portable exe as the signed deliverables.
 
 ### Route 2 — a cloud-signing CA
 
@@ -177,6 +195,10 @@ check bytes independently of any signature:
 ```powershell
 Get-FileHash "Looma Desk-0.5.4-x64.exe" -Algorithm SHA256
 ```
+
+On GitHub the attachment is served as `Looma.Desk-0.5.4-x64.exe` (GitHub replaces
+spaces with dots), so hash the downloaded dotted name; `SHA256SUMS.txt` keeps the
+local name but lists the same bytes.
 
 ## Build the installer from an ASCII-only path
 

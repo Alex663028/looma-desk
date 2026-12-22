@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration for the Windows release executables.
+
+  The release workflow uploads the two unsigned executables with
+  actions/upload-artifact, which stores them in a ZIP archive; SignPath therefore
+  sees a <zip-file> root containing the installer and the portable executable.
+  Both files carry ProductName "Looma Desk", ProductVersion/FileVersion equal to
+  package.json version and CompanyName "Looma Desk contributors" (checked on the
+  0.5.4 build). The metadata restrictions reject anything else, and the action
+  passes the version parameter from package.json.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="Looma Desk-*-x64.exe"
+             product-name="Looma Desk"
+             product-version="${version}"
+             file-version="${version}"
+             company-name="Looma Desk contributors">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="Looma Desk-*-portable.exe"
+             product-name="Looma Desk"
+             product-version="${version}"
+             file-version="${version}"
+             company-name="Looma Desk contributors">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

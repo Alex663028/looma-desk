@@ -95,6 +95,18 @@ function isTrustedAssetUrl(raw: string): boolean {
 }
 
 /**
+ * Normalises an asset name for comparison only.
+ *
+ * GitHub rewrites spaces in uploaded release asset names to dots, so the local
+ * `Looma Desk-0.5.4-x64.exe` is served as `Looma.Desk-0.5.4-x64.exe`. Spaces,
+ * dots and underscores are all separators here; the version's own dots are
+ * normalised on both sides, so matching stays exact for the rest of the name.
+ */
+function comparableAssetName(name: string): string {
+  return name.trim().toLowerCase().replace(/[.\s_]+/g, '-');
+}
+
+/**
  * Picks the best Windows asset for this version and architecture.
  *
  * Preference order: the one-click NSIS installer (`<name>-<version>-<arch>.exe`),
@@ -106,11 +118,16 @@ export function selectUpdateAsset(
   version: string,
   arch = 'x64',
 ): UpdateAsset | null {
+  const byName = new Map<string, UpdateAsset>();
+  for (const asset of assets) {
+    const key = comparableAssetName(asset.name);
+    if (!byName.has(key)) byName.set(key, asset);
+  }
   const wanted = [`Looma Desk-${version}-${arch}.exe`];
   // The portable build is produced for x64 only, so it must not be offered to arm64.
   if (arch === 'x64') wanted.push(`Looma Desk-${version}-portable.exe`);
   for (const name of wanted) {
-    const found = assets.find((asset) => asset.name === name);
+    const found = byName.get(comparableAssetName(name));
     if (found) return found;
   }
   return null;

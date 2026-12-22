@@ -29,7 +29,11 @@ engine.
    elevation, creates Desktop and Start-menu shortcuts and launches Looma Desk.
 3. The build is unsigned, so Windows SmartScreen may show "Windows protected your PC";
    check the SHA-256 against `SHA256SUMS.txt` from the same Release, then choose
-   **More info → Run anyway**.
+   **More info → Run anyway**. GitHub replaces spaces in release attachment names
+   with dots, so the downloaded installer is named `Looma.Desk-0.5.4-x64.exe` while
+   `SHA256SUMS.txt` lists the same bytes as `Looma Desk-0.5.4-x64.exe`; hash the file
+   you actually downloaded:
+   `Get-FileHash ".\Looma.Desk-0.5.4-x64.exe" -Algorithm SHA256`.
 4. On first launch open **Models** to add an API provider/key; the app itself starts
    offline and stores its data in `%APPDATA%\Looma Desk\`.
 
@@ -293,11 +297,23 @@ tell whether this tree is a clean-room implementation or a derivative work. Thre
 the four gates are automated and run in `pnpm run verify`; trademark clearance and the
 legal review are not, and cannot be.
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
+
+- Committers and reviewers: [Alex663028](https://github.com/Alex663028) (repository owner)
+- Approvers: [Alex663028](https://github.com/Alex663028)
+- Privacy policy: [docs/PRIVACY.md](docs/PRIVACY.md)
+
 ## Signing
 
 The build is unsigned by default so a fresh clone never ships a shared key. Releases
 therefore trigger a SmartScreen warning; verify the download against the published
-`SHA256SUMS.txt` before running it.
+`SHA256SUMS.txt` before running it. The repository is prepared for SignPath Foundation
+signing (`.signpath/artifact-configuration.xml`, optional guarded workflow steps, the
+policy above); until SignPath approval and the `SIGNPATH_*` repository settings are in
+place, published builds remain unsigned.
 
 [docs/SIGNING.md](docs/SIGNING.md) covers the three routes that actually work today —
 SignPath (free for open source), a cloud-signing CA, and Azure Trusted Signing — plus
