@@ -55,6 +55,14 @@ export const mcpHandlers: HandlerTable = {
     return mcpServerView(h.mcp.setEnabled(serverId, p.enabled));
   },
 
+  [IPC_CHANNELS.mcpSetSandbox]: (host, payload) => {
+    const h = host as AppHost;
+    const p = payload as { serverId?: unknown; sandboxed?: unknown };
+    const serverId = requireServerId(p?.serverId);
+    if (typeof p.sandboxed !== 'boolean') throw new McpError('configuration', 'sandboxed must be true or false');
+    return mcpServerView(h.mcp.setSandboxed(serverId, p.sandboxed));
+  },
+
   [IPC_CHANNELS.mcpRemove]: (host, payload) => {
     const h = host as AppHost;
     const p = payload as { serverId?: unknown };

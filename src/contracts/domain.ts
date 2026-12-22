@@ -569,6 +569,8 @@ export interface PluginRecord extends PluginManifestFields {
   updatedAt: Timestamp;
   /** SHA-256 pin of the approved executable; a changed binary is refused at spawn. */
   commandPin: CommandPin | null;
+  /** Run inside the OS sandbox where one exists; refused where none does. */
+  sandboxed: boolean;
 }
 
 /** Integrity pin recorded when an external executable is approved. */
@@ -620,6 +622,8 @@ export interface McpServerRecord extends McpServerManifestFields {
   updatedAt: Timestamp;
   /** SHA-256 pin of the approved executable; a changed binary is refused at spawn. */
   commandPin: CommandPin | null;
+  /** Run inside the OS sandbox where one exists; refused where none does. */
+  sandboxed: boolean;
 }
 
 /**
@@ -638,6 +642,7 @@ export interface McpServerView {
   envKeys: string[];
   /** SHA-256 of the approved executable, so the pane can show what was pinned. */
   commandSha256: string | null;
+  sandboxed: boolean;
   timeoutMs: number;
   enabled: boolean;
   installedAt: Timestamp;

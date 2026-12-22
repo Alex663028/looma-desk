@@ -447,6 +447,7 @@ export function App(): React.ReactElement {
               pluginError={state.pluginError}
               onInstallPlugin={(document) => { void store.installPlugin(document); }}
               onSetPluginEnabled={(id, enabled) => { void store.setPluginEnabled(id, enabled); }}
+              onSetPluginSandbox={(id, sandboxed) => { void store.setPluginSandbox(id, sandboxed); }}
               onRemovePlugin={(id) => { void store.removePlugin(id); }}
               onBindPlugin={(agentId, pluginId) => { void store.bindAgentPlugin(agentId, pluginId); }}
             />
@@ -557,6 +558,7 @@ export function App(): React.ReactElement {
               callResult={state.mcpCallResult}
               onInstall={(document) => store.installMcpServer(document)}
               onSetEnabled={(id, enabled) => { void store.setMcpEnabled(id, enabled); }}
+              onSetSandbox={(id, sandboxed) => { void store.setMcpSandbox(id, sandboxed); }}
               onRemove={(id) => { void store.removeMcpServer(id); }}
               onLoadTools={(id) => { void store.loadMcpTools(id); }}
               onCall={(id, tool, args) => { void store.callMcpTool(id, tool, args); }}

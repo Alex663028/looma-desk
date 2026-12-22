@@ -16,6 +16,7 @@ import { APP_VERSION } from '../../contracts/domain.ts';
 import { isSafeArgument } from '../agents/catalog.ts';
 import { childEnvironment } from '../child-env.ts';
 import { killProcessTree, processGroupSpawnOptions } from '../process-tree.ts';
+import { resolveSandboxedSpawn, SandboxUnavailableError } from '../sandbox.ts';
 
 export const MCP_PROTOCOL_VERSION = '2025-06-18';
 
@@ -131,7 +132,7 @@ interface McpSession {
 }
 
 async function withSession<T>(
-  record: McpServerManifestFields,
+  record: McpServerManifestFields & { sandboxed?: boolean },
   config: McpClientConfig,
   run: (session: McpSession) => Promise<T>,
 ): Promise<T> {
@@ -139,9 +140,26 @@ async function withSession<T>(
   const spawnImpl = config.spawn ?? nodeSpawn;
   const env = mcpEnvironment(process.env, { ...config.env, ...record.env });
   const comspec = Object.entries(env).find(([name]) => name.toLowerCase() === 'comspec')?.[1];
-  const invocation = resolveMcpSpawn(record, config.platform, comspec);
+  let invocation = resolveMcpSpawn(record, config.platform, comspec);
+  const cwd = record.workdir ?? tmpdir();
+  if (record.sandboxed) {
+    try {
+      invocation = {
+        ...resolveSandboxedSpawn({
+          command: invocation.command,
+          args: invocation.args,
+          workdir: cwd,
+          ...(config.platform ? { platform: config.platform } : {}),
+        }),
+        windowsVerbatimArguments: false,
+      };
+    } catch (e) {
+      if (e instanceof SandboxUnavailableError) throw new McpError('sandbox-unavailable', e.message);
+      throw e;
+    }
+  }
   const child = spawnImpl(invocation.command, invocation.args, {
-    cwd: record.workdir ?? tmpdir(),
+    cwd,
     env,
     shell: false,
     windowsHide: true,
@@ -354,7 +372,7 @@ function parseAnnotations(raw: unknown): McpToolAnnotations | null {
 
 /** Lists every tool the server advertises, following `nextCursor` pages. */
 export async function listMcpTools(
-  record: McpServerManifestFields,
+  record: McpServerManifestFields & { sandboxed?: boolean },
   config: McpClientConfig = {},
 ): Promise<McpToolInfo[]> {
   return await withSession(record, config, async (session) => {
@@ -389,7 +407,7 @@ export async function listMcpTools(
 
 /** Calls one tool and flattens the MCP content array into displayable text. */
 export async function callMcpTool(
-  record: McpServerManifestFields,
+  record: McpServerManifestFields & { sandboxed?: boolean },
   tool: string,
   args: Record<string, unknown> | undefined,
   config: McpClientConfig = {},

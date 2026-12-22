@@ -49,6 +49,7 @@ export function mcpServerView(record: McpServerRecord): McpServerView {
     workdir: record.workdir,
     envKeys: Object.keys(record.env).sort(),
     commandSha256: record.commandPin?.sha256 ?? null,
+    sandboxed: record.sandboxed,
     timeoutMs: record.timeoutMs,
     enabled: record.enabled,
     installedAt: record.installedAt,
@@ -91,6 +92,7 @@ export class McpRegistry {
       installedAt: ts,
       updatedAt: ts,
       commandPin: pinCommand(manifest.command),
+      sandboxed: false,
     };
     this.records.set(record.serverId, record);
     return cloneRecord(record);
@@ -119,6 +121,16 @@ export class McpRegistry {
     const next: McpServerRecord = { ...record, enabled, updatedAt: this.clock() };
     this.records.set(serverId, next);
     if (!enabled) this.toolCache.delete(serverId);
+    return cloneRecord(next);
+  }
+
+  /** Turns the OS sandbox on or off for one server. Takes effect on next spawn. */
+  setSandboxed(serverId: Identifier, sandboxed: boolean): McpServerRecord {
+    const record = this.records.get(serverId);
+    if (!record) throw new McpError('unknown', 'Unknown MCP server');
+    const next: McpServerRecord = { ...record, sandboxed, updatedAt: this.clock() };
+    this.records.set(serverId, next);
+    this.toolCache.delete(serverId);
     return cloneRecord(next);
   }
 
@@ -192,7 +204,10 @@ export class McpRegistry {
       // A row from before pinning has no hash; pin what is there now rather than
       // refusing every pre-existing server on upgrade. From here on, changes refuse.
       const commandPin = storedCommandPin(candidate.commandPin) ?? pinCommand(manifest.command);
-      this.records.set(manifest.serverId, { ...manifest, enabled, installedAt, updatedAt, commandPin });
+      this.records.set(manifest.serverId, {
+        ...manifest, enabled, installedAt, updatedAt, commandPin,
+        sandboxed: candidate.sandboxed === true,
+      });
       restored += 1;
     }
     return restored;

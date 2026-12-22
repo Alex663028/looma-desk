@@ -156,6 +156,7 @@ export const IPC_CHANNELS = {
   pluginList: 'looma:plugin.list',
   pluginInstall: 'looma:plugin.install',
   pluginEnable: 'looma:plugin.enable',
+  pluginSetSandbox: 'looma:plugin.set-sandbox',
   pluginRemove: 'looma:plugin.remove',
   // Points one agent at one plugin (or at nothing). A route, not an agent property:
   // the agent keeps its model binding and falls back to it when the plugin is off.
@@ -168,6 +169,7 @@ export const IPC_CHANNELS = {
   mcpApprovalDecide: 'looma:mcp.approval-decide',
   mcpInstall: 'looma:mcp.install',
   mcpEnable: 'looma:mcp.enable',
+  mcpSetSandbox: 'looma:mcp.set-sandbox',
   mcpRemove: 'looma:mcp.remove',
   mcpTools: 'looma:mcp.tools',
   mcpCall: 'looma:mcp.call',
@@ -474,6 +476,7 @@ export interface IpcRequestMap {
   // it, so a malformed paste is reported as a problem with a line rather than a crash.
   'looma:plugin.install': { document: string };
   'looma:plugin.enable': { pluginId: Identifier; enabled: boolean };
+  'looma:plugin.set-sandbox': { pluginId: Identifier; sandboxed: boolean };
   'looma:plugin.remove': { pluginId: Identifier };
   'looma:plugin.bind': { agentId: Identifier; pluginId: Identifier | null };
   // The server manifest as JSON text; the host parses and validates it.
@@ -483,6 +486,7 @@ export interface IpcRequestMap {
   'looma:mcp.approval-decide': { id: string; decision: 'once' | 'session' | 'deny' };
   'looma:mcp.install': { document: string };
   'looma:mcp.enable': { serverId: Identifier; enabled: boolean };
+  'looma:mcp.set-sandbox': { serverId: Identifier; sandboxed: boolean };
   'looma:mcp.remove': { serverId: Identifier };
   'looma:mcp.tools': { serverId: Identifier };
   'looma:mcp.call': { serverId: Identifier; tool: string; args?: Record<string, unknown> };
@@ -648,6 +652,7 @@ export interface IpcResponseMap {
   'looma:plugin.list': { plugins: PluginRecord[]; bindings: PluginBinding[] };
   'looma:plugin.install': PluginRecord;
   'looma:plugin.enable': PluginRecord;
+  'looma:plugin.set-sandbox': PluginRecord;
   /** `unbound` counts the agents that were pointing at it and no longer are. */
   'looma:plugin.remove': { removed: boolean; unbound: number };
   'looma:plugin.bind': { agentId: Identifier; pluginId: Identifier | null };
@@ -657,6 +662,7 @@ export interface IpcResponseMap {
   'looma:mcp.approval-decide': { decided: boolean };
   'looma:mcp.install': McpServerView;
   'looma:mcp.enable': McpServerView;
+  'looma:mcp.set-sandbox': McpServerView;
   'looma:mcp.remove': { removed: boolean };
   'looma:mcp.tools': McpToolInfo[];
   'looma:mcp.call': McpCallResult;

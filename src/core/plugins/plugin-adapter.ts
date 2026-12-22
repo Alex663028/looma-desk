@@ -22,6 +22,7 @@ import { verifyCommandPin } from '../command-pin.ts';
 import { childEnvironment } from '../child-env.ts';
 import { killProcessTree, processGroupSpawnOptions } from '../process-tree.ts';
 import { resolveMcpSpawn } from '../mcp/client.ts';
+import { resolveSandboxedSpawn, SandboxUnavailableError } from '../sandbox.ts';
 import { estimateAgentInputTokens } from '../adapters/agent-request.ts';
 import { estimateTokens } from '../util.ts';
 import { PLUGIN_PROTOCOL_VERSION } from './manifest.ts';
@@ -155,8 +156,20 @@ export class PluginAgentAdapter implements AgentAdapter {
     } catch (e) {
       throw new PluginError('configuration', e instanceof Error ? e.message : String(e));
     }
+    const cwd = request.worktreePath ?? this.record.workdir ?? tmpdir();
+    if (this.record.sandboxed) {
+      try {
+        invocation = {
+          ...resolveSandboxedSpawn({ command: invocation.command, args: invocation.args, workdir: cwd }),
+          windowsVerbatimArguments: false,
+        };
+      } catch (e) {
+        if (e instanceof SandboxUnavailableError) throw new PluginError('sandbox-unavailable', e.message);
+        throw e;
+      }
+    }
     const child = this.spawnImpl(invocation.command, invocation.args, {
-      cwd: request.worktreePath ?? this.record.workdir ?? tmpdir(),
+      cwd,
       env: pluginEnvironment(process.env, this.extraEnv),
       shell: false,
       windowsHide: true,

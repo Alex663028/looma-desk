@@ -40,6 +40,14 @@ export const pluginsHandlers: HandlerTable = {
     return h.plugins.setEnabled(p.pluginId, p.enabled);
   },
 
+  [IPC_CHANNELS.pluginSetSandbox]: (host, payload) => {
+    const h = host as AppHost;
+    const p = payload as { pluginId: Identifier; sandboxed: boolean };
+    if (typeof p?.pluginId !== 'string' || !p.pluginId) throw new HostError('A plugin id is required');
+    if (typeof p.sandboxed !== 'boolean') throw new HostError('sandboxed must be true or false');
+    return h.plugins.setSandboxed(p.pluginId, p.sandboxed);
+  },
+
   [IPC_CHANNELS.pluginRemove]: (host, payload) => {
     const h = host as AppHost;
     const p = payload as { pluginId: Identifier };

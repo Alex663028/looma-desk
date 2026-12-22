@@ -21,6 +21,7 @@ export function RosterPanel({
   pluginError,
   onInstallPlugin,
   onSetPluginEnabled,
+  onSetPluginSandbox,
   onRemovePlugin,
   onBindPlugin,
   onCreate,
@@ -58,6 +59,7 @@ export function RosterPanel({
   pluginError: string | null;
   onInstallPlugin: (document: string) => void;
   onSetPluginEnabled: (pluginId: Identifier, enabled: boolean) => void;
+  onSetPluginSandbox: (pluginId: Identifier, sandboxed: boolean) => void;
   onRemovePlugin: (pluginId: Identifier) => void;
   onBindPlugin: (agentId: Identifier, pluginId: Identifier | null) => void;
   onCreate: (displayName: string, persona: string) => void;
@@ -420,6 +422,16 @@ export function RosterPanel({
                     {t('plugins.timeout', { n: p.timeoutMs })}
                     {p.commandPin ? ` · sha256:${p.commandPin.sha256.slice(0, 12)}…` : ''}
                   </span>
+                  <label className="row__meta" title={t('plugins.sandboxHint')}>
+                    <input
+                      type="checkbox"
+                      disabled={pluginBusy}
+                      checked={p.sandboxed}
+                      onChange={(e) => onSetPluginSandbox(p.pluginId, e.target.checked)}
+                    />
+                    {' '}
+                    {t('plugins.sandbox')}
+                  </label>
                   <Button
                     variant="ghost"
                     disabled={pluginBusy}

@@ -15,6 +15,7 @@ export interface ToolsActions {
    */
   installPlugin(document: string): Promise<void>;
   setPluginEnabled(pluginId: Identifier, enabled: boolean): Promise<void>;
+  setPluginSandbox(pluginId: Identifier, sandboxed: boolean): Promise<void>;
   removePlugin(pluginId: Identifier): Promise<void>;
   /** Points an agent at a plugin, or back at nothing. */
   bindAgentPlugin(agentId: Identifier, pluginId: Identifier | null): Promise<void>;
@@ -26,6 +27,7 @@ export interface ToolsActions {
    */
   installMcpServer(document: string): Promise<boolean>;
   setMcpEnabled(serverId: Identifier, enabled: boolean): Promise<void>;
+  setMcpSandbox(serverId: Identifier, sandboxed: boolean): Promise<void>;
   removeMcpServer(serverId: Identifier): Promise<void>;
   /** Asks a server for its tool list; cached per server until disabled or removed. */
   loadMcpTools(serverId: Identifier): Promise<void>;
@@ -54,6 +56,18 @@ export const toolsActions = {
     this.set({ pluginBusy: true, pluginError: null });
     try {
       await this.invoke(IPC_CHANNELS.pluginEnable, { pluginId, enabled });
+      await this.refresh();
+    } catch (e) {
+      this.set({ pluginError: errorMessage(e) });
+    } finally {
+      this.set({ pluginBusy: false });
+    }
+  },
+
+  async setPluginSandbox(this: AppStore, pluginId: Identifier, sandboxed: boolean): Promise<void> {
+    this.set({ pluginBusy: true, pluginError: null });
+    try {
+      await this.invoke(IPC_CHANNELS.pluginSetSandbox, { pluginId, sandboxed });
       await this.refresh();
     } catch (e) {
       this.set({ pluginError: errorMessage(e) });
@@ -117,6 +131,18 @@ export const toolsActions = {
       const mcpCallResult = this.state.mcpCallResult?.serverId === serverId ? null : this.state.mcpCallResult;
       if (!enabled) delete mcpTools[serverId];
       this.set({ mcpTools, mcpCallResult });
+      await this.refresh();
+    } catch (e) {
+      this.set({ mcpError: errorMessage(e) });
+    } finally {
+      this.set({ mcpBusy: false });
+    }
+  },
+
+  async setMcpSandbox(this: AppStore, serverId: Identifier, sandboxed: boolean): Promise<void> {
+    this.set({ mcpBusy: true, mcpError: null });
+    try {
+      await this.invoke(IPC_CHANNELS.mcpSetSandbox, { serverId, sandboxed });
       await this.refresh();
     } catch (e) {
       this.set({ mcpError: errorMessage(e) });

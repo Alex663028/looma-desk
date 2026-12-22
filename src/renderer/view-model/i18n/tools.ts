@@ -96,6 +96,12 @@ export const zh = {
   'mcp.approvalDeny': '拒绝',
   'mcp.approvalOnce': '批准这一次',
   'mcp.approvalSession': '本次运行内都批准',
+  'mcp.sandbox': '沙箱运行',
+  'mcp.sandboxHint': '开启后该服务器在操作系统沙箱里运行：读不到你的主目录，只能写工作目录。' +
+    'Windows 暂无可用沙箱，开启后会拒绝启动而不是假装隔离。',
+  'plugins.sandbox': '沙箱运行',
+  'plugins.sandboxHint': '开启后该插件在操作系统沙箱里运行：读不到你的主目录，只能写工作目录。' +
+    'Windows 暂无可用沙箱，开启后会拒绝启动而不是假装隔离。',
   'mcp.removed': 'MCP 服务器已移除',
 
   // ---- tasks -----------------------------------------------------------------------
@@ -297,6 +303,12 @@ export const en: Record<keyof typeof zh, string> = {
   'mcp.approvalDeny': 'Deny',
   'mcp.approvalOnce': 'Approve once',
   'mcp.approvalSession': 'Approve for this session',
+  'mcp.sandbox': 'Run sandboxed',
+  'mcp.sandboxHint': 'Runs this server in an OS sandbox: no home directory access, writes only in its working directory. ' +
+    'No sandbox exists on Windows yet, so enabling it there refuses to start instead of pretending.',
+  'plugins.sandbox': 'Run sandboxed',
+  'plugins.sandboxHint': 'Runs this plugin in an OS sandbox: no home directory access, writes only in its working directory. ' +
+    'No sandbox exists on Windows yet, so enabling it there refuses to start instead of pretending.',
   'mcp.removed': 'MCP server removed',
   'tasks.title': 'Task board',
   'tasks.hint': 'A task belongs to a conversation and can depend on others. Once dispatched a member agent runs it, or it can be blocked waiting for a person.',

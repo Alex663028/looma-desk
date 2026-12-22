@@ -35,6 +35,7 @@ export function McpPanel({
   callResult,
   onInstall,
   onSetEnabled,
+  onSetSandbox,
   onRemove,
   onLoadTools,
   onCall,
@@ -49,6 +50,7 @@ export function McpPanel({
   callResult: McpCallOutcome | null;
   onInstall: (document: string) => Promise<boolean>;
   onSetEnabled: (serverId: Identifier, enabled: boolean) => void;
+  onSetSandbox: (serverId: Identifier, sandboxed: boolean) => void;
   onRemove: (serverId: Identifier) => void;
   onLoadTools: (serverId: Identifier) => void;
   onCall: (serverId: Identifier, tool: string, args: Record<string, unknown>) => void;
@@ -169,6 +171,16 @@ export function McpPanel({
                         {envKeys.length > 0 ? ` · ${t('mcp.envCount', { n: envKeys.length })}` : ''}
                         {server.commandSha256 ? ` · sha256:${server.commandSha256.slice(0, 12)}…` : ''}
                       </span>
+                      <label className="row__meta" title={t('mcp.sandboxHint')}>
+                        <input
+                          type="checkbox"
+                          disabled={busy}
+                          checked={server.sandboxed}
+                          onChange={(e) => onSetSandbox(server.serverId, e.target.checked)}
+                        />
+                        {' '}
+                        {t('mcp.sandbox')}
+                      </label>
                     </div>
                     <div className="row__side">
                       <Badge tone={server.enabled ? 'active' : 'attention'}>

@@ -65,6 +65,7 @@ export class PluginRegistry {
       installedAt: ts,
       updatedAt: ts,
       commandPin: pinCommand(manifest.command),
+      sandboxed: false,
     };
     this.records.set(record.pluginId, record);
     return { ...record };
@@ -93,6 +94,15 @@ export class PluginRegistry {
     if (!record) throw new PluginError('unknown', 'Unknown plugin');
     if (!enabled) this.stop(pluginId);
     const next: PluginRecord = { ...record, enabled, updatedAt: this.clock() };
+    this.records.set(pluginId, next);
+    return { ...next };
+  }
+
+  /** Turns the OS sandbox on or off for one plugin. Takes effect on next spawn. */
+  setSandboxed(pluginId: Identifier, sandboxed: boolean): PluginRecord {
+    const record = this.records.get(pluginId);
+    if (!record) throw new PluginError('unknown', 'Unknown plugin');
+    const next: PluginRecord = { ...record, sandboxed, updatedAt: this.clock() };
     this.records.set(pluginId, next);
     return { ...next };
   }
@@ -209,7 +219,10 @@ export class PluginRegistry {
       const installedAt = typeof candidate.installedAt === 'number' ? candidate.installedAt : this.clock();
       const updatedAt = typeof candidate.updatedAt === 'number' ? candidate.updatedAt : installedAt;
       const commandPin = storedCommandPin(candidate.commandPin) ?? pinCommand(manifest.command);
-      this.records.set(manifest.pluginId, { ...manifest, enabled, installedAt, updatedAt, commandPin });
+      this.records.set(manifest.pluginId, {
+        ...manifest, enabled, installedAt, updatedAt, commandPin,
+        sandboxed: candidate.sandboxed === true,
+      });
       restoredRecords += 1;
     }
     let restoredBindings = 0;
