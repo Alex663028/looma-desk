@@ -5,7 +5,7 @@
 // those calls and reporting bad input with a message the interface can show.
 import { IPC_CHANNELS } from '../../contracts/ipc.ts';
 import type { Identifier } from '../../contracts/domain.ts';
-import { McpError } from '../../core/mcp/registry.ts';
+import { McpError, mcpServerView } from '../../core/mcp/registry.ts';
 import type { AppHost } from '../app-host.ts';
 import type { HandlerTable } from './registry.ts';
 
@@ -15,7 +15,7 @@ function requireServerId(value: unknown): Identifier {
 }
 
 export const mcpHandlers: HandlerTable = {
-  [IPC_CHANNELS.mcpList]: (host) => (host as AppHost).mcp.list(),
+  [IPC_CHANNELS.mcpList]: (host) => (host as AppHost).mcp.listViews(),
 
   [IPC_CHANNELS.mcpInstall]: (host, payload) => {
     const h = host as AppHost;
@@ -30,7 +30,7 @@ export const mcpHandlers: HandlerTable = {
       const detail = e instanceof Error ? e.message : String(e);
       throw new McpError('configuration', `That is not valid JSON: ${detail.slice(0, 160)}`);
     }
-    return h.mcp.install(parsed);
+    return mcpServerView(h.mcp.install(parsed));
   },
 
   [IPC_CHANNELS.mcpEnable]: (host, payload) => {
@@ -38,7 +38,7 @@ export const mcpHandlers: HandlerTable = {
     const p = payload as { serverId?: unknown; enabled?: unknown };
     const serverId = requireServerId(p?.serverId);
     if (typeof p.enabled !== 'boolean') throw new McpError('configuration', 'enabled must be true or false');
-    return h.mcp.setEnabled(serverId, p.enabled);
+    return mcpServerView(h.mcp.setEnabled(serverId, p.enabled));
   },
 
   [IPC_CHANNELS.mcpRemove]: (host, payload) => {

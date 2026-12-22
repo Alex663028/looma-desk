@@ -7,7 +7,7 @@
 // below so the public `AppStore` API stays flat for every panel and test.
 import type {
   Agent, AgentWorktree, Group, Message, Skill, SkillBinding, MemoryRecord, TrustedDevice, Identifier,
-  PluginRecord, PluginBinding, Trigger, RateWindow, McpServerRecord,
+  PluginRecord, PluginBinding, Trigger, RateWindow, McpServerView,
   WorkTask, InjectionLog,
 } from '../../contracts/domain.ts';
 import type { UsageSummary } from '../../contracts/ipc.ts';
@@ -148,7 +148,7 @@ export class AppStore {
         // An optional list, degraded the same way: a host without the MCP channel
         // must not blank a page that has nothing to do with it.
         this.invoke(IPC_CHANNELS.mcpList, undefined)
-          .then((r) => (Array.isArray(r) ? r as McpServerRecord[] : this.state.mcpServers))
+          .then((r) => (Array.isArray(r) ? r as McpServerView[] : this.state.mcpServers))
           .catch(() => { optionalFailed = true; return this.state.mcpServers; }),
         // Task board and injection history are optional reads too: older hosts and
         // minimal test invokers answer nothing, and the rest of the page must stand.

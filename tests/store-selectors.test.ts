@@ -24,7 +24,7 @@ import {
 } from '../src/renderer/state/selectors.ts';
 import type { AppState } from '../src/renderer/state/app-state.ts';
 import type {
-  Agent, AuditRecord, Group, McpServerRecord, MemoryRecord, Message, TaskDispatch, WorkTask,
+  Agent, AuditRecord, Group, McpServerView, MemoryRecord, Message, TaskDispatch, WorkTask,
 } from '../src/contracts/domain.ts';
 
 function agent(id: string, state: string): Agent {
@@ -134,7 +134,7 @@ test('selectors: enabled servers, recent audit caps, and slice composition', () 
   const servers = [
     { serverId: 's1', enabled: true },
     { serverId: 's2', enabled: false },
-  ] as unknown as McpServerRecord[];
+  ] as unknown as McpServerView[];
   assert.deepEqual(selectEnabledMcpServers({ mcpServers: servers }).map((s) => s.serverId), ['s1']);
 
   const audit = [

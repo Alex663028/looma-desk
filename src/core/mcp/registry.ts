@@ -13,7 +13,7 @@
 //   4. A freshly installed server starts disabled. Installing records the
 //      declaration; enabling is the separate, explicit decision to run that
 //      process, and granting its tools to an agent is a third one (host-tools).
-import type { Identifier, McpCallResult, McpServerRecord, McpToolInfo } from '../../contracts/domain.ts';
+import type { Identifier, McpCallResult, McpServerRecord, McpServerView, McpToolInfo } from '../../contracts/domain.ts';
 import { now } from '../util.ts';
 import { parseMcpManifest, McpManifestError } from './manifest.ts';
 import { callMcpTool, listMcpTools, McpError, type McpClientConfig, type McpSpawn } from './client.ts';
@@ -27,6 +27,28 @@ export interface McpRegistryConfig {
   spawn?: McpSpawn;
   /** extra environment handed to every server, for tests */
   env?: Record<string, string | undefined>;
+}
+
+/**
+ * The renderer-safe shape of a record: env names only, never values.
+ *
+ * Every channel that answers the interface goes through this, so a key declared
+ * in a manifest cannot ride back into the renderer (where any script flaw would
+ * read it) just because the pane wanted to show a count.
+ */
+export function mcpServerView(record: McpServerRecord): McpServerView {
+  return {
+    serverId: record.serverId,
+    name: record.name,
+    command: record.command,
+    args: [...record.args],
+    workdir: record.workdir,
+    envKeys: Object.keys(record.env).sort(),
+    timeoutMs: record.timeoutMs,
+    enabled: record.enabled,
+    installedAt: record.installedAt,
+    updatedAt: record.updatedAt,
+  };
 }
 
 function cloneRecord(record: McpServerRecord): McpServerRecord {
@@ -66,6 +88,11 @@ export class McpRegistry {
   get(serverId: Identifier): McpServerRecord | undefined {
     const record = this.records.get(serverId);
     return record ? cloneRecord(record) : undefined;
+  }
+
+  /** Renderer-safe views of every installed server (env values withheld). */
+  listViews(): McpServerView[] {
+    return this.list().map(mcpServerView);
   }
 
   list(): McpServerRecord[] {

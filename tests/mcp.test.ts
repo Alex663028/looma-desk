@@ -443,12 +443,19 @@ test('mcp: host channels install, enable, list tools, call, persist across resta
     );
 
     const record = await host.dispatch(IPC_CHANNELS.mcpInstall, {
-      document: JSON.stringify(stubManifest('normal')),
-    }) as { serverId: string; enabled: boolean };
+      document: JSON.stringify(stubManifest('normal', { env: { LOOMA_TEST_SECRET: 'declared-on-purpose' } })),
+    }) as { serverId: string; enabled: boolean; envKeys: string[] };
     assert.equal(record.serverId, 'stub');
     assert.equal(record.enabled, false, 'installing does not enable the server');
+    // Secrets stay in the host: channels answering the renderer carry env names
+    // only, never the values the person typed into the manifest.
+    assert.deepEqual(record.envKeys, ['LOOMA_TEST_SECRET']);
+    assert.equal(JSON.stringify(record).includes('declared-on-purpose'), false);
+    const listed = await host.dispatch(IPC_CHANNELS.mcpList, undefined);
+    assert.equal(JSON.stringify(listed).includes('declared-on-purpose'), false,
+      'mcpList must not hand env values to the renderer');
     await assert.rejects(host.dispatch(IPC_CHANNELS.mcpTools, { serverId: 'stub' }), /disabled/);
-    assert.equal((await host.dispatch(IPC_CHANNELS.mcpList, undefined) as unknown[]).length, 1);
+    assert.equal((listed as unknown[]).length, 1);
 
     await host.dispatch(IPC_CHANNELS.mcpEnable, { serverId: 'stub', enabled: false });
     await assert.rejects(host.dispatch(IPC_CHANNELS.mcpTools, { serverId: 'stub' }), /disabled/);

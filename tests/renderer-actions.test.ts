@@ -63,7 +63,7 @@ function refreshDefault(channel: string): unknown {
 test('store: installing an MCP server refreshes the list and reports success', async () => {
   const server = {
     serverId: 'stub', name: 'Stub', command: 'node', args: [], workdir: null,
-    env: {}, timeoutMs: 30_000, enabled: true, installedAt: 1, updatedAt: 2,
+    envKeys: [], timeoutMs: 30_000, enabled: true, installedAt: 1, updatedAt: 2,
   };
   const { store, calls } = storeWith((channel) => {
     if (channel === IPC_CHANNELS.mcpInstall) return server;

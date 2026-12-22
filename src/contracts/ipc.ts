@@ -23,7 +23,7 @@ import type {
   WorkTask,
   PluginRecord,
   PluginBinding,
-  McpServerRecord,
+  McpServerView,
   McpToolInfo,
   McpCallResult,
   RateWindow,
@@ -643,9 +643,9 @@ export interface IpcResponseMap {
   /** `unbound` counts the agents that were pointing at it and no longer are. */
   'looma:plugin.remove': { removed: boolean; unbound: number };
   'looma:plugin.bind': { agentId: Identifier; pluginId: Identifier | null };
-  'looma:mcp.list': McpServerRecord[];
-  'looma:mcp.install': McpServerRecord;
-  'looma:mcp.enable': McpServerRecord;
+  'looma:mcp.list': McpServerView[];
+  'looma:mcp.install': McpServerView;
+  'looma:mcp.enable': McpServerView;
   'looma:mcp.remove': { removed: boolean };
   'looma:mcp.tools': McpToolInfo[];
   'looma:mcp.call': McpCallResult;

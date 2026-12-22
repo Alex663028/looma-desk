@@ -5,7 +5,7 @@
 // narrowest slice of state it needs, so it is cheap to test and reusable across
 // panels and store tests.
 import type {
-  Agent, AuditRecord, Identifier, McpServerRecord, MemoryRecord, MemoryScope, Message, TaskDispatch,
+  Agent, AuditRecord, Identifier, McpServerView, MemoryRecord, MemoryScope, Message, TaskDispatch,
   WorkTask,
 } from '../../contracts/domain.ts';
 import type { AppState, ModelView, RoundOutcome } from './app-state.ts';
@@ -107,7 +107,7 @@ export function selectMemoryScopeCounts(memories: readonly MemoryRecord[]): Reco
   return counts;
 }
 
-export function selectEnabledMcpServers(state: Pick<AppState, 'mcpServers'>): McpServerRecord[] {
+export function selectEnabledMcpServers(state: Pick<AppState, 'mcpServers'>): McpServerView[] {
   return state.mcpServers.filter((server) => server.enabled);
 }
 

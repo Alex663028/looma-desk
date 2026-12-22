@@ -1,5 +1,5 @@
 import React from 'react';
-import type { Agent, Identifier, McpServerRecord, McpToolInfo, ToolSet } from '../../contracts/domain.ts';
+import type { Agent, Identifier, McpServerView, McpToolInfo, ToolSet } from '../../contracts/domain.ts';
 import { Badge, Button, Card, EmptyState, ErrorBanner, Field, Toolbar } from '../components/primitives.tsx';
 import { t } from '../view-model/i18n.ts';
 import { agentHasServerGrant, withServerGrant } from '../view-model/mcp-access.ts';
@@ -39,7 +39,7 @@ export function McpPanel({
   onCall,
   onSetAgentTools,
 }: {
-  servers: McpServerRecord[];
+  servers: McpServerView[];
   agents: Agent[];
   busy: boolean;
   error: string | null;
@@ -152,7 +152,7 @@ export function McpPanel({
         ) : (
           <ul className="rows">
             {servers.map((server) => {
-              const envKeys = Object.keys(server.env);
+              const envKeys = server.envKeys;
               const cached = tools[server.serverId];
               return (
                 <React.Fragment key={server.serverId}>

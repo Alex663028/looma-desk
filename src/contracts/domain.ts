@@ -611,6 +611,26 @@ export interface McpServerRecord extends McpServerManifestFields {
   updatedAt: Timestamp;
 }
 
+/**
+ * What the renderer may see of an installed server.
+ *
+ * The manifest env routinely holds API keys the person typed for that server, and
+ * secrets stay in the host: the view carries the variable *names* (so the pane can
+ * say how many are set) and never their values.
+ */
+export interface McpServerView {
+  serverId: Identifier;
+  name: string;
+  command: string;
+  args: string[];
+  workdir: string | null;
+  envKeys: string[];
+  timeoutMs: number;
+  enabled: boolean;
+  installedAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
 /** One tool a server advertises through `tools/list`. */
 export interface McpToolInfo {
   name: string;
