@@ -39,7 +39,8 @@ pnpm 11.22.0, TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled
 - CI run `51043773368` on the same commit: `verify` (including CDP and packaged
   runtime checks), `package` and `cross-platform (ubuntu-latest)` passed;
   `cross-platform (macos-latest)` never received a runner and was cancelled by the
-  service after 15 minutes with no steps executed.
+  service after 15 minutes with no steps executed. A follow-up docs commit `7b5613d`
+  (CI run `51047086850`) passed all four jobs, including both cross-platform runners.
 
 ## 2026-12-21 — optimization and release pass 0.5.4: module split, version bump, clean rebuild
 
