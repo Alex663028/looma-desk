@@ -84,6 +84,12 @@ const artifacts = [
 ];
 
 test('release scripts: source verification never requires dist or release output', () => {
+  const builder = readFileSync(join(root, 'electron-builder.yml'), 'utf8');
+  assert.match(builder, /^publish: null$/m,
+    'publish: null stops electron-builder auto-detecting GitHub and writing latest.yml');
+  assert.match(builder, /^\s+differentialPackage: false$/m,
+    'no electron-updater client, so NSIS must not write a stray .blockmap');
+
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   for (const command of ['verify', 'verify:source']) {
     assert.doesNotMatch(pkg.scripts[command], /verify-(?:desktop-bundle|checksums|release)\.mjs/);
@@ -238,6 +244,8 @@ test('release scripts: corrupt asar and contaminated zip cannot pass the bundle 
       'data/Default/Preferences': 'private browser state',
     });
     writeFileSync(join(dir, 'release', artifacts[0]!), 'x'.repeat(51 * 1024 * 1024));
+    writeFileSync(join(dir, 'release', 'latest.yml'), 'version: 0.0.0\n');
+    writeFileSync(join(dir, 'release', `${artifacts[0]}.blockmap`), 'stale');
 
     const result = spawnSync(process.execPath, [
       join(dir, 'scripts', 'verify-desktop-bundle.mjs'), '--require-distributables',
@@ -246,6 +254,25 @@ test('release scripts: corrupt asar and contaminated zip cannot pass the bundle 
     assert.match(result.stdout, /FAIL  asar archive is readable/);
     assert.match(result.stdout, /FAIL  zip contains the packaged app/);
     assert.match(result.stdout, /FAIL  zip carries no runtime state/);
+    assert.match(result.stdout, /FAIL  release carries no unused updater metadata/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('release scripts: clean:release removes stale updater metadata', () => {
+  const { dir, cleanup } = sandbox();
+  try {
+    copyScripts(dir, ['clean-release.mjs']);
+    const release = join(dir, 'release');
+    mkdirSync(release, { recursive: true });
+    writeFileSync(join(release, 'latest.yml'), 'version: 0.5.4\n');
+    writeFileSync(join(release, 'Looma Desk-0.5.4-x64.exe.blockmap'), 'stale');
+    writeFileSync(join(release, 'Looma Desk-0.5.4-x64.exe'), 'kept');
+    const result = spawnSync(process.execPath, [join(dir, 'scripts', 'clean-release.mjs')], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /removed release\/latest\.yml/);
+    assert.deepEqual(readdirSync(release), ['Looma Desk-0.5.4-x64.exe']);
   } finally {
     cleanup();
   }

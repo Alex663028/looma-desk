@@ -38,27 +38,32 @@ What this is, how to run it, what has been verified, and what is honestly not do
   units, bumps the version to 0.5.4 and rebuilds the artifacts from a clean commit; the
   NSIS/portable output path was redirected to an ASCII directory
   (`C:/looma-release`) for this non-ASCII checkout and copied into `release/`.
-  365 files scanned by the compliance gate; rebuild and release only from a clean
-  commit.
-- **Code:** 212 source files · 82 test files.
-- **Tests:** 1069 run, 1069 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-21) ·
+  The 2026-12-22 pass normalises GitHub's dotted release asset names so the update
+  prompt opens the direct installer, prepares optional SignPath Foundation signing
+  material, stops electron-builder writing unused `latest.yml`/`*.blockmap` metadata
+  (`publish: null`, `nsis.differentialPackage: false`), and makes the bundle gate
+  reject stray updater metadata. Rebuild and release only from a clean commit.
+  366 files scanned by the compliance gate.
+- **Code:** 216 source files · 82 test files.
+- **Tests:** 1071 run, 1071 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-22) ·
   five TypeScript projects typecheck clean (`base`, `renderer`, `desktop`, `electron`/host,
   and `node` for the two ESM entry points).
 - **Runtime:** state needs `node:sqlite` — Node 24 for source runs, Electron 45.4.1
   (Node 24.22.3) for the desktop app; `node scripts/verify-runtime.mjs` proves both.
 - **Compliance:** `docs/compliance/EVIDENCE.md` maps every claim to the command that
   reproduces it; the legal items that remain are listed there too.
-- **Artifacts:** `release/` was rebuilt on 2026-12-21 from the clean commit containing
-  this file, and `verify:release` + `verify:checksums` pass against those bytes.
+- **Artifacts:** GitHub Release `v0.5.4` (and the local 0.5.4 artifacts rebuilt on
+  2026-12-21) was built from commit `5962bc0`, the tagged `v0.5.4` commit; commits after
+  that tag are source-only until the next version tag triggers a fresh Release.
   `dist:release` refuses a dirty tree and records the commit/tree in
   `dist/build-info.json`; `verify:release` compares that record with HEAD and proves the
-  zip's build-info and `app.asar` are byte-identical to the unpacked tree. Rebuild again
-  only if the tree changes. The distributables are still **unsigned**. The keyless
-  `verify:live` suite passed again on the 2026-12-21 tree and the real-provider
-  `verify:live:real` check passed on the 2026-12-14 tree; a physical phone is still
-  untested. The authoritative hashes are in `release/SHA256SUMS.txt`, regenerated from
-  the actual bytes after rebuilding; they are intentionally not copied into this tracked
-  document.
+  zip's build-info and `app.asar` are byte-identical to the unpacked tree. The
+  distributables are still **unsigned**. The keyless `verify:live` suite passed again on
+  the 2026-12-21 tree and the real-provider `verify:live:real` check passed on the
+  2026-12-14 tree; a physical phone is still untested. The authoritative hashes for the
+  published 0.5.4 release are the `SHA256SUMS.txt` attached to that GitHub Release;
+  local rebuilds produce their own `release/SHA256SUMS.txt` from the actual bytes and
+  are intentionally not copied into this tracked document.
 
 ---
 
@@ -164,13 +169,16 @@ packaged without `node_modules`.
 
 ## 4. What was verified, and how
 
-The current source gate was run on 2026-12-21 with Node v26.12.1 on Windows.
-`pnpm run verify` exited 0. Commands and dated evidence are in [VERIFICATION.md](VERIFICATION.md).
+The source gate was last fully verified on 2026-12-21 with Node v26.12.1, and the
+2026-12-22 delta (release metadata cleanup, gate tests, docs) was re-run with Node
+v26.13.1 on Windows: 1071/1071 tests, five typechecks, compliance, doc-lint, quality
+gate and golden journey all pass. Commands and dated evidence are in
+[VERIFICATION.md](VERIFICATION.md).
 
 | Claim | Current evidence |
 |---|---|
-| Source gate | `pnpm run verify` with Node v26.12.1 — **PASS**: compliance over 365 files / 15 declared dependencies / 8 built-in agent catalog entries; runtime; 1069/1069 tests; five typechecks; icon |
-| Behaviour suite | **1069/1069 passed**, 0 failed/skipped/cancelled/todo; coverage 95.04% lines / 84.73% branches / 92.09% functions (thresholds 85/75/80) |
+| Source gate | `pnpm run verify` with Node v26.12.1 on 2026-12-21 — **PASS**: compliance over 365 files / 15 declared dependencies / 8 built-in agent catalog entries; runtime; 1069/1069 tests; five typechecks; icon. 2026-12-22 re-run with Node v26.13.1: compliance over 366 files, 1071/1071 tests, five typechecks, doc-lint, quality gate and golden journey PASS |
+| Behaviour suite | **1071/1071 passed**, 0 failed/skipped/cancelled/todo on 2026-12-22; coverage 95.04% lines / 84.73% branches / 92.09% functions on the 2026-12-21 run (thresholds 85/75/80) |
 | Module split | The five largest modules were split into focused units without changing public exports or behaviour: `src/shell/main.ts` 770 → 541 lines (+ `main-markers.ts`, `main-integrations.ts`, `update-prompt.ts`), `src/host/app-host.ts` 892 → 606 (+ `host-config.ts`, `host-tools.ts`, `host-pricing.ts`, `host-bootstrap.ts`, `host-tasks.ts`), `src/core/conversation/group-engine.ts` 802 → 416 (+ `group-settings.ts`, `group-round.ts`), `src/renderer/panels/ModelsPanel.tsx` 756 → 124 (+ `panels/models/` 5 files), `src/renderer/panels/GroupPanel.tsx` 738 → 370 (+ `panels/group/` 4 files); quality gate 0 recorded debt |
 | Hidden renderer CDP | **PASS** on the dev build (11 rail items, navigation 会话→设置, health and authenticated invoke OK, 0 console errors, 2591 ms) and on the packaged `release/win-unpacked/Looma Desk.exe` (same checks, 3355 ms) |
 | Keyless live checks | `pnpm run verify:live` — **PASS** (model, remote/TLS and phone-protocol smokes) |
@@ -183,7 +191,7 @@ The current source gate was run on 2026-12-21 with Node v26.12.1 on Windows.
 | UI and reachability | Store-level asynchronous feedback, draft preservation, centralized navigation, locale wiring, diagnostics redaction, mobile refresh and stable error-code recovery pass |
 | Store and runtime safety | npm global installs target an explicit, probed prefix; pnpm and yarn are pinned to the private runtime with per-command env and PATH; archive entries must stay under the expected root and may only be regular files, directories or relative symlinks resolving inside it, with a 1 GiB / 200,000-entry ceiling; POSIX tar metadata is parsed and validated in-process; draft provider tests never persist a key |
 | Compiled bundles | **PASS** — source gate plus `vite build` (renderer 485 KB across 5 chunks), `build:main` (1524 KB), `verify:bundle` PASS |
-| Final artifacts and provenance | **PASS** — `release/` was rebuilt on 2026-12-21 from the clean commit containing this file; `build-info.json` records that commit and tree with `dirty: false`; `verify:release` passes (commit/tree match HEAD, zip build-info and `app.asar` byte-identical to the unpacked tree); `verify:checksums` matches all three hashes; smoke probes pass on the unpacked tree, the extracted ZIP, the portable exe (from an ASCII path) and the silently installed NSIS build; packaged CDP probe passes |
+| Final artifacts and provenance | **PASS for tag `v0.5.4`** — the 0.5.4 artifacts were rebuilt on 2026-12-21 from `5962bc0` with `build-info.json` recording that commit and tree with `dirty: false`; `verify:release` passed against that tree (zip build-info and `app.asar` byte-identical to the unpacked tree); `verify:checksums` matched all three hashes; smoke probes passed on the unpacked tree, the extracted ZIP, the portable exe (from an ASCII path) and the silently installed NSIS build; packaged CDP probe passed. Later source-only commits need a fresh tag build before release |
 
 Historical live-model, TLS, packaged-window and installer observations remain in
 `VERIFICATION.md`, but they belong to the builds named there. They are not final-tree
@@ -193,17 +201,17 @@ acceptance evidence.
 
 ## 5. What is not done
 
-1. **Artifacts are unsigned.** The annotated tag `v0.5.4` marks the clean commit that
-   produced the local artifacts; `.github/workflows/release.yml` publishes the GitHub
+1. **Artifacts are unsigned.** The annotated tag `v0.5.4` marks commit `5962bc0`, which
+   produced the 0.5.4 artifacts; `.github/workflows/release.yml` publishes the GitHub
    Release `Looma Desk 0.5.4` (NSIS installer, zip, portable exe, `SHA256SUMS.txt`,
-   `sbom.cdx.json`) to the private repository
-   `https://github.com/Alex663028/looma-desk` when the tag is pushed. `release/` here
-   holds a local rebuild from the clean commit containing this file (2026-12-21) with
-   `release/SHA256SUMS.txt` describing those local bytes. No build is code-signed.
-   Rebuild with `pnpm run dist:release` from a clean checkout if the tree changes and
-   regenerate `release/SHA256SUMS.txt`. Because electron-builder output is not
-   reproducible, bytes from different builds differ; each build's `build-info.json` and
-   `SHA256SUMS.txt` describe that build's own bytes.
+   `sbom.cdx.json`) to the public repository
+   `https://github.com/Alex663028/looma-desk` when a version tag is pushed. The local
+   `release/` folder holds the 2026-12-21 rebuild of those 0.5.4 bytes; commits after
+   `v0.5.4` are source-only until the next version tag produces a new Release. No build
+   is code-signed. Rebuild with `pnpm run dist:release` from a clean checkout after
+   changing the tree and regenerate `release/SHA256SUMS.txt`. Because electron-builder
+   output is not reproducible, bytes from different builds differ; each build's
+   `build-info.json` and `SHA256SUMS.txt` describe that build's own bytes.
 2. **No human click-through of this tree.** Smoke mode proves Electron main/CommonJS loading,
    database/host startup, HTTP startup and renderer serving, and was re-run on the unpacked
    tree, the extracted ZIP, the portable executable and the silently installed NSIS app
@@ -244,7 +252,7 @@ This is an independent implementation. The capability specification was frozen i
 
 - `scripts/compliance-check.mjs` fails on forbidden identifiers, unattested or disallowed
   dependencies, missing records, or a built-in catalogue entry the product may not point
-  people at. The current gate passes over 365 files, 15 declared dependencies and eight
+  people at. The current gate passes over 366 files, 15 declared dependencies and eight
   catalogue entries.
 - `scripts/similarity-check.mjs --against <upstream-tree>` provides byte-identity and
   shared-shingle evidence for an after-the-fact review; it is not run while writing code.

@@ -333,10 +333,13 @@ pnpm run dist:nsis    # NSIS installer
 pnpm run dist:release # clean build of zip + portable + NSIS
 ```
 
-Every packaging command first removes runtime leftovers from `release/win-unpacked`.
-Source verification deliberately does **not** inspect `release/`: a clean checkout has
-no artifacts, and checking them before building made the release workflow fail. The
-strict artifact gate runs after packaging instead:
+Every packaging command first removes runtime leftovers from `release/win-unpacked`
+and any stale `latest*.yml` / `*.blockmap`. `electron-builder.yml` sets `publish: null`
+and `nsis.differentialPackage: false`: the app has no electron-updater client, so
+packaging emits only the three distributables (plus SBOM/checksums) and never an
+unused updater manifest. Source verification deliberately does **not** inspect
+`release/`: a clean checkout has no artifacts, and checking them before building made
+the release workflow fail. The strict artifact gate runs after packaging instead:
 
 ```bash
 node scripts/checksum-release.mjs --require-all

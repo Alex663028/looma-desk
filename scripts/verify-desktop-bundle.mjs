@@ -144,6 +144,14 @@ const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).ver
 const zipArtifact = releaseFiles.find((f) => f === `Looma Desk-${version}-x64.zip`);
 const portableArtifact = releaseFiles.find((f) => f === `Looma Desk-${version}-portable.exe`);
 const nsisArtifact = releaseFiles.find((f) => f === `Looma Desk-${version}-x64.exe`);
+// No electron-updater client exists, so latest*.yml and *.blockmap are stale build
+// leftovers (the auto-detected GitHub publish target emits them). They are not
+// uploaded or checksummed; reject them so a config regression is visible.
+const updaterMetadata = releaseFiles.filter(
+  (f) => /^latest(?:-[A-Za-z0-9_-]+)?\.ya?ml$/i.test(f) || f.toLowerCase().endsWith('.blockmap'),
+);
+check('release carries no unused updater metadata', updaterMetadata.length === 0,
+  updaterMetadata.length ? `stray: ${updaterMetadata.join(', ')} — run \`pnpm run dist:release\`` : '');
 
 if (zipArtifact) {
   const size = statSync(join(releaseDir, zipArtifact)).size;

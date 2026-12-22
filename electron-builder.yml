@@ -48,6 +48,13 @@ extraFiles:
 asar: true
 compression: normal
 
+# Publishing is done explicitly by .github/workflows/release.yml with exact file
+# names. `publish: null` stops electron-builder from auto-detecting the GitHub
+# repository and writing an electron-updater `latest.yml` beside the artifacts:
+# the project has no electron-updater client, and that generated file used a
+# different (hyphenated) file name that matched none of the published assets.
+publish: null
+
 win:
   # NSIS is the nicest installer for end users, but building it requires running the
   # generated installer once to extract its uninstaller, which needs an interactive
@@ -71,6 +78,9 @@ nsis:
   # install-directory page is offered when oneClick is on.
   oneClick: true
   perMachine: false
+  # No differential update blockmap: the app does not use electron-updater, and the
+  # stray *.blockmap file is not part of SHA256SUMS.txt or the GitHub Release.
+  differentialPackage: false
   runAfterFinish: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
