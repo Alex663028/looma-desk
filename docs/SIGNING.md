@@ -166,7 +166,7 @@ the signature names the Foundation, and every release needs a human approval.
 ## Verifying a Windows signature
 
 ```powershell
-Get-AuthenticodeSignature "release\Looma Desk-0.5.4-x64.exe" |
+Get-AuthenticodeSignature "release\Looma Desk-0.5.5-x64.exe" |
   Format-List Status, StatusMessage, SignerCertificate
 ```
 
@@ -193,10 +193,10 @@ Meanwhile, **publish the hash regardless**. Every release from
 check bytes independently of any signature:
 
 ```powershell
-Get-FileHash "Looma Desk-0.5.4-x64.exe" -Algorithm SHA256
+Get-FileHash "Looma Desk-0.5.5-x64.exe" -Algorithm SHA256
 ```
 
-On GitHub the attachment is served as `Looma.Desk-0.5.4-x64.exe` (GitHub replaces
+On GitHub the attachment is served as `Looma.Desk-0.5.5-x64.exe` (GitHub replaces
 spaces with dots), so hash the downloaded dotted name; `SHA256SUMS.txt` keeps the
 local name but lists the same bytes.
 
@@ -274,7 +274,7 @@ AppImage and deb do not require a signature to run. If you want one, sign the
 AppImage and publish the detached signature next to it:
 
 ```bash
-gpg --detach-sign --armor "release/Looma Desk-0.5.4-x86_64.AppImage"
+gpg --detach-sign --armor "release/Looma Desk-0.5.5-x86_64.AppImage"
 ```
 
 ## Recommended practices

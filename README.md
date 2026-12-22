@@ -22,18 +22,18 @@ No Node.js, pnpm or other runtime is needed: the Windows x64 installer bundles t
 Electron runtime (Chromium + Node 24), the host, the renderer and the built-in SQLite
 engine.
 
-1. Download `Looma Desk-0.5.4-x64.exe` (the NSIS installer) from the GitHub Release
-   for the version you want, or use `Looma Desk-0.5.4-x64.zip` / the
+1. Download `Looma Desk-0.5.5-x64.exe` (the NSIS installer) from the GitHub Release
+   for the version you want, or use `Looma Desk-0.5.5-x64.zip` / the
    `-portable.exe` when you prefer no installation.
 2. Double-click the installer. It installs for the current user without admin
    elevation, creates Desktop and Start-menu shortcuts and launches Looma Desk.
 3. The build is unsigned, so Windows SmartScreen may show "Windows protected your PC";
    check the SHA-256 against `SHA256SUMS.txt` from the same Release, then choose
    **More info → Run anyway**. GitHub replaces spaces in release attachment names
-   with dots, so the downloaded installer is named `Looma.Desk-0.5.4-x64.exe` while
-   `SHA256SUMS.txt` lists the same bytes as `Looma Desk-0.5.4-x64.exe`; hash the file
+   with dots, so the downloaded installer is named `Looma.Desk-0.5.5-x64.exe` while
+   `SHA256SUMS.txt` lists the same bytes as `Looma Desk-0.5.5-x64.exe`; hash the file
    you actually downloaded:
-   `Get-FileHash ".\Looma.Desk-0.5.4-x64.exe" -Algorithm SHA256`.
+   `Get-FileHash ".\Looma.Desk-0.5.5-x64.exe" -Algorithm SHA256`.
 4. On first launch open **Models** to add an API provider/key; the app itself starts
    offline and stores its data in `%APPDATA%\Looma Desk\`.
 
@@ -356,7 +356,7 @@ Two GitHub Actions workflows do this automatically:
 To cut a release:
 
 ```bash
-git tag v0.5.4 && git push origin v0.5.4
+git tag v0.5.5 && git push origin v0.5.5
 ```
 
 Both release and packaging jobs run on `windows-latest`, not Linux: the test suite
