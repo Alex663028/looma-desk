@@ -9,7 +9,8 @@
 // (`serverId/tool`), a bare tool name, the exposed model-visible name, a whole
 // server (`serverId/*`), or `*` for every tool on every server. Denied wins over
 // allowed, so `*` plus a denied `serverId/*` means "everything except that one".
-import type { Identifier } from '../contracts/domain.ts';
+import type { Identifier, McpToolAnnotations } from '../contracts/domain.ts';
+import { toolNeedsApproval } from '../core/mcp/tool-approvals.ts';
 import type { AgentRoster } from '../core/roster/agent-roster.ts';
 import type { McpRegistry } from '../core/mcp/registry.ts';
 import type { ChatToolCall, ChatToolDefinition } from '../core/models/types.ts';
@@ -18,6 +19,7 @@ import { HostError } from './host-error.ts';
 export interface McpToolRoute {
   serverId: Identifier;
   tool: string;
+  annotations?: McpToolAnnotations | null;
 }
 
 export interface ToolExposureContext {
@@ -30,10 +32,22 @@ export interface ToolExposureContext {
     actor: string;
     serverId: string;
     tool: string;
-    outcome: 'ok' | 'error' | 'denied' | 'cancelled';
+    outcome: 'ok' | 'error' | 'denied' | 'cancelled' | 'approval-denied';
     durationMs: number;
     args: unknown;
   }) => void;
+  /**
+   * Asks the person before a destructive call runs. Absent means no approval
+   * channel exists, which refuses destructive calls rather than waving them.
+   */
+  approveToolCall?: (input: {
+    agentId: string;
+    serverId: string;
+    tool: string;
+    args: unknown;
+    destructive: boolean;
+    openWorld: boolean;
+  }, signal?: AbortSignal) => Promise<boolean>;
 }
 
 /** A model-visible, provider-safe name for one MCP tool. */
@@ -116,7 +130,7 @@ export async function toolsForAgent(
       const exposed = exposedToolName(ctx.routes, server.serverId, tool.name);
       if (toolSelectorsMatch(denied, server.serverId, tool.name, exposed)) continue;
       if (!toolSelectorsMatch(allowed, server.serverId, tool.name, exposed)) continue;
-      ctx.routes.set(exposed, { serverId: server.serverId, tool: tool.name });
+      ctx.routes.set(exposed, { serverId: server.serverId, tool: tool.name, annotations: tool.annotations });
       tools.push({
         name: exposed,
         description: (tool.description || `${tool.name} on ${server.name}`).slice(0, 1024),
@@ -131,7 +145,7 @@ export async function toolsForAgent(
 
 /** Executes a model tool call through the MCP registry. */
 export async function callAgentTool(
-  ctx: Pick<ToolExposureContext, 'mcp' | 'roster' | 'routes' | 'auditToolCall'>,
+  ctx: Pick<ToolExposureContext, 'mcp' | 'roster' | 'routes' | 'auditToolCall' | 'approveToolCall'>,
   agentId: Identifier,
   call: ChatToolCall,
   signal?: AbortSignal,
@@ -141,7 +155,7 @@ export async function callAgentTool(
   if (!agent) throw new HostError('Unknown agent');
   const route = ctx.routes.get(call.name);
   if (!route) throw new HostError(`Unknown tool: ${call.name}`);
-  const audit = (outcome: 'ok' | 'error' | 'denied' | 'cancelled', args: unknown): void => {
+  const audit = (outcome: 'ok' | 'error' | 'denied' | 'cancelled' | 'approval-denied', args: unknown): void => {
     ctx.auditToolCall?.({
       actor: agentId,
       serverId: route.serverId,
@@ -172,6 +186,28 @@ export async function callAgentTool(
       throw new HostError('Tool arguments must be a JSON object');
     }
     args = parsed as Record<string, unknown>;
+  }
+  // A grant lets the agent use the server; a destructive individual call still
+  // waits for the person. No approval channel means refusal, not a wave-through.
+  if (toolNeedsApproval(route.annotations)) {
+    const approved = ctx.approveToolCall
+      ? await ctx.approveToolCall({
+        agentId,
+        serverId: route.serverId,
+        tool: route.tool,
+        args,
+        destructive: route.annotations?.destructive !== false,
+        openWorld: route.annotations?.openWorld === true,
+      }, signal)
+      : false;
+    if (!approved) {
+      audit(signal?.aborted ? 'cancelled' : 'approval-denied', args);
+      throw new HostError(
+        signal?.aborted
+          ? 'The turn was cancelled'
+          : 'The person did not approve this destructive tool call',
+      );
+    }
   }
   try {
     const result = await ctx.mcp.call(route.serverId, route.tool, args, signal);

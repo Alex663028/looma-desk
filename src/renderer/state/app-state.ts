@@ -7,7 +7,7 @@
 import type {
   Agent, AgentWorktree, Group, GroupBudget, Message, Skill, SkillBinding, MemoryRecord, AuditRecord, TrustedDevice,
   Identifier, UsageEntry, AgentModelBinding, WorktreeDiffView, WorktreeStatusView,
-  PluginRecord, PluginBinding, Trigger, RateWindow, McpServerView, McpToolInfo, ToolCallAuditRecord,
+  PluginRecord, PluginBinding, Trigger, RateWindow, McpServerView, McpToolInfo, ToolApprovalView, ToolCallAuditRecord,
   WorkTask, TaskDispatch, MemoryScope, InjectionLog,
 } from '../../contracts/domain.ts';
 import type { IpcChannel, ToolchainStatus } from '../../contracts/ipc.ts';
@@ -184,6 +184,8 @@ export interface ToolsState {
   mcpServers: McpServerView[];
   /** recent MCP tool call attempts, newest first */
   mcpAudit: ToolCallAuditRecord[];
+  /** destructive tool calls waiting for the person's decision */
+  mcpApprovals: ToolApprovalView[];
   mcpTools: Record<Identifier, McpToolInfo[]>;
   mcpCallResult: { serverId: Identifier; tool: string; text: string; isError: boolean } | null;
   mcpBusy: boolean;
@@ -306,6 +308,7 @@ export const INITIAL_TOOLS_STATE: ToolsState = {
   pluginError: null,
   mcpServers: [],
   mcpAudit: [],
+  mcpApprovals: [],
   mcpTools: {},
   mcpCallResult: null,
   mcpBusy: false,

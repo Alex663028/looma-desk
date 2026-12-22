@@ -39,6 +39,7 @@ import { TriggerStore } from '../core/triggers/trigger-store.ts';
 import { PluginRegistry } from '../core/plugins/plugin-registry.ts';
 import { McpRegistry } from '../core/mcp/registry.ts';
 import { ToolCallAuditLog } from '../core/mcp/tool-audit.ts';
+import { ToolApprovalQueue } from '../core/mcp/tool-approvals.ts';
 import { buildToolchainReport, persistToolchainDirsFile } from './toolchain.ts';
 import { newId, now } from '../core/util.ts';
 import { exportHostBackup } from './backup-export.ts';
@@ -133,6 +134,7 @@ export class AppHost {
   /** installed MCP tool servers; see mcp/ */
   mcp: McpRegistry;
   toolAudit: ToolCallAuditLog;
+  toolApprovals: ToolApprovalQueue;
   /** directories searched for node/npm before PATH; persisted beside the database */
   toolchainDirs: string[];
   /** path of the state database, used to locate the toolchain settings file */
@@ -238,6 +240,7 @@ export class AppHost {
     this.plugins = new PluginRegistry({ clock: this.clock });
     this.mcp = new McpRegistry({ clock: this.clock });
     this.toolAudit = new ToolCallAuditLog({ clock: this.clock });
+    this.toolApprovals = new ToolApprovalQueue({ clock: this.clock });
     const mock = new MockAgentAdapter();
     this.adapter = config.adapter ?? new RoutingAgentAdapter({
       fallback: mock,
@@ -460,6 +463,7 @@ export class AppHost {
       roster: this.roster,
       routes: this.mcpToolRoutes,
       auditToolCall: (input) => { this.toolAudit.record(input); },
+      approveToolCall: (input, signal) => this.toolApprovals.request(input, signal),
     }, agentId, call, signal);
   }
 
@@ -589,6 +593,7 @@ export class AppHost {
     this.plugins.close();
     // MCP sessions own child processes too; abort them so nothing outlives the host.
     this.mcp.close();
+    this.toolApprovals.close();
     this.db.close();
   }
 

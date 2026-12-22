@@ -11,7 +11,7 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import { basename } from 'node:path';
 import { tmpdir } from 'node:os';
-import type { McpCallResult, McpServerManifestFields, McpToolInfo } from '../../contracts/domain.ts';
+import type { McpCallResult, McpServerManifestFields, McpToolAnnotations, McpToolInfo } from '../../contracts/domain.ts';
 import { APP_VERSION } from '../../contracts/domain.ts';
 import { isSafeArgument } from '../agents/catalog.ts';
 import { childEnvironment } from '../child-env.ts';
@@ -339,6 +339,19 @@ async function handshake(session: McpSession): Promise<void> {
   session.notify('notifications/initialized');
 }
 
+function parseAnnotations(raw: unknown): McpToolAnnotations | null {
+  if (!isPlainObject(raw)) return null;
+  const hint = (key: string): boolean | undefined =>
+    typeof raw[key] === 'boolean' ? raw[key] as boolean : undefined;
+  const annotations: McpToolAnnotations = {
+    ...(hint('readOnlyHint') !== undefined ? { readOnly: hint('readOnlyHint') } : {}),
+    ...(hint('destructiveHint') !== undefined ? { destructive: hint('destructiveHint') } : {}),
+    ...(hint('idempotentHint') !== undefined ? { idempotent: hint('idempotentHint') } : {}),
+    ...(hint('openWorldHint') !== undefined ? { openWorld: hint('openWorldHint') } : {}),
+  };
+  return Object.keys(annotations).length > 0 ? annotations : null;
+}
+
 /** Lists every tool the server advertises, following `nextCursor` pages. */
 export async function listMcpTools(
   record: McpServerManifestFields,
@@ -364,7 +377,7 @@ export async function listMcpTools(
         seen.add(name);
         const description = typeof raw['description'] === 'string' ? raw['description'].trim().slice(0, 500) : '';
         const schema = isPlainObject(raw['inputSchema']) ? raw['inputSchema'] : null;
-        tools.push({ name, description, inputSchema: schema });
+        tools.push({ name, description, inputSchema: schema, annotations: parseAnnotations(raw['annotations']) });
       }
       const next = result['nextCursor'];
       if (typeof next !== 'string' || !next) break;

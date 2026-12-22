@@ -16,11 +16,12 @@ const TOOLS_PAGE_ONE = [
     name: 'echo',
     description: 'Echo the text back',
     inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+    annotations: { readOnlyHint: true },
   },
-  { name: 'fail', description: 'Always reports a tool error' },
+  { name: 'fail', description: 'Always reports a tool error', annotations: { destructiveHint: true } },
 ];
 const TOOLS_PAGE_TWO = [
-  { name: 'env', description: 'Report selected environment variables' },
+  { name: 'env', description: 'Report selected environment variables', annotations: { readOnlyHint: true } },
 ];
 
 function handle(request) {

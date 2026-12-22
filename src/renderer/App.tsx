@@ -10,6 +10,7 @@ import { GroupPanel } from './panels/GroupPanel.tsx';
 import { SkillsPanel } from './panels/SkillsPanel.tsx';
 import { MemoryPanel } from './panels/MemoryPanel.tsx';
 import { McpPanel } from './panels/McpPanel.tsx';
+import { ToolApprovalPrompt } from './panels/ToolApprovalPrompt.tsx';
 import { TasksPanel } from './panels/TasksPanel.tsx';
 import { RemotePanel } from './panels/RemotePanel.tsx';
 import { UsagePanel } from './panels/UsagePanel.tsx';
@@ -112,6 +113,18 @@ export function App(): React.ReactElement {
   React.useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 15_000);
     return () => clearInterval(t);
+  }, []);
+
+  // A destructive tool call waits on the person wherever they are in the app,
+  // so pending approvals are polled on every pane, not just the MCP one.
+  React.useEffect(() => {
+    void store.refreshApprovals();
+    const poll = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        void store.refreshApprovals();
+      }
+    }, 1_000);
+    return () => clearInterval(poll);
   }, []);
 
   // Triggers run on the host, not in this window: a webhook or a scheduled slot
@@ -394,6 +407,11 @@ export function App(): React.ReactElement {
           </div>
         </header>
 
+        <ToolApprovalPrompt
+          approvals={state.mcpApprovals}
+          agents={state.agents}
+          onDecide={(id, decision) => { void store.decideApproval(id, decision); }}
+        />
         <main className="main__body">
           {!state.ready ? (
             <p className="hint">{t('app.loading')}</p>

@@ -19,6 +19,18 @@ export const mcpHandlers: HandlerTable = {
 
   [IPC_CHANNELS.mcpAudit]: (host) => (host as AppHost).toolAudit.list(100),
 
+  [IPC_CHANNELS.mcpApprovals]: (host) => (host as AppHost).toolApprovals.list(),
+
+  [IPC_CHANNELS.mcpApprovalDecide]: (host, payload) => {
+    const h = host as AppHost;
+    const p = payload as { id?: unknown; decision?: unknown };
+    if (typeof p?.id !== 'string' || !p.id) throw new McpError('configuration', 'An approval id is required');
+    if (p.decision !== 'once' && p.decision !== 'session' && p.decision !== 'deny') {
+      throw new McpError('configuration', 'decision must be once, session or deny');
+    }
+    return { decided: h.toolApprovals.decide(p.id, p.decision) };
+  },
+
   [IPC_CHANNELS.mcpInstall]: (host, payload) => {
     const h = host as AppHost;
     const p = payload as { document?: unknown };

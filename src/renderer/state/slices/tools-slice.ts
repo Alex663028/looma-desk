@@ -1,6 +1,6 @@
 // Plugin and MCP tool-server actions.
 import type { AppStore } from '../app-store.ts';
-import type { Identifier, McpCallResult, McpToolInfo } from '../../../contracts/domain.ts';
+import type { Identifier, McpCallResult, McpToolInfo, ToolApprovalView } from '../../../contracts/domain.ts';
 import { IPC_CHANNELS } from '../../../contracts/ipc.ts';
 import { t } from '../../view-model/i18n.ts';
 import { errorMessage, failureDetail } from '../../view-model/action-feedback.ts';
@@ -31,6 +31,9 @@ export interface ToolsActions {
   loadMcpTools(serverId: Identifier): Promise<void>;
   /** Calls one tool and keeps the outcome, error text included, for the call card. */
   callMcpTool(serverId: Identifier, tool: string, args?: Record<string, unknown>): Promise<void>;
+  /** Polls destructive tool calls waiting for a decision. */
+  refreshApprovals(): Promise<void>;
+  decideApproval(id: string, decision: 'once' | 'session' | 'deny'): Promise<void>;
 }
 
 export const toolsActions = {
@@ -179,5 +182,24 @@ export const toolsActions = {
     } finally {
       this.set({ mcpBusy: false });
     }
+  },
+
+  async refreshApprovals(this: AppStore): Promise<void> {
+    try {
+      const rows = await this.invoke(IPC_CHANNELS.mcpApprovals, undefined);
+      if (Array.isArray(rows)) this.set({ mcpApprovals: rows as ToolApprovalView[] });
+    } catch {
+      // A host without the approval channel simply has nothing pending.
+    }
+  },
+
+  async decideApproval(this: AppStore, id: string, decision: 'once' | 'session' | 'deny'): Promise<void> {
+    this.set({ mcpApprovals: this.state.mcpApprovals.filter((row) => row.id !== id) });
+    try {
+      await this.invoke(IPC_CHANNELS.mcpApprovalDecide, { id, decision });
+    } catch (e) {
+      this.set({ mcpError: errorMessage(e) });
+    }
+    await this.refreshApprovals();
   },
 } satisfies ToolsActions;

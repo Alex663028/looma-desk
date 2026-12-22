@@ -81,7 +81,7 @@ export class ToolCallAuditLog {
       const r = row as Partial<ToolCallAuditRecord>;
       if (typeof r.id !== 'string' || typeof r.at !== 'number') continue;
       if (typeof r.actor !== 'string' || typeof r.serverId !== 'string' || typeof r.tool !== 'string') continue;
-      if (r.outcome !== 'ok' && r.outcome !== 'error' && r.outcome !== 'denied' && r.outcome !== 'cancelled') continue;
+      if (r.outcome !== 'ok' && r.outcome !== 'error' && r.outcome !== 'denied' && r.outcome !== 'cancelled' && r.outcome !== 'approval-denied') continue;
       valid.push({
         id: r.id,
         at: r.at,

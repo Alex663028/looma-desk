@@ -30,13 +30,16 @@ const SERVERS = [
   { serverId: 'mail', name: 'Mail', enabled: true },
   { serverId: 'off', name: 'Off', enabled: false },
 ];
-const TOOLS: Record<string, { name: string; description: string; inputSchema: null }[]> = {
+const TOOLS: Record<string, {
+  name: string; description: string; inputSchema: null;
+  annotations: { readOnly?: boolean; destructive?: boolean } | null;
+}[]> = {
   files: [
-    { name: 'read', description: '', inputSchema: null },
-    { name: 'delete', description: '', inputSchema: null },
+    { name: 'read', description: '', inputSchema: null, annotations: { readOnly: true } },
+    { name: 'delete', description: '', inputSchema: null, annotations: { destructive: true } },
   ],
-  mail: [{ name: 'send', description: '', inputSchema: null }],
-  off: [{ name: 'read', description: '', inputSchema: null }],
+  mail: [{ name: 'send', description: '', inputSchema: null, annotations: null }],
+  off: [{ name: 'read', description: '', inputSchema: null, annotations: { readOnly: true } }],
 };
 
 function context(agents: Agent[]): ToolExposureContext & { listed: string[]; called: string[]; signals: (AbortSignal | undefined)[] } {
@@ -176,4 +179,45 @@ test('tools: every call attempt is audited, denied ones included, without argume
     ['granted', 'files', 'read', 'ok'],
     ['plain', 'files', 'read', 'denied'],
   ]);
+});
+
+test('tools: a destructive call waits for approval and a refusal stops it', async () => {
+  const ctx = context([agent('a1', { allowed: ['files/*'], denied: [] })]);
+  const tools = await toolsForAgent(ctx, 'a1');
+  const exposed = tools.find((t) => t.name.endsWith('_delete'))!.name;
+
+  // No approval channel at all: refused, never waved through.
+  await assert.rejects(
+    callAgentTool(ctx, 'a1', { id: '1', name: exposed, arguments: '{}' }),
+    /did not approve/,
+  );
+  assert.deepEqual(ctx.called, []);
+
+  const asked: string[] = [];
+  (ctx as { approveToolCall?: unknown }).approveToolCall = async (input: { tool: string }) => {
+    asked.push(input.tool);
+    return false;
+  };
+  await assert.rejects(
+    callAgentTool(ctx, 'a1', { id: '2', name: exposed, arguments: '{}' }),
+    /did not approve/,
+  );
+  assert.deepEqual(asked, ['delete']);
+  assert.deepEqual(ctx.called, [], 'a refused destructive call never reaches the server');
+
+  (ctx as { approveToolCall?: unknown }).approveToolCall = async () => true;
+  const ok = await callAgentTool(ctx, 'a1', { id: '3', name: exposed, arguments: '{}' });
+  assert.equal(ok.text, 'ok');
+  assert.deepEqual(ctx.called, ['files/delete']);
+});
+
+test('tools: an unannotated write tool is treated as destructive', async () => {
+  const ctx = context([agent('a1', { allowed: ['mail/*'], denied: [] })]);
+  const tools = await toolsForAgent(ctx, 'a1');
+  const exposed = tools[0]!.name;
+  await assert.rejects(
+    callAgentTool(ctx, 'a1', { id: '1', name: exposed, arguments: '{}' }),
+    /did not approve/,
+    'no readOnlyHint means approval, per the MCP annotation defaults',
+  );
 });

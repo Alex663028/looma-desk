@@ -650,6 +650,30 @@ export interface McpToolInfo {
   description: string;
   /** the JSON Schema the server declared for the tool's arguments, if any */
   inputSchema: Record<string, unknown> | null;
+  /** behaviour hints the server declared; absent means the spec's fail-closed defaults */
+  annotations: McpToolAnnotations | null;
+}
+
+/** MCP tool behaviour hints. Hints, not guarantees: the server declares them. */
+export interface McpToolAnnotations {
+  readOnly?: boolean;
+  destructive?: boolean;
+  idempotent?: boolean;
+  openWorld?: boolean;
+}
+
+/** A destructive tool call waiting for the person's decision. */
+export interface ToolApprovalView {
+  id: Identifier;
+  agentId: Identifier;
+  serverId: Identifier;
+  tool: string;
+  /** truncated JSON of the arguments, shown so the decision is informed */
+  argsPreview: string;
+  destructive: boolean;
+  openWorld: boolean;
+  requestedAt: Timestamp;
+  expiresAt: Timestamp;
 }
 
 /** One recorded MCP tool call attempt. Arguments are hashed, never stored. */
@@ -660,7 +684,7 @@ export interface ToolCallAuditRecord {
   actor: string;
   serverId: Identifier;
   tool: string;
-  outcome: 'ok' | 'error' | 'denied' | 'cancelled';
+  outcome: 'ok' | 'error' | 'denied' | 'cancelled' | 'approval-denied';
   durationMs: number;
   argsSha256: string;
 }

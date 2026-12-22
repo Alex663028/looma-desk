@@ -25,6 +25,7 @@ import type {
   PluginBinding,
   McpServerView,
   ToolCallAuditRecord,
+  ToolApprovalView,
   McpToolInfo,
   McpCallResult,
   RateWindow,
@@ -163,6 +164,8 @@ export const IPC_CHANNELS = {
   // install/enable/remove change what can be launched; tools/call runs one tool.
   mcpList: 'looma:mcp.list',
   mcpAudit: 'looma:mcp.audit',
+  mcpApprovals: 'looma:mcp.approvals',
+  mcpApprovalDecide: 'looma:mcp.approval-decide',
   mcpInstall: 'looma:mcp.install',
   mcpEnable: 'looma:mcp.enable',
   mcpRemove: 'looma:mcp.remove',
@@ -476,6 +479,8 @@ export interface IpcRequestMap {
   // The server manifest as JSON text; the host parses and validates it.
   'looma:mcp.list': undefined;
   'looma:mcp.audit': undefined;
+  'looma:mcp.approvals': undefined;
+  'looma:mcp.approval-decide': { id: string; decision: 'once' | 'session' | 'deny' };
   'looma:mcp.install': { document: string };
   'looma:mcp.enable': { serverId: Identifier; enabled: boolean };
   'looma:mcp.remove': { serverId: Identifier };
@@ -648,6 +653,8 @@ export interface IpcResponseMap {
   'looma:plugin.bind': { agentId: Identifier; pluginId: Identifier | null };
   'looma:mcp.list': McpServerView[];
   'looma:mcp.audit': ToolCallAuditRecord[];
+  'looma:mcp.approvals': ToolApprovalView[];
+  'looma:mcp.approval-decide': { decided: boolean };
   'looma:mcp.install': McpServerView;
   'looma:mcp.enable': McpServerView;
   'looma:mcp.remove': { removed: boolean };
