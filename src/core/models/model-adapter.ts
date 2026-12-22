@@ -43,7 +43,11 @@ export interface ModelAdapterConfig {
    */
   coolingFor?: (target: ModelTarget) => RateWindow | null;
   /** Enabled MCP tools for this agent/turn. Empty for the ordinary no-tool path. */
-  toolsFor?: (agentId: Identifier, groupId?: Identifier) => ChatToolDefinition[] | Promise<ChatToolDefinition[]>;
+  toolsFor?: (
+    agentId: Identifier,
+    groupId: Identifier | undefined,
+    signal: AbortSignal,
+  ) => ChatToolDefinition[] | Promise<ChatToolDefinition[]>;
   /** Execute one requested tool call. Errors become tool-result text, not a failed turn. */
   callTool?: (
     agentId: Identifier,
@@ -133,27 +137,34 @@ export class ModelAgentAdapter implements AgentAdapter {
       throw new ModelError('configuration', `agent ${request.agentId} has no model bound`);
     }
 
+    // A caller-supplied token wins: it lets the group engine cancel exactly its
+    // own turn. Without one (or when the caller asks again later) the agent-wide
+    // entry still tracks this request for cancel(agentId).
+    // Adopting the token tells the engine its precise cancel landed, so it does
+    // not also fire the agent-wide cancel and kill a same-agent turn elsewhere.
+    // The controller exists before tool discovery so a stop pressed while MCP
+    // servers are being spawned to list tools reaches those processes too.
+    token?.adopt();
+    const controller = token ? token.controller : new AbortController();
     let tools: ChatToolDefinition[] = [];
     try {
-      const configured = this.config.toolsFor?.(request.agentId, request.groupId);
+      const configured = this.config.toolsFor?.(request.agentId, request.groupId, controller.signal);
       if (configured && typeof (configured as PromiseLike<ChatToolDefinition[]>).then === 'function') {
         tools = await (configured as PromiseLike<ChatToolDefinition[]>);
       } else {
         tools = (configured as ChatToolDefinition[] | undefined) ?? [];
       }
     } catch (e) {
+      // A stop during discovery is a cancellation, not a configuration fault:
+      // classifying it as one would let the failover path spend money elsewhere
+      // after the person explicitly asked to stop.
+      if (controller.signal.aborted) throw new ModelError('cancelled', 'turn cancelled');
       // Tool discovery is part of turn preparation. Failing to discover an enabled
       // server must not silently send a tool-less turn the person believes has tools.
       throw new ModelError('configuration', e instanceof Error ? e.message : String(e));
     }
+    if (controller.signal.aborted) throw new ModelError('cancelled', 'turn cancelled');
     const messages = buildAgentMessages(request, this.config.personaFor?.(request.agentId) ?? '');
-    // A caller-supplied token wins: it lets the group engine cancel exactly its
-    // own turn. Without one (or when the caller asks again later) the agent-wide
-    // entry still tracks this request for cancel(agentId).
-    // Adopting the token tells the engine its precise cancel landed, so it does
-    // not also fire the agent-wide cancel and kill a same-agent turn elsewhere.
-    token?.adopt();
-    const controller = token ? token.controller : new AbortController();
     const requestId = `req-${++this.requestSeq}`;
     this.inflight.set(requestId, { agentId: request.agentId, controller });
     this.stats.calls += 1;

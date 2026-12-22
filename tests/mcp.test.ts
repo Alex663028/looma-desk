@@ -247,6 +247,54 @@ test('mcp: a finishing session does not erase the tracking set of the session th
   assert.equal(children[1]?.killed, true);
 });
 
+test('mcp: a caller abort signal kills the in-flight session', async () => {
+  interface FakeChild extends EventEmitter {
+    stdout: EventEmitter & { setEncoding: (encoding: string) => void };
+    stderr: EventEmitter & { setEncoding: (encoding: string) => void };
+    stdin: EventEmitter & { write: (chunk: string) => boolean };
+    kill: () => boolean;
+    killed: boolean;
+  }
+  const children: FakeChild[] = [];
+  const spawn = (() => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: Object.assign(new EventEmitter(), { setEncoding: () => {} }),
+      stderr: Object.assign(new EventEmitter(), { setEncoding: () => {} }),
+      stdin: Object.assign(new EventEmitter(), { write: () => true }),
+      killed: false,
+    }) as unknown as FakeChild;
+    child.kill = () => { child.killed = true; return true; };
+    children.push(child);
+    return child;
+  }) as unknown as McpSpawn;
+
+  const registry = new McpRegistry({ spawn });
+  installEnabled(registry, stubManifest('normal', { timeoutMs: 60_000 }));
+
+  // An already-aborted signal refuses before any process is spawned.
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await assert.rejects(registry.call('stub', 'echo', {}, preAborted.signal), (error: unknown) => {
+    assert.ok(error instanceof McpError);
+    assert.equal(error.code, 'cancelled');
+    return true;
+  });
+  assert.equal(children.length, 0, 'no session starts for a turn that is already cancelled');
+
+  // Aborting mid-call kills the child instead of leaving the side effect
+  // running until the session timeout.
+  const controller = new AbortController();
+  const pending = registry.call('stub', 'echo', { text: 'x' }, controller.signal);
+  assert.equal(children.length, 1);
+  controller.abort();
+  await assert.rejects(pending, (error: unknown) => {
+    assert.ok(error instanceof McpError);
+    assert.equal(error.code, 'cancelled');
+    return true;
+  });
+  assert.equal(children[0]?.killed, true);
+});
+
 // --- registry and real process ------------------------------------------------
 
 test('mcp: installing the same id twice is refused and remove reports what happened', () => {

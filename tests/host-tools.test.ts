@@ -39,25 +39,30 @@ const TOOLS: Record<string, { name: string; description: string; inputSchema: nu
   off: [{ name: 'read', description: '', inputSchema: null }],
 };
 
-function context(agents: Agent[]): ToolExposureContext & { listed: string[]; called: string[] } {
+function context(agents: Agent[]): ToolExposureContext & { listed: string[]; called: string[]; signals: (AbortSignal | undefined)[] } {
   const listed: string[] = [];
   const called: string[] = [];
+  const signals: (AbortSignal | undefined)[] = [];
   const byId = new Map(agents.map((a) => [a.id, a]));
   return {
     listed,
     called,
+    signals,
     routes: new Map(),
     recordError: () => {},
     roster: { get: (id: string) => byId.get(id) } as ToolExposureContext['roster'],
     mcp: {
       list: () => SERVERS,
       cachedTools: () => null,
-      tools: async (serverId: string) => {
+      tools: async (serverId: string, signal?: AbortSignal) => {
         listed.push(serverId);
+        signals.push(signal);
+        if (signal?.aborted) throw new Error('the MCP session was stopped');
         return TOOLS[serverId] ?? [];
       },
-      call: async (serverId: string, tool: string) => {
+      call: async (serverId: string, tool: string, _args: unknown, signal?: AbortSignal) => {
         called.push(`${serverId}/${tool}`);
+        signals.push(signal);
         return { text: 'ok', isError: false };
       },
     } as unknown as ToolExposureContext['mcp'],
@@ -133,4 +138,25 @@ test('mcp access: revoking one server from a global grant records a denial', () 
   assert.equal(agentHasServerGrant(narrowed, 'mail'), true);
   const restored = { ...narrowed, tools: withServerGrant(narrowed, 'files', true) };
   assert.equal(agentHasServerGrant(restored, 'files'), true);
+});
+
+test('tools: the turn signal reaches tool discovery and tool calls', async () => {
+  const ctx = context([agent('a1', { allowed: ['files/*'], denied: [] })]);
+  const controller = new AbortController();
+  const tools = await toolsForAgent(ctx, 'a1', controller.signal);
+  const exposed = tools.find((t) => t.name.endsWith('_read'))!.name;
+  await callAgentTool(ctx, 'a1', { id: '1', name: exposed, arguments: '{}' }, controller.signal);
+  assert.deepEqual(ctx.signals, [controller.signal, controller.signal],
+    'both the listing session and the call session carry the turn signal');
+});
+
+test('tools: cancelling during discovery stops the turn instead of continuing tool-less', async () => {
+  const ctx = context([agent('a1', { allowed: ['files/*'], denied: [] })]);
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    toolsForAgent(ctx, 'a1', controller.signal),
+    /cancelled/,
+    'a stop during discovery is not a listing failure to log and continue past',
+  );
 });

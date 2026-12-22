@@ -70,7 +70,11 @@ export function toolSelectorsMatch(
  * advertised, so the model cannot discover them accidentally — and a server no
  * selector could match is never spawned just to list its tools.
  */
-export async function toolsForAgent(ctx: ToolExposureContext, agentId: Identifier): Promise<ChatToolDefinition[]> {
+export async function toolsForAgent(
+  ctx: ToolExposureContext,
+  agentId: Identifier,
+  signal?: AbortSignal,
+): Promise<ChatToolDefinition[]> {
   const agent = ctx.roster.get(agentId);
   const allowed = agent?.tools.allowed ?? [];
   const denied = agent?.tools.denied ?? [];
@@ -90,8 +94,11 @@ export async function toolsForAgent(ctx: ToolExposureContext, agentId: Identifie
     let listed = ctx.mcp.cachedTools(server.serverId);
     if (listed === null) {
       try {
-        listed = await ctx.mcp.tools(server.serverId);
+        listed = await ctx.mcp.tools(server.serverId, signal);
       } catch (e) {
+        // A cancelled turn is not a discovery failure to log and continue past:
+        // continuing would start the very turn the person just stopped.
+        if (signal?.aborted) throw new HostError('The turn was cancelled');
         ctx.recordError(`mcp tools for ${server.serverId} failed: ${e instanceof Error ? e.message : String(e)}`);
         continue;
       }
@@ -142,6 +149,6 @@ export async function callAgentTool(
     }
     args = parsed as Record<string, unknown>;
   }
-  const result = await ctx.mcp.call(route.serverId, route.tool, args);
+  const result = await ctx.mcp.call(route.serverId, route.tool, args, signal);
   return { text: result.text, isError: result.isError };
 }

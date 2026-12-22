@@ -93,9 +93,9 @@ export class McpRegistry {
   }
 
   /** Lists the tools of an enabled server by opening one short session. */
-  async tools(serverId: Identifier): Promise<McpToolInfo[]> {
+  async tools(serverId: Identifier, signal?: AbortSignal): Promise<McpToolInfo[]> {
     const record = this.requireEnabled(serverId);
-    const list = await this.run(serverId, (config) => listMcpTools(record, config));
+    const list = await this.run(serverId, (config) => listMcpTools(record, config), signal);
     this.toolCache.set(serverId, list);
     return list;
   }
@@ -110,9 +110,10 @@ export class McpRegistry {
     serverId: Identifier,
     tool: string,
     args: Record<string, unknown> | undefined,
+    signal?: AbortSignal,
   ): Promise<McpCallResult> {
     const record = this.requireEnabled(serverId);
-    return await this.run(serverId, (config) => callMcpTool(record, tool, args, config));
+    return await this.run(serverId, (config) => callMcpTool(record, tool, args, config), signal);
   }
 
   exportRecords(): McpServerRecord[] {
@@ -172,8 +173,19 @@ export class McpRegistry {
     return { ...record };
   }
 
-  private async run<T>(serverId: Identifier, fn: (config: McpClientConfig) => Promise<T>): Promise<T> {
+  private async run<T>(
+    serverId: Identifier,
+    fn: (config: McpClientConfig) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    // The caller's signal (a cancelled turn) and this registry's own stop
+    // (disable/remove/shutdown) both have to reach the child process. They are
+    // merged into the one controller the client listens to, so either source
+    // kills the session instead of leaving a side effect running to timeout.
+    if (signal?.aborted) throw new McpError('cancelled', 'the MCP session was stopped');
     const controller = new AbortController();
+    const onAbort = (): void => controller.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
     const set = this.sessions.get(serverId) ?? new Set<AbortController>();
     set.add(controller);
     this.sessions.set(serverId, set);
@@ -185,6 +197,7 @@ export class McpRegistry {
       };
       return await fn(config);
     } finally {
+      signal?.removeEventListener('abort', onAbort);
       set.delete(controller);
       // Only drop the entry if it is still the set this run registered in: a disable
       // followed by a new call can replace the set while this run is unwinding, and

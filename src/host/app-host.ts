@@ -230,8 +230,8 @@ export class AppHost {
       // Read at call time, not captured: a window recorded one turn ago must change the
       // next turn's route without rebuilding the adapter.
       coolingFor: (target) => this.rateWindows.coolingAt(target.providerId, target.model, this.clock()),
-      toolsFor: (agentId) => this.toolsForAgent(agentId),
-      callTool: (agentId, call) => this.callAgentTool(agentId, call),
+      toolsFor: (agentId, _groupId, signal) => this.toolsForAgent(agentId, signal),
+      callTool: (agentId, call, signal) => this.callAgentTool(agentId, call, signal),
     });
     this.plugins = new PluginRegistry({ clock: this.clock });
     this.mcp = new McpRegistry({ clock: this.clock });
@@ -437,13 +437,13 @@ export class AppHost {
    * to the server/tool. Tools the agent's allowed/denied sets exclude are not even
    * advertised, so the model cannot discover them accidentally.
    */
-  async toolsForAgent(agentId: Identifier): Promise<ChatToolDefinition[]> {
+  async toolsForAgent(agentId: Identifier, signal?: AbortSignal): Promise<ChatToolDefinition[]> {
     return listAgentTools({
       mcp: this.mcp,
       roster: this.roster,
       routes: this.mcpToolRoutes,
       recordError: (message) => this.recordError(message),
-    }, agentId);
+    }, agentId, signal);
   }
 
   /** Executes a model tool call through the MCP registry. */
