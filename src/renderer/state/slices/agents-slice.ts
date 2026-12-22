@@ -1,6 +1,6 @@
 // Agent roster, worktree and skill actions.
 import type { AppStore } from '../app-store.ts';
-import type { Identifier, WorktreeDiffView, WorktreeStatusView } from '../../../contracts/domain.ts';
+import type { Identifier, ToolSet, WorktreeDiffView, WorktreeStatusView } from '../../../contracts/domain.ts';
 import { IPC_CHANNELS } from '../../../contracts/ipc.ts';
 import { t } from '../../view-model/i18n.ts';
 import { errorMessage, failureDetail, type ActionResult } from '../../view-model/action-feedback.ts';
@@ -8,7 +8,7 @@ import { actionFailure } from './helpers.ts';
 
 export interface AgentsActions {
   createAgent(displayName: string, persona: string): Promise<void>;
-  updateAgent(agentId: Identifier, patch: { displayName?: string; persona?: string }): Promise<ActionResult>;
+  updateAgent(agentId: Identifier, patch: { displayName?: string; persona?: string; tools?: ToolSet }): Promise<ActionResult>;
   duplicateAgent(agentId: Identifier): Promise<ActionResult>;
   archiveAgent(agentId: Identifier): Promise<void>;
   removeAgent(agentId: Identifier): Promise<ActionResult>;
@@ -50,7 +50,7 @@ export const agentsActions = {
   async updateAgent(
     this: AppStore,
     agentId: Identifier,
-    patch: { displayName?: string; persona?: string },
+    patch: { displayName?: string; persona?: string; tools?: ToolSet },
   ): Promise<ActionResult> {
     try {
       await this.invoke(IPC_CHANNELS.agentUpdate, { agentId, ...patch });

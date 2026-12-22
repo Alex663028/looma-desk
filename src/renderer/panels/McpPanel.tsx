@@ -1,7 +1,8 @@
 import React from 'react';
-import type { Identifier, McpServerRecord, McpToolInfo } from '../../contracts/domain.ts';
+import type { Agent, Identifier, McpServerRecord, McpToolInfo, ToolSet } from '../../contracts/domain.ts';
 import { Badge, Button, Card, EmptyState, ErrorBanner, Field, Toolbar } from '../components/primitives.tsx';
 import { t } from '../view-model/i18n.ts';
+import { agentHasServerGrant, withServerGrant } from '../view-model/mcp-access.ts';
 
 export interface McpCallOutcome {
   serverId: Identifier;
@@ -26,6 +27,7 @@ function parseArgs(raw: string): Record<string, unknown> | null {
 
 export function McpPanel({
   servers,
+  agents,
   busy,
   error,
   tools,
@@ -35,8 +37,10 @@ export function McpPanel({
   onRemove,
   onLoadTools,
   onCall,
+  onSetAgentTools,
 }: {
   servers: McpServerRecord[];
+  agents: Agent[];
   busy: boolean;
   error: string | null;
   tools: Record<Identifier, McpToolInfo[]>;
@@ -46,6 +50,7 @@ export function McpPanel({
   onRemove: (serverId: Identifier) => void;
   onLoadTools: (serverId: Identifier) => void;
   onCall: (serverId: Identifier, tool: string, args: Record<string, unknown>) => void;
+  onSetAgentTools: (agentId: Identifier, tools: ToolSet) => void;
 }): React.ReactElement {
   const [document, setDocument] = React.useState('');
   const [installError, setInstallError] = React.useState<string | null>(null);
@@ -210,6 +215,31 @@ export function McpPanel({
                       )}
                     </li>
                   )}
+                  <li className="row row--peek">
+                    <div className="row__main">
+                      <span className="row__name">{t('mcp.agentAccess')}</span>
+                      <span className="row__sub">{t('mcp.agentAccessHint')}</span>
+                      {agents.length === 0 ? (
+                        <span className="row__meta">{t('mcp.noAgents')}</span>
+                      ) : (
+                        agents.map((agent) => (
+                          <label key={agent.id} className="row__meta">
+                            <input
+                              type="checkbox"
+                              disabled={busy}
+                              checked={agentHasServerGrant(agent, server.serverId)}
+                              onChange={(e) => onSetAgentTools(
+                                agent.id,
+                                withServerGrant(agent, server.serverId, e.target.checked),
+                              )}
+                            />
+                            {' '}
+                            {agent.displayName}
+                          </label>
+                        ))
+                      )}
+                    </div>
+                  </li>
                 </React.Fragment>
               );
             })}

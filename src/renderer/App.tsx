@@ -531,6 +531,7 @@ export function App(): React.ReactElement {
           ) : pane === 'mcp' ? (
             <McpPanel
               servers={state.mcpServers}
+              agents={state.agents}
               busy={state.mcpBusy}
               error={state.mcpError}
               tools={state.mcpTools}
@@ -540,6 +541,7 @@ export function App(): React.ReactElement {
               onRemove={(id) => { void store.removeMcpServer(id); }}
               onLoadTools={(id) => { void store.loadMcpTools(id); }}
               onCall={(id, tool, args) => { void store.callMcpTool(id, tool, args); }}
+              onSetAgentTools={(id, tools) => { void store.updateAgent(id, { tools }); }}
             />
           ) : pane === 'tasks' ? (
             <TasksPanel

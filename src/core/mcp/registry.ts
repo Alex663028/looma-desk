@@ -10,6 +10,9 @@
 //   3. Installing over an existing id is refused rather than replaced: silently
 //      swapping the executable behind a server id is the moment a person most wants
 //      to be asked.
+//   4. A freshly installed server starts disabled. Installing records the
+//      declaration; enabling is the separate, explicit decision to run that
+//      process, and granting its tools to an agent is a third one (host-tools).
 import type { Identifier, McpCallResult, McpServerRecord, McpToolInfo } from '../../contracts/domain.ts';
 import { now } from '../util.ts';
 import { parseMcpManifest, McpManifestError } from './manifest.ts';
@@ -55,7 +58,7 @@ export class McpRegistry {
       throw new McpError('duplicate', `An MCP server with the id "${manifest.serverId}" is already installed`);
     }
     const ts = this.clock();
-    const record: McpServerRecord = { ...manifest, enabled: true, installedAt: ts, updatedAt: ts };
+    const record: McpServerRecord = { ...manifest, enabled: false, installedAt: ts, updatedAt: ts };
     this.records.set(record.serverId, record);
     return cloneRecord(record);
   }

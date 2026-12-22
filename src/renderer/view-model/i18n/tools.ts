@@ -37,10 +37,10 @@ export const zh = {
 
   // ---- mcp -------------------------------------------------------------------------
   'mcp.title': 'MCP 服务器',
-  'mcp.hint': 'MCP 服务器是外部工具进程，通过标准 MCP 协议（stdio）列出并调用工具。启用前请确认 command 指向的程序是你信任的。',
+  'mcp.hint': 'MCP 服务器是外部工具进程，通过标准 MCP 协议（stdio）列出并调用工具。安装后默认停用；启用前请确认 command 指向的程序是你信任的。智能体默认不能调用任何工具，需要在下面逐个授权。',
   'mcp.count': '{n} 个已安装',
   'mcp.document': 'Manifest',
-  'mcp.documentHint': '粘贴 JSON。command 必须是绝对路径；env 中名称像密钥的变量会被丢弃。',
+  'mcp.documentHint': '粘贴 JSON。command 必须是绝对路径；env 里写的值会原样传给服务器进程。',
   'mcp.documentPlaceholder': `{
   "id": "example.tools",
   "name": "示例工具",
@@ -75,7 +75,10 @@ export const zh = {
   'mcp.callOk': '调用结果',
   'mcp.argsInvalid': '参数必须是 JSON 对象，例如 {"text":"你好"}',
   'mcp.noEnabled': '没有已启用的服务器；先安装并启用一个。',
-  'mcp.installed': 'MCP 服务器已安装',
+  'mcp.installed': 'MCP 服务器已安装（默认停用）',
+  'mcp.agentAccess': '智能体授权',
+  'mcp.agentAccessHint': '勾选后，该智能体可以调用这个服务器的全部工具。未勾选的智能体看不到也调不了这些工具。',
+  'mcp.noAgents': '还没有智能体；先创建一个，再回来授权。',
   'mcp.removed': 'MCP 服务器已移除',
 
   // ---- tasks -----------------------------------------------------------------------
@@ -219,10 +222,10 @@ export const en: Record<keyof typeof zh, string> = {
   'plugins.bound': 'Now using the "{name}" plugin',
   'plugins.unbound': 'Back on the default adapter',
   'mcp.title': 'MCP servers',
-  'mcp.hint': 'An MCP server is an external tool process that lists and calls tools over MCP (stdio). Only enable a command you trust.',
+  'mcp.hint': 'An MCP server is an external tool process (stdio). It installs disabled, and agents get no tools until granted below.',
   'mcp.count': '{n} installed',
   'mcp.document': 'Manifest',
-  'mcp.documentHint': 'Paste the JSON. command must be an absolute path, and env entries whose names look like secrets are dropped.',
+  'mcp.documentHint': 'Paste the JSON. command must be an absolute path, and env values are passed to the server process exactly as written.',
   'mcp.documentPlaceholder': `{
   "id": "example.tools",
   "name": "Example tools",
@@ -257,7 +260,10 @@ export const en: Record<keyof typeof zh, string> = {
   'mcp.callOk': 'Result',
   'mcp.argsInvalid': 'Arguments must be a JSON object, for example {"text":"hello"}',
   'mcp.noEnabled': 'No enabled server; install and enable one first.',
-  'mcp.installed': 'MCP server installed',
+  'mcp.installed': 'MCP server installed (disabled)',
+  'mcp.agentAccess': 'Agent access',
+  'mcp.agentAccessHint': 'A checked agent may call every tool on this server. Unchecked agents cannot see or call them.',
+  'mcp.noAgents': 'No agents yet; create one first, then grant access here.',
   'mcp.removed': 'MCP server removed',
   'tasks.title': 'Task board',
   'tasks.hint': 'A task belongs to a conversation and can depend on others. Once dispatched a member agent runs it, or it can be blocked waiting for a person.',

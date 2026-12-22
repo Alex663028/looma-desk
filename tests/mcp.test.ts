@@ -34,6 +34,13 @@ function stubManifest(mode = 'normal', overrides: Record<string, unknown> = {}) 
   };
 }
 
+// Installing records the declaration but starts disabled; tests that exercise a
+// live server enable it explicitly, the way a person now has to.
+function installEnabled(registry: McpRegistry, manifest: Record<string, unknown>): void {
+  const record = registry.install(manifest);
+  registry.setEnabled(record.serverId, true);
+}
+
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), 'looma-mcp-'));
 }
@@ -179,7 +186,7 @@ test('mcp: on Windows a real .cmd shim opens a session through cmd.exe', { skip:
     // line makes the rest of the file readable on every Windows locale.
     writeFileSync(shim, `@echo off\r\nchcp 65001 >nul\r\n"${NODE}" "%~dp0stub.mjs" %*\r\n`);
     const registry = new McpRegistry();
-    registry.install({ id: 'shim', command: shim, args: ['normal'] });
+    installEnabled(registry, { id: 'shim', command: shim, args: ['normal'] });
     const tools = await registry.tools('shim');
     assert.deepEqual(tools.map((tool) => tool.name), ['echo', 'fail', 'env']);
     const result = await registry.call('shim', 'echo', { text: 'from shim' });
@@ -212,7 +219,7 @@ test('mcp: a finishing session does not erase the tracking set of the session th
   }) as unknown as McpSpawn;
 
   const registry = new McpRegistry({ spawn });
-  registry.install(stubManifest('normal', { timeoutMs: 1_000 }));
+  installEnabled(registry, stubManifest('normal', { timeoutMs: 1_000 }));
   const first = registry.tools('stub');
   assert.equal(children.length, 1);
   // Disable aborts the first session and drops its set; enabling and starting a new
@@ -245,7 +252,7 @@ test('mcp: a finishing session does not erase the tracking set of the session th
 test('mcp: installing the same id twice is refused and remove reports what happened', () => {
   const registry = new McpRegistry();
   const installed = registry.install(stubManifest());
-  assert.equal(installed.enabled, true);
+  assert.equal(installed.enabled, false, 'a freshly installed server starts disabled');
   assert.throws(() => registry.install(stubManifest()), (error: unknown) => {
     assert.ok(error instanceof McpError);
     assert.equal(error.code, 'duplicate');
@@ -259,7 +266,6 @@ test('mcp: installing the same id twice is refused and remove reports what happe
 test('mcp: a disabled server refuses tool listing and calls', async () => {
   const registry = new McpRegistry();
   registry.install(stubManifest());
-  registry.setEnabled('stub', false);
   await assert.rejects(registry.tools('stub'), (error: unknown) => {
     assert.ok(error instanceof McpError);
     assert.equal(error.code, 'disabled');
@@ -276,7 +282,7 @@ test('mcp: a disabled server refuses tool listing and calls', async () => {
 
 test('mcp: tools lists every page and ignores notifications and server requests', async () => {
   const registry = new McpRegistry();
-  registry.install(stubManifest('normal'));
+  installEnabled(registry, stubManifest('normal'));
   const tools = await registry.tools('stub');
   assert.deepEqual(tools.map((tool) => tool.name), ['echo', 'fail', 'env']);
   assert.equal(tools[0]?.description, 'Echo the text back');
@@ -285,7 +291,7 @@ test('mcp: tools lists every page and ignores notifications and server requests'
 
 test('mcp: calling a tool returns its text, flags tool errors and rejects unknown tools', async () => {
   const registry = new McpRegistry();
-  registry.install(stubManifest('normal'));
+  installEnabled(registry, stubManifest('normal'));
   const ok = await registry.call('stub', 'echo', { text: 'hello' });
   assert.equal(ok.isError, false);
   assert.equal(ok.text, 'echo:hello');
@@ -312,7 +318,7 @@ test('mcp: the child sees ordinary inherited variables but not secret-shaped one
   process.env.LOOMA_STUB_ALLOWED = 'inherited-allowed';
   try {
     const registry = new McpRegistry();
-    registry.install(stubManifest('normal'));
+    installEnabled(registry, stubManifest('normal'));
     const result = await registry.call('stub', 'env', {});
     const seen = JSON.parse(result.text) as { secret: string | null; allowed: string | null; hasPath: boolean };
     assert.equal(seen.secret, null, 'secret-shaped inherited variable is filtered');
@@ -328,7 +334,7 @@ test('mcp: the child sees ordinary inherited variables but not secret-shaped one
 
 test('mcp: a server may be given an explicit environment through its manifest', async () => {
   const registry = new McpRegistry();
-  registry.install(stubManifest('normal', { env: { LOOMA_TEST_SECRET: 'declared-on-purpose' } }));
+  installEnabled(registry, stubManifest('normal', { env: { LOOMA_TEST_SECRET: 'declared-on-purpose' } }));
   const result = await registry.call('stub', 'env', {});
   const seen = JSON.parse(result.text) as { secret: string | null };
   assert.equal(seen.secret, 'declared-on-purpose', 'an explicit manifest value is passed through');
@@ -343,7 +349,7 @@ test('mcp: protocol noise fails with a displayable error instead of hanging or l
   ];
   for (const item of cases) {
     const registry = new McpRegistry();
-    registry.install(stubManifest(item.mode, item.timeoutMs ? { timeoutMs: item.timeoutMs } : {}));
+    installEnabled(registry, stubManifest(item.mode, item.timeoutMs ? { timeoutMs: item.timeoutMs } : {}));
     await assert.rejects(
       registry.tools('stub'),
       (error: unknown) => {
@@ -392,7 +398,8 @@ test('mcp: host channels install, enable, list tools, call, persist across resta
       document: JSON.stringify(stubManifest('normal')),
     }) as { serverId: string; enabled: boolean };
     assert.equal(record.serverId, 'stub');
-    assert.equal(record.enabled, true);
+    assert.equal(record.enabled, false, 'installing does not enable the server');
+    await assert.rejects(host.dispatch(IPC_CHANNELS.mcpTools, { serverId: 'stub' }), /disabled/);
     assert.equal((await host.dispatch(IPC_CHANNELS.mcpList, undefined) as unknown[]).length, 1);
 
     await host.dispatch(IPC_CHANNELS.mcpEnable, { serverId: 'stub', enabled: false });

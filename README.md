@@ -93,7 +93,7 @@ pnpm run verify            # compliance + runtime + quality gate + golden journe
 | Agent store — install/update/remove external agent CLIs, private Node runtime | implemented + tested + UI (management only; not an inference backend) |
 | F4 memory — 4 scopes, retrieval, injection audit, edit/forget/scoped clear/export, expiry pruning on restore/save/recall | implemented + tested + UI |
 | Tasks — per-group tasks with owners, dependencies, dispatch attempts, escalation and a task panel | implemented + tested + UI |
-| MCP tool servers — manifest install/enable/remove, per-turn tool schema discovery, model tool calls and bounded result loops, filtered env, Windows `.cmd`/`.bat` launch with metacharacter refusal | implemented + tested + UI |
+| MCP tool servers — manifest install (starts disabled)/enable/remove, per-agent tool grants (default-deny: an agent sees no tools until granted a server or tool in the MCP pane), per-turn tool schema discovery, model tool calls and bounded result loops, filtered env, Windows `.cmd`/`.bat` launch with metacharacter refusal | implemented + tested + UI |
 | F5 remote access — pairing, device trust, permission gate, audit, time-limited send grant | implemented + tested + UI |
 | F5 TLS gateway — Ed25519 identities, mutual handshake, signed requests, replay protection | implemented + tested |
 | Phone protocol client | implemented + tested |

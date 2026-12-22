@@ -1,6 +1,14 @@
 // MCP tool exposure for agents. The model sees sanitized, unique names and the
 // host keeps the reverse route; allow/deny sets are enforced both when tools are
 // advertised and again when one is called.
+//
+// Access is default-deny: an agent whose allowed list is empty gets no MCP tools
+// at all. (Empty used to mean "everything", which handed every enabled server's
+// tools to every agent — including write and delete tools a prompt injection
+// could then reach.) A selector in either list may be an exact reference
+// (`serverId/tool`), a bare tool name, the exposed model-visible name, a whole
+// server (`serverId/*`), or `*` for every tool on every server. Denied wins over
+// allowed, so `*` plus a denied `serverId/*` means "everything except that one".
 import type { Identifier } from '../contracts/domain.ts';
 import type { AgentRoster } from '../core/roster/agent-roster.ts';
 import type { McpRegistry } from '../core/mcp/registry.ts';
@@ -37,20 +45,48 @@ export function exposedToolName(routes: Map<string, McpToolRoute>, serverId: Ide
   return candidate;
 }
 
+/** Whether one selector list (allowed or denied) matches a specific tool. */
+export function toolSelectorsMatch(
+  selectors: readonly string[],
+  serverId: Identifier,
+  tool: string,
+  exposed: string,
+): boolean {
+  const reference = `${serverId}/${tool}`;
+  const serverWildcard = `${serverId}/*`;
+  return selectors.some((selector) =>
+    selector === '*'
+    || selector === serverWildcard
+    || selector === reference
+    || selector === tool
+    || selector === exposed);
+}
+
 /**
- * Tools an agent can call this turn, from every enabled MCP server.
+ * Tools an agent can call this turn, from the enabled MCP servers it was granted.
  *
  * The model receives sanitized, unique names while the host keeps the mapping back
- * to the server/tool. Tools the agent's allowed/denied sets exclude are not even
- * advertised, so the model cannot discover them accidentally.
+ * to the server/tool. Tools the agent was not explicitly granted are not even
+ * advertised, so the model cannot discover them accidentally — and a server no
+ * selector could match is never spawned just to list its tools.
  */
 export async function toolsForAgent(ctx: ToolExposureContext, agentId: Identifier): Promise<ChatToolDefinition[]> {
   const agent = ctx.roster.get(agentId);
-  const allowed = new Set(agent?.tools.allowed ?? []);
-  const denied = new Set(agent?.tools.denied ?? []);
+  const allowed = agent?.tools.allowed ?? [];
+  const denied = agent?.tools.denied ?? [];
+  if (allowed.length === 0) return [];
   const tools: ChatToolDefinition[] = [];
   for (const server of ctx.mcp.list()) {
     if (!server.enabled) continue;
+    // A bare tool name or exposed name carries no server, so it could match here;
+    // a selector naming another server cannot. If nothing could match, do not
+    // spawn the server process merely to discover tools nobody may call.
+    const couldMatch = allowed.some((selector) =>
+      selector === '*'
+      || selector === `${server.serverId}/*`
+      || selector.startsWith(`${server.serverId}/`)
+      || !selector.includes('/'));
+    if (!couldMatch) continue;
     let listed = ctx.mcp.cachedTools(server.serverId);
     if (listed === null) {
       try {
@@ -61,11 +97,9 @@ export async function toolsForAgent(ctx: ToolExposureContext, agentId: Identifie
       }
     }
     for (const tool of listed) {
-      const reference = `${server.serverId}/${tool.name}`;
       const exposed = exposedToolName(ctx.routes, server.serverId, tool.name);
-      const selectors = [reference, tool.name, exposed];
-      if (denied.has(reference) || denied.has(tool.name) || denied.has(exposed)) continue;
-      if (allowed.size > 0 && !selectors.some((name) => allowed.has(name))) continue;
+      if (toolSelectorsMatch(denied, server.serverId, tool.name, exposed)) continue;
+      if (!toolSelectorsMatch(allowed, server.serverId, tool.name, exposed)) continue;
       ctx.routes.set(exposed, { serverId: server.serverId, tool: tool.name });
       tools.push({
         name: exposed,
@@ -92,13 +126,11 @@ export async function callAgentTool(
   if (!route) throw new HostError(`Unknown tool: ${call.name}`);
   // The route map is shared across agents; re-check this agent's allow/deny set
   // at execution time so a model cannot call a tool another agent was allowed
-  // merely by naming it.
-  const reference = `${route.serverId}/${route.tool}`;
-  const selectors = [reference, route.tool, call.name];
-  if (selectors.some((name) => agent.tools.denied.includes(name))) {
+  // merely by naming it. An empty allowed list grants nothing.
+  if (toolSelectorsMatch(agent.tools.denied, route.serverId, route.tool, call.name)) {
     throw new HostError('This agent is not allowed to call that tool');
   }
-  if (agent.tools.allowed.length > 0 && !selectors.some((name) => agent.tools.allowed.includes(name))) {
+  if (!toolSelectorsMatch(agent.tools.allowed, route.serverId, route.tool, call.name)) {
     throw new HostError('This agent is not allowed to call that tool');
   }
   if (signal?.aborted) throw new HostError('The turn was cancelled');
