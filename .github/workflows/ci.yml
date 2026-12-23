@@ -111,7 +111,10 @@ jobs:
           pnpm run typecheck && pnpm run typecheck:ui && pnpm run typecheck:desktop &&
           pnpm run typecheck:host && pnpm run typecheck:node
 
-      - name: Behaviour tests
+      - name: Sandbox helper compiles
+        run: pnpm run build:sandbox-helper
+
+        - name: Behaviour tests
         run: pnpm run test
 
       - name: Golden journey
