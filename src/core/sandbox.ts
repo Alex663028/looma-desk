@@ -11,11 +11,12 @@
 // Platform reality, stated plainly:
 //   - Linux uses bubblewrap (bwrap) namespaces when it is installed.
 //   - macOS uses sandbox-exec with a generated Seatbelt profile.
-//   - Windows has no user-mode equivalent reachable from Node without a native
-//     helper, so a sandboxed spawn there is refused rather than silently run
+//   - Windows uses the bundled AppContainer helper (packaging/sandbox-helper),
+//     located via LOOMA_SANDBOX_HELPER or beside the packaged resources. When
+//     the helper is missing the spawn is refused rather than silently run
 //     unsandboxed. Fail closed: the toggle must never lie.
 import { existsSync, statSync } from 'node:fs';
-import { isAbsolute, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 
 export class SandboxUnavailableError extends Error {
@@ -35,6 +36,8 @@ export interface SandboxSpec {
   homeDir?: string;
   /** injectable for tests */
   exists?: (path: string) => boolean;
+  /** Windows helper location; defaults to the packaged resources path */
+  helperPath?: string;
 }
 
 /**
@@ -144,6 +147,28 @@ export function resolveSandboxedSpawn(spec: SandboxSpec): SandboxedInvocation {
     return {
       command: SANDBOX_EXEC,
       args: ['-p', macProfile(spec.workdir, home, readable), spec.command, ...spec.args],
+    };
+  }
+
+  if (platform === 'win32') {
+    const helper = spec.helperPath
+      ?? process.env['LOOMA_SANDBOX_HELPER']
+      ?? join(dirname(process.execPath), 'resources', 'sandbox-helper.exe');
+    if (!exists(helper)) {
+      throw new SandboxUnavailableError(
+        'Sandbox is on for this process but the Windows sandbox helper was not found; '
+        + 'reinstall the app or turn the sandbox off for this server',
+      );
+    }
+    return {
+      command: helper,
+      args: [
+        '--workdir', spec.workdir,
+        ...readable.flatMap((path) => ['--read', path]),
+        '--',
+        spec.command,
+        ...spec.args,
+      ],
     };
   }
 

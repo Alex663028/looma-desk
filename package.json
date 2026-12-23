@@ -20,10 +20,10 @@
     "build:main:release": "node scripts/build-main.mjs --require-clean",
     "build:info": "node scripts/build-info.mjs",
     "build:ui": "vite build",
-    "dist": "pnpm run clean:release && node node_modules/electron/install.js && pnpm run build:icon && pnpm run build:ui && pnpm run build:main:release && electron-builder --win nsis zip portable --publish never --config electron-builder.yml",
-    "dist:dir": "pnpm run clean:release && node node_modules/electron/install.js && pnpm run build:icon && pnpm run build:ui && pnpm run build:main:release && electron-builder --win --dir --publish never --config electron-builder.yml",
-    "dist:nsis": "pnpm run clean:release && node node_modules/electron/install.js && pnpm run build:icon && pnpm run build:ui && pnpm run build:main:release && electron-builder --win nsis --publish never --config electron-builder.yml",
-    "dist:release": "pnpm run clean:release && node node_modules/electron/install.js && pnpm run build:icon && pnpm run build:ui && pnpm run build:main:release && electron-builder --win nsis zip portable --publish never --config electron-builder.yml",
+    "dist": "pnpm run clean:release && node node_modules/electron/install.js && pnpm run build:icon && pnpm run build:ui && pnpm run build:main:release && pnpm run build:sandbox-helper && electron-builder --win nsis zip portable --publish never --config electron-builder.yml",
+    "dist:dir": "pnpm run clean:release && node node_modules/electron/install.js && pnpm run build:icon && pnpm run build:ui && pnpm run build:main:release && pnpm run build:sandbox-helper && electron-builder --win --dir --publish never --config electron-builder.yml",
+    "dist:nsis": "pnpm run clean:release && node node_modules/electron/install.js && pnpm run build:icon && pnpm run build:ui && pnpm run build:main:release && pnpm run build:sandbox-helper && electron-builder --win nsis --publish never --config electron-builder.yml",
+    "dist:release": "pnpm run clean:release && node node_modules/electron/install.js && pnpm run build:icon && pnpm run build:ui && pnpm run build:main:release && pnpm run build:sandbox-helper && electron-builder --win nsis zip portable --publish never --config electron-builder.yml",
     "verify:icon": "node scripts/verify-icon.mjs",
     "verify:runtime": "node scripts/verify-runtime.mjs",
     "verify:bundle": "node scripts/verify-desktop-bundle.mjs",
@@ -49,7 +49,8 @@
     "sbom": "node scripts/sbom.mjs",
     "verify:live": "node scripts/smoke-model-live.mjs && node scripts/smoke-remote-live.mjs && node scripts/smoke-mobile-live.mjs",
     "verify:live:real": "node scripts/smoke-model-real.mjs",
-    "verify:all": "pnpm run verify:source && pnpm run verify:live"
+    "verify:all": "pnpm run verify:source && pnpm run verify:live",
+    "build:sandbox-helper": "node scripts/build-sandbox-helper.mjs"
   },
   "dependencies": {},
   "devDependencies": {

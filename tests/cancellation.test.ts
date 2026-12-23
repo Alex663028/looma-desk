@@ -212,23 +212,25 @@ test('chat errors: an oversized provider error body is read bounded and cancelle
 });
 
 test('group timeout: a stalled turn is cancelled and the round ends as timeout', async () => {
-  let controller: AbortController | null = null;
+  // The controller exists before the round starts: with a 20 ms budget the
+  // timeout can fire before invoke() runs under load, and a cancel that
+  // landed on a not-yet-created controller would leave the turn hanging.
+  const controller = new AbortController();
   let settled = false;
   const adapter: AgentAdapter = {
     id: 'stalled',
     capabilities: () => ['chat'],
-    cancel: () => { controller?.abort(); },
-    invoke: async (): Promise<AgentReply> => {
-      controller = new AbortController();
-      return new Promise<AgentReply>((_resolve, reject) => {
-        controller?.signal.addEventListener('abort', () => {
-          settled = true;
-          const error = new Error('cancelled') as Error & { code: string };
-          error.code = 'cancelled';
-          reject(error);
-        }, { once: true });
-      });
-    },
+    cancel: () => { controller.abort(); },
+    invoke: async (): Promise<AgentReply> => new Promise<AgentReply>((_resolve, reject) => {
+      const onAbort = (): void => {
+        settled = true;
+        const error = new Error('cancelled') as Error & { code: string };
+        error.code = 'cancelled';
+        reject(error);
+      };
+      if (controller.signal.aborted) onAbort();
+      else controller.signal.addEventListener('abort', onAbort, { once: true });
+    }),
   };
   const engine = new GroupEngine({ adapter });
   const group = engine.createGroup({

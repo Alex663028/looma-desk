@@ -31,10 +31,19 @@ test('sandbox: missing bubblewrap and unsupported platforms fail closed', () => 
   assert.throws(
     () => resolveSandboxedSpawn({
       command: 'C:\\node.exe', args: [], workdir: 'C:\\work', platform: 'win32',
+      homeDir: 'C:\\Users\\x', exists: () => false,
     }),
-    /no OS sandbox is available on win32/,
-    'windows refuses rather than pretending to isolate',
+    /sandbox helper was not found/,
+    'windows without the helper refuses rather than pretending to isolate',
   );
+  const wrapped = resolveSandboxedSpawn({
+    command: 'C:\\node.exe', args: ['server.mjs'], workdir: 'C:\\work',
+    platform: 'win32', homeDir: 'C:\\Users\\x',
+    helperPath: 'C:\\app\\resources\\sandbox-helper.exe', exists: () => true,
+  });
+  assert.equal(wrapped.command, 'C:\\app\\resources\\sandbox-helper.exe');
+  assert.deepEqual(wrapped.args.slice(0, 2), ['--workdir', 'C:\\work']);
+  assert.deepEqual(wrapped.args.slice(-3), ['--', 'C:\\node.exe', 'server.mjs']);
 });
 
 test('sandbox: macOS profile denies home and allows the workdir', () => {

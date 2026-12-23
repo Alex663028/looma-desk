@@ -13,7 +13,7 @@ What this is, how to run it, what has been verified, and what is honestly not do
   reach the renderer, every tool call attempt is audit-logged with hashed
   arguments, cancellation propagates into tool sessions, stopping kills the
   whole process tree, and each server/plugin has an opt-in OS sandbox
-  (bubblewrap/Seatbelt; refused on Windows where none is reachable from Node).
+  (bubblewrap/Seatbelt/AppContainer helper).
   221 source files · 87 test files · 1105 tests (1098 passing, 7 skipped on
   Linux; the Windows-only paths skip there) · compliance scan 382 files ·
   quality gate 385 files, 0 recorded debt. See `docs/SECURITY.md`

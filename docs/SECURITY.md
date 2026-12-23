@@ -345,8 +345,9 @@ that fact, each verified by the mapped tests:
 - **Optional OS sandbox per server/plugin.** When enabled, the process cannot
   read the home directory and writes only its working directory (bubblewrap on
   Linux, Seatbelt on macOS). A workdir at or above home is refused, since
-  binding it back would cancel the isolation. Windows has no sandbox reachable
-  from Node yet, so enabling it there refuses to start instead of pretending.
+  binding it back would cancel the isolation. Windows uses a bundled
+  AppContainer helper; if the helper is missing the spawn is refused instead
+  of pretending.
 - **Stopping kills the whole process tree**, and turn cancellation propagates
   into in-flight tool sessions.
 

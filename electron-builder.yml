@@ -37,6 +37,10 @@ extraResources:
   # with no way to bring it back, so it is shipped rather than generated at runtime.
   - from: build/icon.png
     to: icon.png
+  # The AppContainer sandbox helper, built by scripts/build-sandbox-helper.mjs
+  # before packaging on Windows.
+  - from: dist/sandbox-helper.exe
+    to: sandbox-helper.exe
 
 # A double-click cannot pass arguments, and Chromium's process sandbox does not
 # initialise on every machine, so a launcher that adds --no-sandbox ships beside the
