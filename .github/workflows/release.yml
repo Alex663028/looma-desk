@@ -188,6 +188,7 @@ jobs:
         if: github.event_name == 'push' || inputs.dry_run == false
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
         with:
+          tag_name: v${{ steps.version.outputs.value }}
           name: Looma Desk ${{ steps.version.outputs.value }}
           draft: false
           prerelease: ${{ contains(github.ref, '-rc') || contains(github.ref, '-beta') }}
