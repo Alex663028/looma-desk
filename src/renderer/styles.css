@@ -65,6 +65,12 @@ body {
   letter-spacing: -0.01em;
 }
 .rail__nav, .rail__foot { display: flex; flex-direction: column; gap: var(--space-1); }
+.rail__group {
+  padding: var(--space-5) var(--space-3) var(--space-1);
+  font-size: var(--text-2xs); font-weight: var(--weight-semibold);
+  letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--text-tertiary); white-space: nowrap;
+}
 .rail__foot { margin-top: auto; }
 .rail__item {
   display: flex; align-items: center; gap: var(--space-3);
@@ -81,13 +87,37 @@ body {
   background: var(--bg-selected); color: var(--text-primary);
   font-weight: var(--weight-medium);
 }
-.rail__dot {
-  width: var(--status-dot-size); height: var(--status-dot-size); flex-shrink: 0; border-radius: var(--radius-full);
-  background: var(--text-disabled);
-  transition: background var(--duration-fast) var(--ease-out);
+.rail__icon { flex-shrink: 0; opacity: 0.75; }
+.rail__item--on .rail__icon { opacity: 1; color: var(--status-accent); }
+.rail__item { position: relative; }
+.rail__item--on::before {
+  content: ''; position: absolute; left: calc(-1 * var(--space-2));
+  top: 20%; bottom: 20%; width: 3px; border-radius: var(--radius-full);
+  background: var(--status-accent);
 }
-.rail__item--on .rail__dot { background: var(--status-accent); }
-.rail__item:hover .rail__dot { background: var(--text-tertiary); }
+.rail__alert {
+  margin-left: auto; min-width: 18px; padding: 0 var(--space-2);
+  border-radius: var(--radius-full); text-align: center;
+  background: var(--status-danger); color: var(--text-inverse);
+  font-size: var(--text-2xs); line-height: 18px;
+}
+.app--rail .rail__alert { position: absolute; top: 2px; right: 2px; margin-left: 0; }
+.app--rail .rail__item { justify-content: center; padding-left: 0; padding-right: 0; }
+
+/* Bottom status bar: cost, remote state, running agents, pending approvals. */
+.statusbar {
+  display: flex; align-items: center; gap: var(--space-6);
+  height: 26px; padding: 0 var(--space-5); flex-shrink: 0;
+  background: var(--bg-surface);
+  border-top: var(--hairline) solid var(--border-default);
+  font-size: var(--text-xs); color: var(--text-secondary);
+}
+.statusbar__item { white-space: nowrap; }
+.statusbar__spacer { flex: 1; }
+button.statusbar__item {
+  font: inherit; background: none; border: 0; padding: 0; cursor: pointer;
+}
+.statusbar__item--alert { color: var(--status-danger); font-weight: var(--weight-medium); }
 .rail__label {
   flex: 1; min-width: 0; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis;

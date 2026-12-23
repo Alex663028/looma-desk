@@ -5,6 +5,9 @@
 export const zh = {
   // ---- shell -----------------------------------------------------------------------
   'app.name': 'Looma Desk',
+  'app.group.work': '工作',
+  'app.group.build': '构建',
+  'app.group.system': '系统',
   'app.pane.conversations': '会话',
   'app.pane.agents': '智能体',
   'app.pane.tasks': '任务',
@@ -24,6 +27,8 @@ export const zh = {
   'app.showPanel': '显示面板',
   'app.loading': '加载中…',
   'app.remoteOn': '远程已开',
+  'app.statusAgents': '{n} 个智能体运行中',
+  'app.statusApprovals': '{n} 个工具调用待批准',
   'app.remoteOff': '远程已关',
   'app.mainNav': '主导航',
 
@@ -123,6 +128,9 @@ export const zh = {
 
 export const en: Record<keyof typeof zh, string> = {
   'app.name': 'Looma Desk',
+  'app.group.work': 'Work',
+  'app.group.build': 'Build',
+  'app.group.system': 'System',
   'app.pane.conversations': 'Conversations',
   'app.pane.agents': 'Agents',
   'app.pane.tasks': 'Tasks',
@@ -142,6 +150,8 @@ export const en: Record<keyof typeof zh, string> = {
   'app.showPanel': 'Show panel',
   'app.loading': 'Loading…',
   'app.remoteOn': 'remote on',
+  'app.statusAgents': '{n} agents running',
+  'app.statusApprovals': '{n} tool calls awaiting approval',
   'app.remoteOff': 'remote off',
   'app.mainNav': 'Main navigation',
   'common.dismiss': 'Dismiss',

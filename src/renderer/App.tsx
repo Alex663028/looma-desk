@@ -17,6 +17,7 @@ import { UsagePanel } from './panels/UsagePanel.tsx';
 import { ModelsPanel } from './panels/ModelsPanel.tsx';
 import { SettingsPanel } from './panels/SettingsPanel.tsx';
 import { Badge, Button } from './components/primitives.tsx';
+import { RailIcon } from './components/icons.tsx';
 import { CommandPalette } from './components/CommandPalette.tsx';
 import { Inspector } from './components/Inspector.tsx';
 import { ToastStack } from './components/ToastStack.tsx';
@@ -34,17 +35,17 @@ import {
 } from './view-model/theme.ts';
 
 const PANES = [
-  { id: 'conversations', key: '1' },
-  { id: 'agents', key: '2' },
-  { id: 'tasks', key: '9' },
-  { id: 'store', key: '8' },
-  { id: 'models', key: '3' },
-  { id: 'skills', key: '4' },
-  { id: 'memory', key: '5' },
-  { id: 'mcp', key: '0' },
-  { id: 'remote', key: '6' },
-  { id: 'usage', key: '7' },
-  { id: 'settings', key: ',' },
+  { id: 'conversations', key: '1', group: 'work' },
+  { id: 'agents', key: '2', group: 'work' },
+  { id: 'tasks', key: '9', group: 'work' },
+  { id: 'store', key: '8', group: 'build' },
+  { id: 'models', key: '3', group: 'build' },
+  { id: 'skills', key: '4', group: 'build' },
+  { id: 'mcp', key: '0', group: 'build' },
+  { id: 'memory', key: '5', group: 'system' },
+  { id: 'remote', key: '6', group: 'system' },
+  { id: 'usage', key: '7', group: 'system' },
+  { id: 'settings', key: ',', group: 'system' },
 ] as const;
 
 /** Pane names live in the dictionary so the interface stays in one language. */
@@ -344,21 +345,28 @@ export function App(): React.ReactElement {
           {!railCollapsed && <span className="rail__name">{t('app.name')}</span>}
         </div>
         <nav className="rail__nav" aria-label={t('app.mainNav')}>
-          {PANES.map((p) => (
+          {PANES.map((p, index) => (
+            <React.Fragment key={p.id}>
+              {!railCollapsed && PANES[index - 1]?.group !== p.group && (
+                <span className="rail__group">{t(`app.group.${p.group}`)}</span>
+              )}
             <button
-              key={p.id}
               type="button"
               className={`rail__item${pane === p.id ? ' rail__item--on' : ''}`}
               onClick={() => navigate(p.id)}
               title={`${paneLabel(p.id)} (${shortcutLabel({ key: p.key, ctrl: true }, platform)})`}
               aria-current={pane === p.id ? 'page' : undefined}
             >
-              <span className="rail__dot" aria-hidden="true" />
+              <RailIcon name={p.id} />
               {!railCollapsed && <span className="rail__label">{paneLabel(p.id)}</span>}
               {!railCollapsed && p.id === 'agents' && agentCount > 0 && (
                 <span className="rail__count mono">{agentCount}</span>
               )}
+              {p.id === 'mcp' && state.mcpApprovals.length > 0 && (
+                <span className="rail__alert mono">{state.mcpApprovals.length}</span>
+              )}
             </button>
+            </React.Fragment>
           ))}
         </nav>
         <div className="rail__foot">
@@ -368,7 +376,7 @@ export function App(): React.ReactElement {
             onClick={() => setPaletteOpen(true)}
             title={`${t('settings.commandPalette')} (${shortcutLabel({ key: 'k', ctrl: true }, platform)})`}
           >
-            <span className="rail__dot" aria-hidden="true" />
+            <RailIcon name="commands" />
             {!railCollapsed && <span className="rail__label">{t('app.commands')}</span>}
           </button>
           <button
@@ -377,7 +385,7 @@ export function App(): React.ReactElement {
             onClick={() => setRailCollapsed((v) => !v)}
             title={t('palette.toggleRail')}
           >
-            <span className="rail__dot" aria-hidden="true" />
+            <RailIcon name="collapse" />
             {!railCollapsed && <span className="rail__label">{t('app.collapse')}</span>}
           </button>
         </div>
@@ -611,6 +619,26 @@ export function App(): React.ReactElement {
             <UsagePanel usage={state.usage} byGroup={state.usageByGroup} groups={state.groups} />
           )}
         </main>
+        <footer className="statusbar">
+          <span className="statusbar__item mono">{formatCost(state.usage.cost)}</span>
+          <span className="statusbar__item">
+            {t(state.remoteEnabled ? 'app.remoteOn' : 'app.remoteOff')}
+          </span>
+          {agentCount > 0 && (
+            <span className="statusbar__item">{t('app.statusAgents', { n: agentCount })}</span>
+          )}
+          {state.mcpApprovals.length > 0 && (
+            <button
+              type="button"
+              className="statusbar__item statusbar__item--alert"
+              onClick={() => navigate('mcp')}
+            >
+              {t('app.statusApprovals', { n: state.mcpApprovals.length })}
+            </button>
+          )}
+          <span className="statusbar__spacer" />
+          <span className="statusbar__item mono">{currentLabel}</span>
+        </footer>
       </div>
 
       {inspectorOpen && <Inspector state={state} now={now} onClose={() => setInspectorOpen(false)} />}
