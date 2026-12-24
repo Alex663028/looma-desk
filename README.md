@@ -2,6 +2,24 @@
 
 A local-first desktop control plane for a team of AI agents.
 
+本地优先的 AI agent 团队控制面：分工、预算、权限，都在你手里。
+
+<!-- TODO screenshot: hero image — group chat with 3 agents in one round plus the
+     bottom status bar (cost / running agents / pending approvals), dark theme, 1280px -->
+
+- **A team, not a chat window** — build a roster of agents, run group
+  conversations with turn policies (round-robin / @mention / moderator / bounded
+  relay), and dispatch work from a task board with owners, dependencies and
+  escalation to a human; reusable skills and four-scope memory included.
+- **Cost and credentials under your control** — each agent binds its own model
+  (any OpenAI/Anthropic-compatible endpoint, including local Ollama / LM Studio);
+  hard budget caps stop a call *before* it spends. API keys are sealed by the OS
+  keystore and never enter the UI, logs or exports.
+- **Tool access is default-deny** — MCP servers install disabled and are granted
+  per agent, per tool; destructive calls need human approval; every call lands in
+  an audit log (arguments stored as hashes only); an optional OS sandbox can wrap
+  each server or plugin.
+
 Define agents, run group conversations between them, give them reusable skills,
 and control what they remember — with hard cost caps, local storage, and a full
 audit trail. The application owns orchestration, storage and UI; it delegates only
@@ -16,24 +34,39 @@ single-agent inference to interchangeable adapters.
 > host, gateways and renderer view-models. The 2026-12-17 pass adds MCP tool servers,
 > a task board and expanded memory management.
 
+## Try it in 30 seconds
+
+1. Download `Looma.Desk-0.6.0-x64.exe` from
+   [Releases](https://github.com/Alex663028/looma-desk/releases) (Windows x64,
+   per-user install, no admin needed; zip and portable builds are there too).
+2. The build is unsigned, so SmartScreen will warn. Verify first, then run:
+   `Get-FileHash ".\Looma.Desk-0.6.0-x64.exe" -Algorithm SHA256` and compare
+   with `SHA256SUMS.txt` from the same Release; if it matches, choose
+   **More info → Run anyway**.
+3. Open **Models**, add a provider (presets include OpenAI, Anthropic, DeepSeek,
+   Moonshot, OpenRouter, Ollama, LM Studio), save a key, add a model, press
+   **Test**.
+4. Bind an agent to the model and send the first group message. Unbound agents
+   use an offline mock, so you can explore the UI without spending anything.
+
 ## Install (end users)
 
 No Node.js, pnpm or other runtime is needed: the Windows x64 installer bundles the
 Electron runtime (Chromium + Node 24), the host, the renderer and the built-in SQLite
 engine.
 
-1. Download `Looma Desk-0.5.5-x64.exe` (the NSIS installer) from the GitHub Release
-   for the version you want, or use `Looma Desk-0.5.5-x64.zip` / the
+1. Download `Looma Desk-0.6.0-x64.exe` (the NSIS installer) from the GitHub Release
+   for the version you want, or use `Looma Desk-0.6.0-x64.zip` / the
    `-portable.exe` when you prefer no installation.
 2. Double-click the installer. It installs for the current user without admin
    elevation, creates Desktop and Start-menu shortcuts and launches Looma Desk.
 3. The build is unsigned, so Windows SmartScreen may show "Windows protected your PC";
    check the SHA-256 against `SHA256SUMS.txt` from the same Release, then choose
    **More info → Run anyway**. GitHub replaces spaces in release attachment names
-   with dots, so the downloaded installer is named `Looma.Desk-0.5.5-x64.exe` while
-   `SHA256SUMS.txt` lists the same bytes as `Looma Desk-0.5.5-x64.exe`; hash the file
+   with dots, so the downloaded installer is named `Looma.Desk-0.6.0-x64.exe` while
+   `SHA256SUMS.txt` lists the same bytes as `Looma Desk-0.6.0-x64.exe`; hash the file
    you actually downloaded:
-   `Get-FileHash ".\Looma.Desk-0.5.5-x64.exe" -Algorithm SHA256`.
+   `Get-FileHash ".\Looma.Desk-0.6.0-x64.exe" -Algorithm SHA256`.
 4. On first launch open **Models** to add an API provider/key; the app itself starts
    offline and stores its data in `%APPDATA%\Looma Desk\`.
 
@@ -80,6 +113,19 @@ pnpm run dist:release      # all three: NSIS installer, zip, portable .exe
 ```sh
 pnpm run verify            # compliance + runtime + quality gate + golden journey + tests + 5 typechecks + icon
 ```
+
+## How it compares
+
+| | Single-agent chat clients | Orca-style agent IDEs | Looma Desk |
+|---|---|---|---|
+| Core shape | One model conversation window | A workbench centred on repos/worktrees | A control plane centred on an agent team |
+| Multiple agents | Usually none, or simulated by prompts | Parallel sessions | Native roster + group turn policies + task dispatch |
+| Model binding | One global model | Per session / tool | Per agent, mixing cloud and local models |
+| Cost control | Read the bill afterwards | Depends on the tool | Hard caps enforced before the call |
+| Tool permissions | Installed plugins can just run | Depends on the tool | MCP default-deny, per-agent grants, human approval for destructive calls, full audit |
+| Where data lives | Often in the cloud | Local repository | Local SQLite; no project server, no account |
+| Platforms | Commonly multi-platform | Multi-platform | **Packaged for Windows x64 only** (the browser UI runs from source elsewhere) |
+| Maturity | Many mature products | Mature | pre-1.0, single maintainer, unsigned installer |
 
 ## What works today
 
@@ -356,7 +402,7 @@ Two GitHub Actions workflows do this automatically:
 To cut a release:
 
 ```bash
-git tag v0.5.5 && git push origin v0.5.5
+git tag v0.6.0 && git push origin v0.6.0
 ```
 
 Both release and packaging jobs run on `windows-latest`, not Linux: the test suite
