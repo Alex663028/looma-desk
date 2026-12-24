@@ -114,7 +114,7 @@ jobs:
       - name: Sandbox helper compiles
         run: pnpm run build:sandbox-helper
 
-        - name: Behaviour tests
+      - name: Behaviour tests
         run: pnpm run test
 
       - name: Golden journey
