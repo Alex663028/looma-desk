@@ -63,6 +63,8 @@ export function App(): React.ReactElement {
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const locale = useLocale();
   const [pane, setPane] = React.useState<PaneId>('conversations');
+  const [openPanes, setOpenPanes] = React.useState<PaneId[]>(['conversations']);
+  const [sidebarPick, setSidebarPick] = React.useState<string | null>(null);
   const paneRef = React.useRef<PaneId>('conversations');
   const [now, setNow] = React.useState(() => Date.now());
   const [paletteOpen, setPaletteOpen] = React.useState(false);
@@ -164,6 +166,7 @@ export function App(): React.ReactElement {
     if (loads === null) return;
     paneRef.current = next;
     setPane(next);
+    setOpenPanes((open) => (open.includes(next) ? open : [...open, next]));
     for (const load of loads) {
       if (load === 'runtime') void store.loadRuntime();
       else if (load === 'catalog') void store.loadCatalog();
@@ -171,6 +174,19 @@ export function App(): React.ReactElement {
       else void store.loadAudit();
     }
   }, []);
+
+  const closeTab = React.useCallback((closing: PaneId): void => {
+    setOpenPanes((open) => {
+      if (open.length <= 1) return open;
+      const rest = open.filter((id) => id !== closing);
+      if (paneRef.current === closing) {
+        const fallback = rest[rest.length - 1] ?? 'conversations';
+        // Defer navigation out of the state updater.
+        queueMicrotask(() => navigate(fallback));
+      }
+      return rest;
+    });
+  }, [navigate]);
 
   // The host localizes catalog/runtime text from Accept-Language, so reload the
   // store pane after a language switch to replace text already on screen.
@@ -337,6 +353,56 @@ export function App(): React.ReactElement {
   const currentLabel = currentPane ? paneLabel(currentPane.id) : '';
   const agentCount = selectActiveAgentCount(state);
 
+
+  type SidebarItem = { id: string; label: string; sub?: string; dot?: 'on' | 'off' | 'alert'; onPick: () => void; active: boolean };
+  const sidebarItems: SidebarItem[] = (() => {
+    const pick = (id: string) => () => setSidebarPick(id);
+    switch (pane) {
+      case 'conversations':
+        return state.groups.map((g) => ({
+          id: g.id, label: g.title, sub: `${g.members.length}`,
+          active: state.selectedGroupId === g.id,
+          onPick: () => { void store.selectGroup(g.id); },
+        }));
+      case 'agents':
+        return state.agents.map((a) => ({
+          id: a.id, label: a.displayName, sub: t(`state.${a.state}` as never),
+          dot: state.activeAgentIds.includes(a.id) ? 'on' as const : 'off' as const,
+          active: sidebarPick === a.id, onPick: pick(a.id),
+        }));
+      case 'tasks':
+        return state.tasks.map((task) => ({
+          id: task.id, label: task.title, sub: task.status,
+          dot: task.status === 'blocked' ? 'alert' as const : task.status === 'completed' ? 'on' as const : 'off' as const,
+          active: sidebarPick === task.id, onPick: pick(task.id),
+        }));
+      case 'mcp':
+        return state.mcpServers.map((srv) => ({
+          id: srv.serverId, label: srv.name,
+          sub: srv.enabled ? t('common.enabled') : t('common.disabled'),
+          dot: srv.enabled ? 'on' as const : 'off' as const,
+          active: sidebarPick === srv.serverId, onPick: pick(srv.serverId),
+        }));
+      case 'skills':
+        return state.skills.map((sk) => ({
+          id: sk.id, label: sk.frontmatter.name, sub: sk.frontmatter.version,
+          dot: sk.enabled ? 'on' as const : 'off' as const,
+          active: sidebarPick === sk.id, onPick: pick(sk.id),
+        }));
+      case 'models':
+        return state.providers.map((pr) => ({
+          id: pr.id, label: pr.label, sub: pr.protocol,
+          dot: pr.local || pr.hasCredential ? 'on' as const : 'off' as const,
+          active: sidebarPick === pr.id, onPick: pick(pr.id),
+        }));
+      default:
+        return PANES.map((pp) => ({
+          id: pp.id, label: paneLabel(pp.id),
+          active: pane === pp.id, onPick: () => navigate(pp.id),
+        }));
+    }
+  })();
+
   return (
     <div className={`app${railCollapsed ? ' app--rail' : ''}${inspectorOpen ? ' app--inspector' : ''}`}>
       <aside className="rail">
@@ -391,9 +457,63 @@ export function App(): React.ReactElement {
         </div>
       </aside>
 
+      {!railCollapsed && (
+        <aside className="sidebar" aria-label={currentLabel}>
+          <div className="sidebar__head">
+            <span className="sidebar__title">{currentLabel}</span>
+            <span className="sidebar__count mono">{sidebarItems.length}</span>
+          </div>
+          <nav className="sidebar__list">
+            {sidebarItems.length === 0 && <p className="sidebar__empty">{t('app.sidebarEmpty')}</p>}
+            {sidebarItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`sidebar__item${item.active ? ' sidebar__item--on' : ''}`}
+                onClick={item.onPick}
+                title={item.label}
+              >
+                {item.dot && <span className={`sidebar__dot sidebar__dot--${item.dot}`} aria-hidden="true" />}
+                <span className="sidebar__label">{item.label}</span>
+                {item.sub && <span className="sidebar__sub">{item.sub}</span>}
+              </button>
+            ))}
+          </nav>
+        </aside>
+      )}
+
       <div className="main">
         <header className="main__head">
-          <h1 className="main__title">{currentLabel}</h1>
+          <div className="tabbar" role="tablist" aria-label={t('app.openPanes')}>
+            {openPanes.map((id) => (
+              <span key={id} className={`tab${pane === id ? ' tab--on' : ''}`}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={pane === id}
+                  className="tab__main"
+                  onClick={() => navigate(id)}
+                >
+                  <RailIcon name={id} />
+                  <span className="tab__label">{paneLabel(id)}</span>
+                  {id === 'mcp' && state.mcpApprovals.length > 0 && (
+                    <span className="rail__alert mono">{state.mcpApprovals.length}</span>
+                  )}
+                </button>
+                {openPanes.length > 1 && (
+                  <button
+                    type="button"
+                    className="tab__close"
+                    aria-label={t('app.closeTab')}
+                    title={t('app.closeTab')}
+                    onClick={() => closeTab(id)}
+                  >
+                    ×
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
           <div className="main__meta">
             <Badge tone={state.remoteEnabled ? 'active' : 'muted'}>
               {t(state.remoteEnabled ? 'app.remoteOn' : 'app.remoteOff')}

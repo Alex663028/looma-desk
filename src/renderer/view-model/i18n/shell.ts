@@ -31,6 +31,9 @@ export const zh = {
   'app.statusApprovals': '{n} 个工具调用待批准',
   'app.remoteOff': '远程已关',
   'app.mainNav': '主导航',
+  'app.sidebarEmpty': '暂无内容',
+  'app.closeTab': '关闭标签',
+  'app.openPanes': '已打开的面板',
 
   // ---- common ----------------------------------------------------------------------
   'common.dismiss': '关闭',
@@ -154,6 +157,9 @@ export const en: Record<keyof typeof zh, string> = {
   'app.statusApprovals': '{n} tool calls awaiting approval',
   'app.remoteOff': 'remote off',
   'app.mainNav': 'Main navigation',
+  'app.sidebarEmpty': 'Nothing here yet',
+  'app.closeTab': 'Close tab',
+  'app.openPanes': 'Open panes',
   'common.dismiss': 'Dismiss',
   'common.save': 'Save',
   'common.cancel': 'Cancel',

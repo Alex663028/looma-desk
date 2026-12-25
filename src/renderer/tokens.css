@@ -167,7 +167,8 @@
   --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
 
   /* Layout */
-  --rail-width: 220px;
+  --rail-width: 56px;
+  --sidebar-width: 236px;
   --rail-width-collapsed: 56px;
   --inspector-width: 340px;
   --titlebar-height: 46px;
