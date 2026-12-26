@@ -296,7 +296,7 @@ async function evaluateWithRetry(conn, expression, attempts = 2) {
 const SNAPSHOT_EXPR = `(() => {
   const nav = document.querySelector('nav.rail__nav');
   const items = nav ? Array.from(nav.querySelectorAll('.rail__item')) : [];
-  const titleEl = document.querySelector('.main__title');
+  const titleEl = document.querySelector('.tab--on .tab__label') || document.querySelector('.sidebar__title') || document.querySelector('.main__title');
   const hint = document.querySelector('.main__body > .hint');
   const hintText = hint ? (hint.textContent || '') : '';
   const idle = !hint || !/(Loading|\\u52a0\\u8f7d\\u4e2d)/.test(hintText);
@@ -328,7 +328,7 @@ const CLICK_LAST_EXPR = `(() => {
 
 const AFTER_CLICK_EXPR = `(() => {
   const items = Array.from(document.querySelectorAll('nav.rail__nav .rail__item'));
-  const title = document.querySelector('.main__title');
+  const title = document.querySelector('.tab--on .tab__label') || document.querySelector('.sidebar__title') || document.querySelector('.main__title');
   const last = items[items.length - 1];
   const activeIndex = items.findIndex((el) => el.getAttribute('aria-current') === 'page');
   const isLast = Boolean(last && last.getAttribute('aria-current') === 'page' && last.classList.contains('rail__item--on'));

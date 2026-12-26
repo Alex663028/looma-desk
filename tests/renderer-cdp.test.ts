@@ -149,6 +149,10 @@ test('renderer cdp: main process exposes the hidden CDP switches on loopback onl
   assert.match(source, /\(hidden window mode\)/);
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
   assert.equal(pkg.scripts['verify:cdp'], 'node scripts/verify-renderer-cdp.mjs');
+  // The Orca-style shell replaced .main__title with editor tabs; the probe must
+  // read the active tab label or CI fails on an empty main title.
+  const probe = readFileSync(script, 'utf8');
+  assert.match(probe, /\.tab--on \.tab__label/);
   const workflow = readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
   assert.match(workflow, /Hidden-renderer CDP check[\s\S]*?pnpm run verify:cdp/);
 });
