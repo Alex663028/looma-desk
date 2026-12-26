@@ -350,6 +350,17 @@ that fact, each verified by the mapped tests:
   of pretending.
 - **Stopping kills the whole process tree**, and turn cancellation propagates
   into in-flight tool sessions.
+- **Remote (Streamable HTTP) servers are the same trust boundary, moved.** A
+  manifest may name an `http`/`https` endpoint instead of a local command — a
+  resident node on an always-on machine. The same controls apply unchanged:
+  starts disabled, per-agent default-deny grants, destructive-call approval,
+  audit. What changes is where the arguments go: the remote server sees every
+  tool argument, and declared header values (an `Authorization` token) are
+  credentials — sealed like env values, never returned to the renderer, and
+  refused in the URL itself. There is no local process, so the OS sandbox and
+  the binary hash pin do not apply and the interface says so. Connect only
+  networks you trust (a LAN, Tailscale); never expose an unauthenticated MCP
+  endpoint to the public internet, and prefer `https` off the local network.
 
 ## Known gaps
 

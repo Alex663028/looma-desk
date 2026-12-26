@@ -1,4 +1,4 @@
-// Minimal MCP client over stdio (JSON-RPC 2.0, one message per line).
+// Minimal MCP client over stdio and Streamable HTTP (JSON-RPC 2.0).
 //
 // One short-lived session per operation: spawn the declared command, initialize,
 // perform the one request (tools/list or tools/call), then kill the child. No state
@@ -33,9 +33,23 @@ const MAX_TOOL_NAME_LENGTH = 128;
 
 export type McpSpawn = typeof nodeSpawn;
 
+/** The slice of fetch the HTTP transport uses; injectable for tests. */
+export type McpFetch = (url: string, init: {
+  method: string;
+  headers: Record<string, string>;
+  body: string;
+  signal: AbortSignal;
+}) => Promise<{
+  status: number;
+  headers: { get(name: string): string | null };
+  text(): Promise<string>;
+}>;
+
 export interface McpClientConfig {
   /** injectable for tests; defaults to node's own spawn */
   spawn?: McpSpawn;
+  /** injectable for tests; defaults to the global fetch */
+  fetch?: McpFetch;
   /** extra environment for tests; merged over the filtered inherited one */
   env?: Record<string, string | undefined>;
   /** stops an in-flight session (disable, remove or shutdown) */
@@ -127,11 +141,20 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 interface McpSession {
   request(method: string, params: unknown): Promise<unknown>;
-  notify(method: string, params?: unknown): void;
+  notify(method: string, params?: unknown): void | Promise<void>;
   close(): void;
 }
 
 async function withSession<T>(
+  record: McpServerManifestFields & { sandboxed?: boolean },
+  config: McpClientConfig,
+  run: (session: McpSession) => Promise<T>,
+): Promise<T> {
+  if (record.transport === 'http') return await withHttpSession(record, config, run);
+  return await withStdioSession(record, config, run);
+}
+
+async function withStdioSession<T>(
   record: McpServerManifestFields & { sandboxed?: boolean },
   config: McpClientConfig,
   run: (session: McpSession) => Promise<T>,
@@ -345,6 +368,166 @@ async function withSession<T>(
   }
 }
 
+
+/**
+ * One short-lived Streamable HTTP session against a remote MCP endpoint.
+ *
+ * Same shape as the stdio session: initialize, one operation, done; no state
+ * survives between calls. The endpoint may answer a POST with a plain JSON body
+ * or an SSE stream carrying the response among notifications; both are read
+ * under the same byte ceiling as stdio output. A session id the server assigns
+ * is echoed back on every later request, as the transport requires.
+ */
+async function withHttpSession<T>(
+  record: McpServerManifestFields & { sandboxed?: boolean },
+  config: McpClientConfig,
+  run: (session: McpSession) => Promise<T>,
+): Promise<T> {
+  if (config.signal?.aborted) throw new McpError('cancelled', 'the MCP session was stopped');
+  if (!record.url) throw new McpError('configuration', 'the MCP server has no url');
+  const url = record.url;
+  const host = (() => { try { return new URL(url).host; } catch { return 'the remote MCP server'; } })();
+  const fetchImpl: McpFetch = config.fetch ?? ((u, init) => fetch(u, init));
+  const controller = new AbortController();
+  let timedOut = false;
+  let closed = false;
+  let nextId = 1;
+  let sessionId: string | null = null;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, record.timeoutMs);
+  timer.unref?.();
+  const onAbort = (): void => controller.abort();
+  config.signal?.addEventListener('abort', onAbort);
+
+  const classify = (error: unknown): McpError => {
+    if (error instanceof McpError) return error;
+    if (timedOut) return new McpError('timeout', `the MCP server did not answer within ${record.timeoutMs} ms`);
+    if (closed || config.signal?.aborted || controller.signal.aborted) {
+      return new McpError('cancelled', 'the MCP session was stopped');
+    }
+    const detail = error instanceof Error ? error.message : String(error);
+    return new McpError('unreachable', `could not reach the MCP server at ${host}: ${detail.slice(0, 200)}`);
+  };
+
+  const post = async (payload: Record<string, unknown>): Promise<{ status: number; contentType: string; body: string }> => {
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        method: 'POST',
+        headers: {
+          ...record.headers,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+          ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      throw classify(error);
+    }
+    const assigned = response.headers.get('mcp-session-id');
+    if (assigned) sessionId = assigned;
+    let body: string;
+    try {
+      body = await response.text();
+    } catch (error) {
+      throw classify(error);
+    }
+    if (Buffer.byteLength(body, 'utf8') > MAX_OUTPUT_BYTES) {
+      throw new McpError('bad-response', `the MCP server wrote more than ${MAX_OUTPUT_BYTES} bytes`);
+    }
+    return {
+      status: response.status,
+      contentType: (response.headers.get('content-type') ?? '').toLowerCase(),
+      body,
+    };
+  };
+
+  /** Finds the JSON-RPC response for `id` in a JSON or SSE body. */
+  const extractResponse = (contentType: string, body: string, id: number): Record<string, unknown> => {
+    const candidates: unknown[] = [];
+    if (contentType.includes('text/event-stream')) {
+      for (const line of body.split('\n')) {
+        const trimmed = line.replace(/\r$/, '');
+        if (!trimmed.startsWith('data:')) continue;
+        const data = trimmed.slice(5).trim();
+        if (!data || data === '[DONE]') continue;
+        try {
+          candidates.push(JSON.parse(data));
+        } catch {
+          throw new McpError('bad-response', 'the MCP server sent an SSE event that is not JSON');
+        }
+      }
+    } else if (body.trim()) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        throw new McpError('bad-response', 'the MCP server sent a response that is not JSON');
+      }
+      if (Array.isArray(parsed)) candidates.push(...parsed);
+      else candidates.push(parsed);
+    }
+    for (const candidate of candidates) {
+      if (!isPlainObject(candidate)) continue;
+      if (typeof candidate['method'] === 'string') continue; // notification or server request
+      if (candidate['id'] === id) return candidate;
+    }
+    throw new McpError('bad-response', 'the MCP server response carried no answer to the request');
+  };
+
+  const session: McpSession = {
+    async request(method: string, params: unknown): Promise<unknown> {
+      const id = nextId;
+      nextId += 1;
+      const { status, contentType, body } = await post({ jsonrpc: '2.0', id, method, params });
+      if (status < 200 || status >= 300) {
+        const snippet = body.trim().slice(0, 200);
+        throw new McpError('server', `the MCP server at ${host} answered HTTP ${status}${snippet ? `: ${snippet}` : ''}`);
+      }
+      const message = extractResponse(contentType, body, id);
+      if ('error' in message && message['error'] !== undefined && message['error'] !== null) {
+        const error = message['error'];
+        const text = isPlainObject(error) && typeof error['message'] === 'string'
+          ? error['message']
+          : 'the MCP server reported an error';
+        throw new McpError('server', text.slice(0, 300));
+      }
+      return message['result'] ?? null;
+    },
+    async notify(method: string, params?: unknown): Promise<void> {
+      const payload: Record<string, unknown> = { jsonrpc: '2.0', method };
+      if (params !== undefined) payload['params'] = params;
+      const { status } = await post(payload);
+      // 202 Accepted with no body is the transport's answer to a notification;
+      // any 2xx is fine, anything else means the session is not established.
+      if (status < 200 || status >= 300) {
+        throw new McpError('server', `the MCP server at ${host} answered HTTP ${status} to a notification`);
+      }
+    },
+    close(): void {
+      closed = true;
+      controller.abort();
+    },
+  };
+
+  try {
+    await handshake(session);
+    return await run(session);
+  } catch (error) {
+    throw classify(error);
+  } finally {
+    closed = true;
+    clearTimeout(timer);
+    config.signal?.removeEventListener('abort', onAbort);
+    controller.abort();
+  }
+}
+
 async function handshake(session: McpSession): Promise<void> {
   const result = await session.request('initialize', {
     protocolVersion: MCP_PROTOCOL_VERSION,
@@ -354,7 +537,7 @@ async function handshake(session: McpSession): Promise<void> {
   if (!isPlainObject(result)) {
     throw new McpError('bad-response', 'the MCP server returned an invalid initialize result');
   }
-  session.notify('notifications/initialized');
+  await session.notify('notifications/initialized');
 }
 
 function parseAnnotations(raw: unknown): McpToolAnnotations | null {

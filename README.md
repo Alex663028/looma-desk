@@ -18,7 +18,10 @@ A local-first desktop control plane for a team of AI agents.
 - **Tool access is default-deny** — MCP servers install disabled and are granted
   per agent, per tool; destructive calls need human approval; every call lands in
   an audit log (arguments stored as hashes only); an optional OS sandbox can wrap
-  each server or plugin.
+  each server or plugin. A server can also be a remote resident node over
+  Streamable HTTP (another always-on machine on your LAN or Tailscale) under the
+  same grants and approval rules; it sees tool arguments, so only connect
+  networks you trust.
 
 Define agents, run group conversations between them, give them reusable skills,
 and control what they remember — with hard cost caps, local storage, and a full

@@ -38,8 +38,8 @@ export const zh = {
 
   // ---- mcp -------------------------------------------------------------------------
   'mcp.title': 'MCP 服务器',
-  'mcp.hint': 'MCP 服务器是外部工具进程（stdio），没有沙箱：以你的身份运行，可以读写你的文件、访问网络。' +
-    '安装后默认停用，智能体默认不能调用任何工具；只启用并授权你完全信任的程序。',
+  'mcp.hint': 'MCP 服务器可以是本地外部工具进程（stdio，没有沙箱：以你的身份运行），也可以是另一台常在线机器上的远程节点（HTTP）。' +
+    '安装后默认停用，智能体默认不能调用任何工具；远程服务器能看到工具参数，只连接你信任的网络（如局域网或 Tailscale）。',
   'mcp.count': '{n} 个已安装',
   'mcp.document': 'Manifest',
   'mcp.documentHint': '粘贴 JSON。command 必须是绝对路径；env 里写的值会原样传给服务器进程。',
@@ -104,6 +104,19 @@ export const zh = {
   'plugins.sandboxHint': '开启后该插件在操作系统沙箱里运行：读不到你的主目录，只能写工作目录。' +
     'Windows 使用 AppContainer 隔离；隔离组件缺失时会拒绝启动而不是假装隔离。',
   'mcp.removed': 'MCP 服务器已移除',
+  'mcp.transport': '传输方式',
+  'mcp.transport.stdio': '本地进程（stdio）',
+  'mcp.transport.http': '远程节点（HTTP）',
+  'mcp.httpId': '服务器 ID',
+  'mcp.httpIdHint': '小写字母开头的标识，如 home.node',
+  'mcp.httpName': '名称（可选）',
+  'mcp.httpUrl': 'MCP 端点 URL',
+  'mcp.httpUrlHint': 'Streamable HTTP 端点，如 http://192.168.1.10:8765/mcp。URL 里不要放凭据。',
+  'mcp.httpHeaders': '请求头（JSON，可选）',
+  'mcp.httpHeadersHint': '如 {"Authorization":"Bearer …"}。值按凭据保存，不会回显。',
+  'mcp.httpHeadersInvalid': '请求头必须是 JSON 对象，值都是字符串',
+  'mcp.headerCount': '{n} 个请求头',
+  'mcp.sandboxHttp': '远程节点无本地进程，沙箱不适用',
 
   // ---- tasks -----------------------------------------------------------------------
   'tasks.title': '任务板',
@@ -246,8 +259,8 @@ export const en: Record<keyof typeof zh, string> = {
   'plugins.bound': 'Now using the "{name}" plugin',
   'plugins.unbound': 'Back on the default adapter',
   'mcp.title': 'MCP servers',
-  'mcp.hint': 'An MCP server is an external process (stdio), not sandboxed: it runs as you, with your files and network. ' +
-    'Agents get no tools until granted below.',
+  'mcp.hint': 'An MCP server is either a local external process (stdio, not sandboxed: it runs as you) or a remote node on an always-on machine (HTTP). ' +
+    'Agents get no tools until granted below; a remote server sees tool arguments, so only connect networks you trust (LAN or Tailscale).',
   'mcp.count': '{n} installed',
   'mcp.document': 'Manifest',
   'mcp.documentHint': 'Paste the JSON. command must be an absolute path, and env values are passed to the server process exactly as written.',
@@ -312,6 +325,19 @@ export const en: Record<keyof typeof zh, string> = {
   'plugins.sandboxHint': 'Runs this plugin in an OS sandbox: no home directory access, writes only in its working directory. ' +
     'On Windows this uses AppContainer isolation; if the helper is missing it refuses to start instead of pretending.',
   'mcp.removed': 'MCP server removed',
+  'mcp.transport': 'Transport',
+  'mcp.transport.stdio': 'Local process (stdio)',
+  'mcp.transport.http': 'Remote node (HTTP)',
+  'mcp.httpId': 'Server ID',
+  'mcp.httpIdHint': 'A lower-case identifier, for example home.node',
+  'mcp.httpName': 'Name (optional)',
+  'mcp.httpUrl': 'MCP endpoint URL',
+  'mcp.httpUrlHint': 'Streamable HTTP endpoint, for example http://192.168.1.10:8765/mcp. Do not put credentials in the URL.',
+  'mcp.httpHeaders': 'Headers (JSON, optional)',
+  'mcp.httpHeadersHint': 'For example {"Authorization":"Bearer …"}. Values are stored as credentials and never shown back.',
+  'mcp.httpHeadersInvalid': 'Headers must be a JSON object with string values',
+  'mcp.headerCount': '{n} headers',
+  'mcp.sandboxHttp': 'Remote node: no local process to sandbox',
   'tasks.title': 'Task board',
   'tasks.hint': 'A task belongs to a conversation and can depend on others. Once dispatched a member agent runs it, or it can be blocked waiting for a person.',
   'tasks.count': '{n} tasks',

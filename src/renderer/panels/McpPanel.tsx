@@ -11,6 +11,16 @@ export interface McpCallOutcome {
   isError: boolean;
 }
 
+/** Host (and port) of an endpoint URL for display; the full URL stays in the title. */
+function hostOf(url: string | null): string {
+  if (!url) return '';
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
 function parseArgs(raw: string): Record<string, unknown> | null {
   const trimmed = raw.trim();
   if (!trimmed) return {};
@@ -56,7 +66,12 @@ export function McpPanel({
   onCall: (serverId: Identifier, tool: string, args: Record<string, unknown>) => void;
   onSetAgentTools: (agentId: Identifier, tools: ToolSet) => void;
 }): React.ReactElement {
+  const [transport, setTransport] = React.useState<'stdio' | 'http'>('stdio');
   const [document, setDocument] = React.useState('');
+  const [httpId, setHttpId] = React.useState('');
+  const [httpName, setHttpName] = React.useState('');
+  const [httpUrl, setHttpUrl] = React.useState('');
+  const [httpHeaders, setHttpHeaders] = React.useState('');
   const [installError, setInstallError] = React.useState<string | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
   const [callServerId, setCallServerId] = React.useState('');
@@ -88,17 +103,42 @@ export function McpPanel({
 
   async function submitInstall(e: React.FormEvent): Promise<void> {
     e.preventDefault();
-    const value = document.trim();
-    if (!value || submitting) return;
+    if (submitting) return;
+    let value = document.trim();
+    if (transport === 'http') {
+      const headers = parseArgs(httpHeaders);
+      if (headers === null || Object.values(headers).some((v) => typeof v !== 'string')) {
+        setInstallError(t('mcp.httpHeadersInvalid'));
+        return;
+      }
+      value = JSON.stringify({
+        id: httpId.trim(),
+        ...(httpName.trim() ? { name: httpName.trim() } : {}),
+        transport: 'http',
+        url: httpUrl.trim(),
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      });
+    }
+    if (!value) return;
     setInstallError(null);
     setSubmitting(true);
     try {
       const ok = await onInstall(value);
-      if (ok) setDocument('');
+      if (ok) {
+        setDocument('');
+        setHttpId('');
+        setHttpName('');
+        setHttpUrl('');
+        setHttpHeaders('');
+      }
     } finally {
       setSubmitting(false);
     }
   }
+
+  const installReady = transport === 'http'
+    ? httpId.trim().length > 0 && httpUrl.trim().length > 0
+    : document.trim().length > 0;
 
   function submitCall(e: React.FormEvent): void {
     e.preventDefault();
@@ -127,22 +167,62 @@ export function McpPanel({
       <Card title={t('mcp.title')} meta={<span>{t('mcp.count', { n: servers.length })}</span>}>
         <p className="hint">{t('mcp.hint')}</p>
         <form onSubmit={(e) => { void submitInstall(e); }} className="form">
-          <Field label={t('mcp.document')} hint={t('mcp.documentHint')}>
-            <textarea
-              className="input input--area input--code"
-              value={document}
-              onChange={(e) => setDocument(e.target.value)}
-              placeholder={t('mcp.documentPlaceholder')}
-              rows={6}
-              spellCheck={false}
-            />
+          <Field label={t('mcp.transport')}>
+            <select
+              className="input"
+              value={transport}
+              onChange={(e) => setTransport(e.target.value === 'http' ? 'http' : 'stdio')}
+            >
+              <option value="stdio">{t('mcp.transport.stdio')}</option>
+              <option value="http">{t('mcp.transport.http')}</option>
+            </select>
           </Field>
+          {transport === 'stdio' ? (
+            <Field label={t('mcp.document')} hint={t('mcp.documentHint')}>
+              <textarea
+                className="input input--area input--code"
+                value={document}
+                onChange={(e) => setDocument(e.target.value)}
+                placeholder={t('mcp.documentPlaceholder')}
+                rows={6}
+                spellCheck={false}
+              />
+            </Field>
+          ) : (
+            <>
+              <Field label={t('mcp.httpId')} hint={t('mcp.httpIdHint')}>
+                <input className="input mono" value={httpId} onChange={(e) => setHttpId(e.target.value)} spellCheck={false} />
+              </Field>
+              <Field label={t('mcp.httpName')}>
+                <input className="input" value={httpName} onChange={(e) => setHttpName(e.target.value)} />
+              </Field>
+              <Field label={t('mcp.httpUrl')} hint={t('mcp.httpUrlHint')}>
+                <input
+                  className="input mono"
+                  value={httpUrl}
+                  onChange={(e) => setHttpUrl(e.target.value)}
+                  placeholder="http://192.168.1.10:8765/mcp"
+                  spellCheck={false}
+                />
+              </Field>
+              <Field label={t('mcp.httpHeaders')} hint={t('mcp.httpHeadersHint')}>
+                <textarea
+                  className="input input--area input--code"
+                  value={httpHeaders}
+                  onChange={(e) => setHttpHeaders(e.target.value)}
+                  placeholder='{"Authorization":"Bearer …"}'
+                  rows={2}
+                  spellCheck={false}
+                />
+              </Field>
+            </>
+          )}
           {installError && <p className="hint hint--danger" role="alert">{installError}</p>}
           <Toolbar>
             <Button
               variant="primary"
               type="submit"
-              disabled={busy || submitting || document.trim().length === 0}
+              disabled={busy || submitting || !installReady}
             >
               {busy || submitting ? t('mcp.installing') : t('mcp.install')}
             </Button>
@@ -163,24 +243,36 @@ export function McpPanel({
                   <li className="row">
                     <div className="row__main">
                       <span className="row__name">{server.name}</span>
-                      <span className="row__sub mono" title={`${server.command} ${server.args.join(' ')}`.trim()}>
-                        {server.serverId} · {server.command}
+                      <span
+                        className="row__sub mono"
+                        title={server.transport === 'http'
+                          ? (server.url ?? '')
+                          : `${server.command} ${server.args.join(' ')}`.trim()}
+                      >
+                        {server.serverId} · {t(`mcp.transport.${server.transport}`)}
+                        {' · '}
+                        {server.transport === 'http' ? hostOf(server.url) : server.command}
                       </span>
                       <span className="row__meta">
                         {t('mcp.timeout', { n: server.timeoutMs })}
                         {envKeys.length > 0 ? ` · ${t('mcp.envCount', { n: envKeys.length })}` : ''}
+                        {server.headerKeys.length > 0 ? ` · ${t('mcp.headerCount', { n: server.headerKeys.length })}` : ''}
                         {server.commandSha256 ? ` · sha256:${server.commandSha256.slice(0, 12)}…` : ''}
                       </span>
-                      <label className="row__meta" title={t('mcp.sandboxHint')}>
-                        <input
-                          type="checkbox"
-                          disabled={busy}
-                          checked={server.sandboxed}
-                          onChange={(e) => onSetSandbox(server.serverId, e.target.checked)}
-                        />
-                        {' '}
-                        {t('mcp.sandbox')}
-                      </label>
+                      {server.transport === 'http' ? (
+                        <span className="row__meta">{t('mcp.sandboxHttp')}</span>
+                      ) : (
+                        <label className="row__meta" title={t('mcp.sandboxHint')}>
+                          <input
+                            type="checkbox"
+                            disabled={busy}
+                            checked={server.sandboxed}
+                            onChange={(e) => onSetSandbox(server.serverId, e.target.checked)}
+                          />
+                          {' '}
+                          {t('mcp.sandbox')}
+                        </label>
+                      )}
                     </div>
                     <div className="row__side">
                       <Badge tone={server.enabled ? 'active' : 'attention'}>

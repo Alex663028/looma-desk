@@ -20,7 +20,7 @@ import type { Identifier, McpCallResult, McpServerRecord, McpServerView, McpTool
 import { now } from '../util.ts';
 import { pinCommand, storedCommandPin, verifyCommandPin } from '../command-pin.ts';
 import { parseMcpManifest, McpManifestError } from './manifest.ts';
-import { callMcpTool, listMcpTools, McpError, type McpClientConfig, type McpSpawn } from './client.ts';
+import { callMcpTool, listMcpTools, McpError, type McpClientConfig, type McpFetch, type McpSpawn } from './client.ts';
 
 export { McpError } from './client.ts';
 export { McpManifestError } from './manifest.ts';
@@ -29,6 +29,8 @@ export interface McpRegistryConfig {
   clock?: () => number;
   /** injectable process launcher, for tests */
   spawn?: McpSpawn;
+  /** injectable HTTP transport, for tests */
+  fetch?: McpFetch;
   /** extra environment handed to every server, for tests */
   env?: Record<string, string | undefined>;
 }
@@ -44,10 +46,13 @@ export function mcpServerView(record: McpServerRecord): McpServerView {
   return {
     serverId: record.serverId,
     name: record.name,
+    transport: record.transport,
     command: record.command,
     args: [...record.args],
     workdir: record.workdir,
     envKeys: Object.keys(record.env).sort(),
+    url: record.url,
+    headerKeys: Object.keys(record.headers).sort(),
     commandSha256: record.commandPin?.sha256 ?? null,
     sandboxed: record.sandboxed,
     timeoutMs: record.timeoutMs,
@@ -62,6 +67,7 @@ function cloneRecord(record: McpServerRecord): McpServerRecord {
     ...record,
     args: [...record.args],
     env: { ...record.env },
+    headers: { ...record.headers },
   };
 }
 
@@ -77,11 +83,13 @@ export class McpRegistry {
   private toolCache = new Map<Identifier, McpToolInfo[]>();
   private readonly clock: () => number;
   private readonly spawnImpl: McpSpawn | undefined;
+  private readonly fetchImpl: McpFetch | undefined;
   private readonly env: Record<string, string | undefined>;
 
   constructor(config: McpRegistryConfig = {}) {
     this.clock = config.clock ?? now;
     this.spawnImpl = config.spawn;
+    this.fetchImpl = config.fetch;
     this.env = config.env ?? {};
   }
 
@@ -90,13 +98,19 @@ export class McpRegistry {
     if (this.records.has(manifest.serverId)) {
       throw new McpError('duplicate', `An MCP server with the id "${manifest.serverId}" is already installed`);
     }
+    if (manifest.transport === 'http' && typeof raw === 'object' && raw !== null
+      && (raw as Record<string, unknown>)['sandboxed'] === true) {
+      // The sandbox constrains a local process; a remote endpoint has none to
+      // constrain, and pretending otherwise would overstate the isolation.
+      throw new McpError('configuration', 'sandboxed does not apply to an http MCP server; there is no local process to sandbox');
+    }
     const ts = this.clock();
     const record: McpServerRecord = {
       ...manifest,
       enabled: false,
       installedAt: ts,
       updatedAt: ts,
-      commandPin: pinCommand(manifest.command),
+      commandPin: manifest.transport === 'http' ? null : pinCommand(manifest.command),
       sandboxed: false,
     };
     this.records.set(record.serverId, record);
@@ -137,6 +151,9 @@ export class McpRegistry {
   setSandboxed(serverId: Identifier, sandboxed: boolean): McpServerRecord {
     const record = this.records.get(serverId);
     if (!record) throw new McpError('unknown', 'Unknown MCP server');
+    if (sandboxed && record.transport === 'http') {
+      throw new McpError('configuration', 'sandboxed does not apply to an http MCP server; there is no local process to sandbox');
+    }
     const next: McpServerRecord = { ...record, sandboxed, updatedAt: this.clock() };
     this.records.set(serverId, next);
     this.toolCache.delete(serverId);
@@ -213,10 +230,12 @@ export class McpRegistry {
       const updatedAt = typeof candidate.updatedAt === 'number' ? candidate.updatedAt : installedAt;
       // A row from before pinning has no hash; pin what is there now rather than
       // refusing every pre-existing server on upgrade. From here on, changes refuse.
-      const commandPin = storedCommandPin(candidate.commandPin) ?? pinCommand(manifest.command);
+      const commandPin = manifest.transport === 'http'
+        ? null
+        : storedCommandPin(candidate.commandPin) ?? pinCommand(manifest.command);
       this.records.set(manifest.serverId, {
         ...manifest, enabled, installedAt, updatedAt, commandPin,
-        sandboxed: candidate.sandboxed === true,
+        sandboxed: manifest.transport !== 'http' && candidate.sandboxed === true,
       });
       restored += 1;
     }
@@ -242,7 +261,7 @@ export class McpRegistry {
     const record = this.records.get(serverId);
     if (!record) throw new McpError('unknown', 'Unknown MCP server');
     if (!record.enabled) throw new McpError('disabled', 'That MCP server is disabled; enable it first');
-    return { ...record };
+    return cloneRecord(record);
   }
 
   private async run<T>(
@@ -256,7 +275,7 @@ export class McpRegistry {
     // kills the session instead of leaving a side effect running to timeout.
     if (signal?.aborted) throw new McpError('cancelled', 'the MCP session was stopped');
     const record = this.records.get(serverId);
-    if (record) {
+    if (record && record.transport !== 'http') {
       const verdict = verifyCommandPin(record.command, record.commandPin);
       if (verdict === 'changed' || verdict === 'missing') {
         this.toolCache.delete(serverId);
@@ -278,6 +297,7 @@ export class McpRegistry {
     try {
       const config: McpClientConfig = {
         ...(this.spawnImpl ? { spawn: this.spawnImpl } : {}),
+        ...(this.fetchImpl ? { fetch: this.fetchImpl } : {}),
         env: this.env,
         signal: controller.signal,
       };

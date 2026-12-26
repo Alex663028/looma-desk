@@ -1,4 +1,4 @@
-// MCP manifest env values at rest.
+// MCP manifest env and header values at rest.
 //
 // A manifest env routinely holds an API key. It used to sit in the SQLite row as
 // plaintext, readable by anything that could read the database file, while the
@@ -14,15 +14,18 @@ import type { McpServerRecord } from '../contracts/domain.ts';
 import type { CredentialStore } from '../core/models/types.ts';
 
 const REF_PREFIX = 'mcp-env:';
+const HEADER_REF_PREFIX = 'mcp-header:';
 
 export function mcpEnvRef(serverId: string, key: string): string {
   return `${REF_PREFIX}${serverId}:${key}`;
 }
 
-/** The row shape written to SQLite: env names only, values in the credential store. */
-export interface StoredMcpServerRecord extends Omit<McpServerRecord, 'env'> {
+/** The row shape written to SQLite: secret names only, values in the credential store. */
+export interface StoredMcpServerRecord extends Omit<McpServerRecord, 'env' | 'headers'> {
   env: Record<string, string>;
   envKeys?: string[];
+  headers: Record<string, string>;
+  headerKeys?: string[];
 }
 
 /**
@@ -44,10 +47,20 @@ export function sealMcpEnv(
       // that trims and refuses empty secrets.
       credentials.set(ref, JSON.stringify(record.env[key] ?? ''));
     }
-    return { ...record, env: {}, envKeys };
+    // Header values (an Authorization token for a remote node) are credentials
+    // of exactly the same kind, so they seal under their own ref prefix.
+    const headerKeys = Object.keys(record.headers).sort();
+    for (const key of headerKeys) {
+      const ref = `${HEADER_REF_PREFIX}${record.serverId}:${key}`;
+      live.add(ref);
+      credentials.set(ref, JSON.stringify(record.headers[key] ?? ''));
+    }
+    return { ...record, env: {}, envKeys, headers: {}, headerKeys };
   });
   for (const ref of credentials.list()) {
-    if (ref.startsWith(REF_PREFIX) && !live.has(ref)) credentials.remove(ref);
+    if ((ref.startsWith(REF_PREFIX) || ref.startsWith(HEADER_REF_PREFIX)) && !live.has(ref)) {
+      credentials.remove(ref);
+    }
   }
   return stored;
 }
@@ -64,22 +77,41 @@ export function unsealMcpEnv(
   log: (step: string, detail?: string) => void,
 ): McpServerRecord[] {
   return rows.map((row) => {
-    if (!row.envKeys || row.envKeys.length === 0) return row;
-    const env: Record<string, string> = { ...(row.env ?? {}) };
-    for (const key of row.envKeys) {
-      const sealed = credentials.get(mcpEnvRef(row.serverId, key));
-      if (sealed === null) {
-        log('mcp env missing', `${row.serverId}: ${key} is not in the credential store`);
-        continue;
-      }
-      try {
-        const value: unknown = JSON.parse(sealed);
-        env[key] = typeof value === 'string' ? value : sealed;
-      } catch {
-        env[key] = sealed;
-      }
+    const hasEnvKeys = Boolean(row.envKeys && row.envKeys.length > 0);
+    const hasHeaderKeys = Boolean(row.headerKeys && row.headerKeys.length > 0);
+    if (!hasEnvKeys && !hasHeaderKeys) {
+      // Legacy rows predate the http transport; give them the fields restore
+      // revalidation expects instead of failing on a missing headers object.
+      return { ...row, headers: row.headers ?? {} };
     }
-    const { envKeys: _envKeys, ...rest } = row;
-    return { ...rest, env };
+    const unseal = (
+      keys: string[] | undefined,
+      current: Record<string, string> | undefined,
+      refFor: (key: string) => string,
+      kind: string,
+    ): Record<string, string> => {
+      const out: Record<string, string> = { ...(current ?? {}) };
+      for (const key of keys ?? []) {
+        const sealed = credentials.get(refFor(key));
+        if (sealed === null) {
+          log(`mcp ${kind} missing`, `${row.serverId}: ${key} is not in the credential store`);
+          continue;
+        }
+        try {
+          const value: unknown = JSON.parse(sealed);
+          out[key] = typeof value === 'string' ? value : sealed;
+        } catch {
+          out[key] = sealed;
+        }
+      }
+      return out;
+    };
+    const env = unseal(row.envKeys, row.env, (key) => mcpEnvRef(row.serverId, key), 'env');
+    const headers = unseal(
+      row.headerKeys, row.headers,
+      (key) => `${HEADER_REF_PREFIX}${row.serverId}:${key}`, 'header',
+    );
+    const { envKeys: _envKeys, headerKeys: _headerKeys, ...rest } = row;
+    return { ...rest, env, headers };
   });
 }

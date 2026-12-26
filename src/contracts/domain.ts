@@ -593,26 +593,35 @@ export interface PluginBinding {
 }
 
 // ---------------------------------------------------------------------------
-// MCP servers (Model Context Protocol, stdio transport)
+// MCP servers (Model Context Protocol, stdio or Streamable HTTP transport)
 // ---------------------------------------------------------------------------
 
 /**
  * The validated shape of an MCP server declaration.
  *
- * A server is a separate process speaking JSON-RPC over stdin/stdout. The manifest
- * names the executable, its arguments, the environment it receives and the ceiling
- * on how long one request may take; parsing decides it, the registry owns it.
+ * A server either is a separate process speaking JSON-RPC over stdin/stdout, or a
+ * remote endpoint speaking Streamable HTTP (a resident node on another always-on
+ * machine). The manifest names exactly one of those, plus the ceiling on how long
+ * one request may take; parsing decides it, the registry owns it. Records stored
+ * before the HTTP transport existed carry no `transport` and read as stdio.
  */
+export type McpTransport = 'stdio' | 'http';
+
 export interface McpServerManifestFields {
   serverId: Identifier;
   name: string;
-  /** absolute path of the executable; a bare name would depend on PATH order */
+  transport: McpTransport;
+  /** absolute path of the executable (stdio); empty for http */
   command: string;
   args: string[];
   /** absolute working directory, or null for a private temporary directory */
   workdir: string | null;
-  /** extra environment variables handed to the server */
+  /** extra environment variables handed to the server (stdio) */
   env: Record<string, string>;
+  /** Streamable HTTP endpoint (http); null for stdio */
+  url: string | null;
+  /** extra request headers (http); values are credentials, like env values */
+  headers: Record<string, string>;
   timeoutMs: number;
 }
 
@@ -636,10 +645,15 @@ export interface McpServerRecord extends McpServerManifestFields {
 export interface McpServerView {
   serverId: Identifier;
   name: string;
+  transport: McpTransport;
   command: string;
   args: string[];
   workdir: string | null;
   envKeys: string[];
+  /** endpoint for http servers (never carries credentials; userinfo is refused) */
+  url: string | null;
+  /** header names only, never values, exactly like envKeys */
+  headerKeys: string[];
   /** SHA-256 of the approved executable, so the pane can show what was pinned. */
   commandSha256: string | null;
   sandboxed: boolean;
