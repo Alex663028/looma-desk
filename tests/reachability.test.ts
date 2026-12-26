@@ -90,7 +90,11 @@ test('desktop wiring: rail, keyboard and palette all cross the central navigatio
 
   const navigate = app.match(/const navigate = React\.useCallback\([\s\S]*?\n  \}, \[\]\);/)?.[0] ?? '';
   assert.match(navigate, /paneEntryLoads\(paneRef\.current, next\)/, 'the ref guard decides whether to load');
-  assert.match(navigate, /setPane\(next\);\n    for \(const load of loads\)/, 'effects run after the render update, outside an updater');
+  assert.match(
+    navigate,
+    /setPane\(next\);\n    setOpenPanes\(\(open\) => \(open\.includes\(next\) \? open : \[\.\.\.open, next\]\)\);\n    for \(const load of loads\)/,
+    'effects run after the render update, outside an updater',
+  );
   assert.doesNotMatch(app, /setPane\(\([^)]*\)\s*=>/, 'StrictMode cannot replay load side effects from an updater');
 });
 
