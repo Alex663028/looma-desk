@@ -1,5 +1,6 @@
 import React from 'react';
 import { parseMarkdown, type Block, type Inline } from '../view-model/markdown.ts';
+import { t } from '../view-model/i18n.ts';
 
 // Renders the parsed Markdown model as React elements. No HTML strings and no
 // dangerouslySetInnerHTML: every node is created here, so model output can never
@@ -37,11 +38,19 @@ function renderBlock(block: Block, key: number): React.ReactNode {
     case 'paragraph':
       return <p key={key} className="md__p">{renderInline(block.spans)}</p>;
     case 'code':
+      return <CodeBlock key={key} language={block.language} text={block.text} />;
+    case 'table':
       return (
-        <pre key={key} className="md__code">
-          {block.language ? <span className="md__lang">{block.language}</span> : null}
-          <code>{block.text}</code>
-        </pre>
+        <div key={key} className="md__tablewrap">
+          <table className="md__table">
+            <thead><tr>{block.head.map((c, j) => <th key={j}>{renderInline(c)}</th>)}</tr></thead>
+            <tbody>
+              {block.rows.map((row, i) => (
+                <tr key={i}>{row.map((c, j) => <td key={j}>{renderInline(c)}</td>)}</tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       );
     case 'list':
       return block.ordered
@@ -54,6 +63,32 @@ function renderBlock(block: Block, key: number): React.ReactNode {
     default:
       return null;
   }
+}
+
+/** Code block with language label and a copy button — the two things every
+ *  coding-tool transcript offers and this one lacked. */
+function CodeBlock({ language, text }: { language: string; text: string }): React.ReactElement {
+  const [copied, setCopied] = React.useState(false);
+  return (
+    <pre className="md__code">
+      <span className="md__codebar">
+        {language ? <span className="md__lang">{language}</span> : <span />}
+        <button
+          type="button"
+          className="md__copy"
+          onClick={() => {
+            void navigator.clipboard.writeText(text).then(() => {
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1500);
+            }).catch(() => undefined);
+          }}
+        >
+          {copied ? t('common.copied') : t('groups.copyCode')}
+        </button>
+      </span>
+      <code>{text}</code>
+    </pre>
+  );
 }
 
 /**

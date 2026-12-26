@@ -19,6 +19,11 @@ export interface GroupTimelineProps {
   copied: Identifier | null;
   confirmGate: ConfirmGate;
   live: { agentId: Identifier; text: string } | null;
+  /** names of members mid-turn in this conversation */
+  workingNames: string[];
+  /** tool calls waiting for human approval right now */
+  pendingApprovals: number;
+  onSuggest: (text: string) => void;
   onCopy: (m: Message) => void;
   onQuote: (m: Message) => void;
   onRetry: (m: Message) => void;
@@ -49,6 +54,9 @@ export function GroupTimeline({
   copied,
   confirmGate,
   live,
+  workingNames,
+  pendingApprovals,
+  onSuggest,
   onCopy,
   onQuote,
   onRetry,
@@ -68,13 +76,67 @@ export function GroupTimeline({
   }, [messages]);
   const stopKey = `stop:${group.id}`;
 
+  // Stick-to-bottom: follow streaming output only while the reader is already
+  // near the bottom. Scrolling up to re-read must never be fought by the stream.
+  const wrapRef = React.useRef<HTMLDivElement | null>(null);
+  const [atBottom, setAtBottom] = React.useState(true);
+  const [unseen, setUnseen] = React.useState(false);
+  const scroller = (): HTMLElement | null => {
+    let el: HTMLElement | null = wrapRef.current;
+    while (el) {
+      const style = getComputedStyle(el);
+      if (/(auto|scroll)/.test(style.overflowY) && el.scrollHeight > el.clientHeight) return el;
+      el = el.parentElement;
+    }
+    return document.scrollingElement as HTMLElement | null;
+  };
+  const scrollToBottom = React.useCallback((smooth = true) => {
+    const el = scroller();
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+    setUnseen(false);
+  }, []);
+  React.useEffect(() => {
+    const el = scroller();
+    if (!el) return undefined;
+    const onScroll = (): void => {
+      const near = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+      setAtBottom(near);
+      if (near) setUnseen(false);
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => el.removeEventListener('scroll', onScroll);
+  }, [group.id]);
+  const lastMessageId = messages[messages.length - 1]?.id;
+  React.useEffect(() => { scrollToBottom(false); }, [group.id, scrollToBottom]);
+  React.useEffect(() => {
+    if (atBottom) scrollToBottom(false);
+    else if (lastMessageId) setUnseen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastMessageId, live?.text]);
+
   return (
-    <>
+    <div className="timeline-wrap" ref={wrapRef}>
+      {pendingApprovals > 0 && (
+        <p className="hint hint--attention timeline__approval" role="status">
+          {t('groups.approvalWaiting', { n: pendingApprovals })}
+        </p>
+      )}
       {visible.length === 0 ? (
-        <EmptyState
-          title={filter ? t('groups.noMatch') : t('groups.noMessages')}
-          hint={filter ? t('groups.noMatchHint') : t('groups.noMessagesHint')}
-        />
+        <>
+          <EmptyState
+            title={filter ? t('groups.noMatch') : t('groups.noMessages')}
+            hint={filter ? t('groups.noMatchHint') : t('groups.noMessagesHint')}
+          />
+          {!filter && (
+            <div className="suggest-row">
+              {[t('groups.suggest1'), t('groups.suggest2'), t('groups.suggest3')].map((text) => (
+                <button key={text} type="button" className="suggest-chip" onClick={() => onSuggest(text)}>
+                  {text}
+                </button>
+              ))}
+            </div>
+          )}
+        </>
       ) : (
         <ol className="timeline">
           {visible.map((m) => {
@@ -87,6 +149,13 @@ export function GroupTimeline({
               isLatestAgent,
               canRetry,
             });
+            const prev = originalIndex > 0 ? messages[originalIndex - 1] : undefined;
+            const sameAuthor = prev !== undefined
+              && prev.author.kind === m.author.kind
+              && (m.author.kind !== 'agent'
+                || (prev.author.kind === 'agent' && prev.author.agentId === m.author.agentId))
+              && m.kind === 'text' && prev.kind === 'text'
+              && m.createdAt - prev.createdAt < 5 * 60 * 1000;
             const author = m.author.kind === 'human'
               ? t('groups.you')
               : m.author.kind === 'agent'
@@ -95,10 +164,15 @@ export function GroupTimeline({
             return (
               <li
                 key={m.id}
-                className={`msg msg--${m.author.kind} msg--${m.kind}${startsTurn ? ' msg--turn-start' : ''}`}
+                className={`msg msg--${m.author.kind} msg--${m.kind}${startsTurn ? ' msg--turn-start' : ''}${sameAuthor ? ' msg--continued' : ''}`}
               >
                 <div className="msg__head">
-                  <span className="msg__author">{author}</span>
+                  {!sameAuthor && (
+                    <span className={`msg__avatar msg__avatar--${m.author.kind}`} aria-hidden="true">
+                      {author.slice(0, 1).toUpperCase()}
+                    </span>
+                  )}
+                  {!sameAuthor && <span className="msg__author">{author}</span>}
                   <span className="msg__time">{formatRelativeTime(m.createdAt, now)}</span>
                   {m.usage && (
                     <span className="msg__usage">
@@ -133,13 +207,31 @@ export function GroupTimeline({
                 </div>
                 <div className="msg__body">
                   {m.kind === 'tool-call' || m.kind === 'tool-result'
-                    ? <pre className="msg__toolpre">{m.body}</pre>
+                    ? (m.body.length > 320 || m.body.split('\n').length > 8
+                      ? (
+                        <details className="msg__tool">
+                          <summary>
+                            {t('groups.toolExpand')} · {m.body.split('\n')[0]!.slice(0, 90)}
+                          </summary>
+                          <pre className="msg__toolpre">{m.body}</pre>
+                        </details>
+                      )
+                      : <pre className="msg__toolpre">{m.body}</pre>)
                     : <Markdown source={m.body} />}
                 </div>
               </li>
             );
           })}
         </ol>
+      )}
+      {busy && !live && workingNames.length > 0 && (
+        <div className="msg msg--agent msg--live typing" aria-live="polite">
+          <span className="msg__avatar msg__avatar--agent" aria-hidden="true">
+            {workingNames[0]!.slice(0, 1).toUpperCase()}
+          </span>
+          <span>{t('groups.typing', { names: workingNames.join(', ') })}</span>
+          <span className="typing__dots" aria-hidden="true"><i /><i /><i /></span>
+        </div>
       )}
       {live && (
         <div className="msg msg--agent msg--text msg--live" aria-live="polite">
@@ -152,6 +244,11 @@ export function GroupTimeline({
           </div>
         </div>
       )}
-    </>
+      {!atBottom && (
+        <button type="button" className="back-to-bottom" onClick={() => scrollToBottom()}>
+          {unseen ? t('groups.newMessages') : t('groups.backToBottom')} ↓
+        </button>
+      )}
+    </div>
   );
 }

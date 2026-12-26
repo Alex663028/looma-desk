@@ -22,7 +22,8 @@ export type Block =
   | { kind: 'code'; language: string; text: string }
   | { kind: 'list'; ordered: boolean; items: Inline[][] }
   | { kind: 'quote'; spans: Inline[] }
-  | { kind: 'rule' };
+  | { kind: 'rule' }
+  | { kind: 'table'; head: Inline[][]; rows: Inline[][][] };
 
 const SAFE_SCHEMES = ['http://', 'https://', 'mailto:'];
 
@@ -173,6 +174,24 @@ export function parseMarkdown(source: string): Block[] {
       continue;
     }
 
+    // Table: header row, --- separator row, then body rows. Models emit these
+    // constantly; rendering them as a paragraph of pipes is unreadable.
+    if (line.includes('|') && index + 1 < lines.length
+      && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[index + 1]!)
+      && lines[index + 1]!.includes('-')) {
+      const cells = (row: string): Inline[][] => row.trim().replace(/^\||\|$/g, '')
+        .split('|').map((c) => parseInline(c.trim()));
+      const head = cells(line);
+      index += 2;
+      const rows: Inline[][][] = [];
+      while (index < lines.length && lines[index]!.includes('|') && lines[index]!.trim() !== '') {
+        rows.push(cells(lines[index]!));
+        index += 1;
+      }
+      blocks.push({ kind: 'table', head, rows });
+      continue;
+    }
+
     // Paragraph: consecutive non-blank lines that are not another block start.
     const paragraph: string[] = [];
     while (index < lines.length) {
@@ -183,6 +202,8 @@ export function parseMarkdown(source: string): Block[] {
       if (/^\s*>\s?/.test(current)) break;
       if (/^\s*([-*_])\1{2,}\s*$/.test(current)) break;
       if (bullet.test(current) || ordered.test(current)) break;
+      if (current.includes('|') && index + 1 < lines.length
+        && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[index + 1]!)) break;
       paragraph.push(current);
       index += 1;
     }
@@ -203,6 +224,8 @@ export function blockText(block: Block): string {
     case 'code': return block.text;
     case 'list': return block.items.map((item) => item.map((s) => s.text).join('')).join('\n');
     case 'rule': return '';
+    case 'table': return [block.head, ...block.rows]
+      .map((row) => row.map((c) => c.map((x) => x.text).join('')).join(' | ')).join('\n');
     default: return block.spans.map((s) => s.text).join('');
   }
 }

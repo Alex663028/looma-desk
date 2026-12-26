@@ -20,6 +20,7 @@ import { GroupListCard } from './group/GroupListCard.tsx';
 import { GroupSettingsForm } from './group/GroupSettingsForm.tsx';
 import { GroupTimeline } from './group/GroupTimeline.tsx';
 import { GroupComposer } from './group/GroupComposer.tsx';
+import { browserStorage } from '../view-model/browser-storage.ts';
 
 const ZERO_USAGE: UsageEntry = { tokensIn: 0, tokensOut: 0, cost: 0 };
 
@@ -35,6 +36,7 @@ export function GroupPanel({
   busy,
   activeAgentIds,
   live,
+  pendingApprovals,
   onSelect,
   onRunRound,
   onStopRound,
@@ -56,6 +58,7 @@ export function GroupPanel({
   activeAgentIds: Identifier[];
   /** answer text being streamed for the selected conversation, if any */
   live: { agentId: Identifier; text: string } | null;
+  pendingApprovals: number;
   onSelect: (id: Identifier) => void;
   onRunRound: (groupId: Identifier, eventId: string, body: string) => Promise<RoundOutcome>;
   /** cancels the round that is running; resolves once the host accepted the request */
@@ -73,7 +76,38 @@ export function GroupPanel({
 }): React.ReactElement {
   // Drafts are per conversation too: switching groups while typing must not move
   // the unfinished message into another transcript.
-  const [composerByGroup, setComposerByGroup] = React.useState<Record<Identifier, ComposerState>>({});
+  const [composerByGroup, setComposerByGroup] = React.useState<Record<Identifier, ComposerState>>(() => {
+    // Drafts survive a reload too, not just a group switch.
+    try {
+      const raw = browserStorage()?.getItem('looma-drafts');
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as Record<string, string>;
+      return Object.fromEntries(Object.entries(parsed)
+        .filter(([, text]) => typeof text === 'string' && text.length > 0)
+        .map(([id, text]) => [id, { ...EMPTY_COMPOSER, text }]));
+    } catch { return {}; }
+  });
+  React.useEffect(() => {
+    try {
+      const drafts = Object.fromEntries(Object.entries(composerByGroup)
+        .filter(([, c]) => c.text.length > 0).map(([id, c]) => [id, c.text]));
+      browserStorage()?.setItem('looma-drafts', JSON.stringify(drafts));
+    } catch { /* storage is best-effort */ }
+  }, [composerByGroup]);
+
+  // '/' focuses the composer from anywhere in the pane (unless already typing).
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+      if (target?.isContentEditable) return;
+      e.preventDefault();
+      document.getElementById('looma-composer')?.focus();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const [copied, setCopied] = React.useState<Identifier | null>(null);
   const [filter, setFilter] = React.useState('');
   // One armed control at a time: stopping is agreed by pressing twice, so a stray
@@ -336,6 +370,12 @@ export function GroupPanel({
                 copied={copied}
                 confirmGate={confirmGate}
                 live={live}
+                workingNames={workingNames}
+                pendingApprovals={pendingApprovals}
+                onSuggest={(text) => {
+                  setComposerFor(group.id, (c) => updateText(c, text));
+                  document.getElementById('looma-composer')?.focus();
+                }}
                 onCopy={(m) => { void copyMessage(m); }}
                 onQuote={quote}
                 onRetry={(m) => { void retry(m); }}
@@ -373,6 +413,9 @@ export function GroupPanel({
           budgetError={budgetError}
           budgetSaving={budgetSaving}
           busy={busy}
+          memberNames={(group?.members ?? []).map((m) => names[m.agentId] ?? 'Agent')}
+          stopArmed={group !== null && confirmGate.key === `stop:${group.id}`}
+          onStop={() => { void stop(); }}
           onTextChange={(text) => {
             if (group) setComposerFor(group.id, (current) => updateText(current, text));
           }}

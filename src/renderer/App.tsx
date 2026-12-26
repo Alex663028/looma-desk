@@ -615,6 +615,7 @@ export function App(): React.ReactElement {
               busy={state.roundBusy || state.busy}
               activeAgentIds={state.activeAgentIds}
               live={selectSelectedLive(state)}
+              pendingApprovals={state.mcpApprovals.length}
               onSelect={(id) => { void store.selectGroup(id); }}
               onRunRound={(gid, eid, body) => store.runRound(gid, eid, body)}
               onStopRound={(gid) => store.stopRound(gid)}

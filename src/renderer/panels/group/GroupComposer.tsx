@@ -18,8 +18,12 @@ export interface GroupComposerProps {
   budgetError: string | null;
   budgetSaving: boolean;
   busy: boolean;
+  /** member display names, for @mention completion */
+  memberNames: string[];
+  stopArmed: boolean;
   onTextChange: (text: string) => void;
   onSend: () => void;
+  onStop: () => void;
   onOpenBudget: () => void;
   onSaveBudget: () => void;
   onCloseBudget: () => void;
@@ -37,13 +41,62 @@ export function GroupComposer({
   budgetError,
   budgetSaving,
   busy,
+  memberNames,
+  stopArmed,
   onTextChange,
   onSend,
+  onStop,
   onOpenBudget,
   onSaveBudget,
   onCloseBudget,
   onBudgetDraftChange,
 }: GroupComposerProps): React.ReactElement {
+  const areaRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const [mention, setMention] = React.useState<{ start: number; query: string; index: number } | null>(null);
+
+  // Auto-grow with content (capped), like every coding-tool composer; a fixed
+  // three-row box hides long prompts exactly when they matter.
+  React.useEffect(() => {
+    const el = areaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [composer.text, group?.id]);
+
+  // Focus the composer when switching conversations so typing just works.
+  React.useEffect(() => {
+    if (group) areaRef.current?.focus();
+  }, [group?.id]);
+
+  const mentionMatches = mention
+    ? memberNames.filter((n) => n.toLowerCase().includes(mention.query.toLowerCase())).slice(0, 6)
+    : [];
+
+  function refreshMention(text: string, caret: number): void {
+    const before = text.slice(0, caret);
+    const match = /(?:^|\s)@([^\s@]*)$/.exec(before);
+    if (match && memberNames.length > 0) {
+      setMention({ start: caret - match[1]!.length - 1, query: match[1]!, index: 0 });
+    } else {
+      setMention(null);
+    }
+  }
+
+  function pickMention(name: string): void {
+    if (!mention) return;
+    const caret = areaRef.current?.selectionStart ?? composer.text.length;
+    const next = `${composer.text.slice(0, mention.start)}@${name} ${composer.text.slice(caret)}`;
+    onTextChange(next);
+    setMention(null);
+    requestAnimationFrame(() => {
+      const el = areaRef.current;
+      if (!el) return;
+      el.focus();
+      const pos = mention.start + name.length + 2;
+      el.setSelectionRange(pos, pos);
+    });
+  }
+
   return (
     <div className="composer">
       <div className="composer__meta">
@@ -84,20 +137,82 @@ export function GroupComposer({
           </Button>
         )}
       </div>
-      <textarea
-        className="input input--area"
-        value={composer.text}
-        placeholder={group ? t('groups.composerPlaceholder') : t('groups.composerDisabled')}
-        rows={3}
-        disabled={!group || !affordances.canSend}
-        onChange={(e) => onTextChange(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey) {
-            e.preventDefault();
-            onSend();
-          }
-        }}
-      />
+      <div className="composer__box">
+        {mention && mentionMatches.length > 0 && (
+          <div className="mention-pop" role="listbox" aria-label={t('groups.mentionHint')}>
+            {mentionMatches.map((name, i) => (
+              <button
+                key={name}
+                type="button"
+                role="option"
+                aria-selected={i === mention.index}
+                className={`mention-pop__item${i === mention.index ? ' mention-pop__item--active' : ''}`}
+                onMouseDown={(e) => { e.preventDefault(); pickMention(name); }}
+              >
+                <span className="msg__avatar" aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>
+                @{name}
+              </button>
+            ))}
+          </div>
+        )}
+        <textarea
+          id="looma-composer"
+          ref={areaRef}
+          className="input input--area composer__area"
+          value={composer.text}
+          placeholder={group ? t('groups.composerPlaceholder') : t('groups.composerDisabled')}
+          rows={2}
+          disabled={!group || !affordances.canSend}
+          onChange={(e) => {
+            onTextChange(e.target.value);
+            refreshMention(e.target.value, e.target.selectionStart ?? e.target.value.length);
+          }}
+          onKeyDown={(e) => {
+            // IME composition (Chinese/Japanese/Korean input) uses Enter to
+            // confirm a candidate; sending then would fire half-typed text.
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (mention && mentionMatches.length > 0) {
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                const delta = e.key === 'ArrowDown' ? 1 : -1;
+                setMention({
+                  ...mention,
+                  index: (mention.index + delta + mentionMatches.length) % mentionMatches.length,
+                });
+                return;
+              }
+              if (e.key === 'Enter' || e.key === 'Tab') {
+                e.preventDefault();
+                pickMention(mentionMatches[mention.index]!);
+                return;
+              }
+              if (e.key === 'Escape') { setMention(null); return; }
+            }
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              onSend();
+            } else if (e.key === 'Escape' && busy) {
+              onStop();
+            }
+          }}
+        />
+        <div className="composer__bar">
+          <span className="composer__hint">{t('groups.composerHint')}</span>
+          {busy ? (
+            <Button variant="danger" onClick={onStop}>
+              {stopArmed ? t('groups.stopConfirm') : t('common.stop')}
+            </Button>
+          ) : (
+            <Button
+              variant="primary"
+              disabled={!group || !canSend(composer) || !affordances.canSend}
+              onClick={onSend}
+            >
+              {composer.status === 'sending' ? t('common.sending') : t('common.send')}
+            </Button>
+          )}
+        </div>
+      </div>
       {budgetOpen && group && (
         <form
           className="form form--inline"
@@ -158,13 +273,6 @@ export function GroupComposer({
         </form>
       )}
       <div className="composer__side">
-        <Button
-          variant="primary"
-          disabled={!group || !canSend(composer) || busy || !affordances.canSend}
-          onClick={onSend}
-        >
-          {composer.status === 'sending' ? t('common.sending') : t('common.send')}
-        </Button>
         {composer.status === 'failed' && (
           <p className="hint hint--danger">
             {t('common.no')}: {composer.error}. {t('groups.noMessagesHint')}
