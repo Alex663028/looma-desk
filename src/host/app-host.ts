@@ -62,11 +62,13 @@ import type { McpToolRoute } from './host-tools.ts';
 import { runTask as runHostTask, type TaskRunResult } from './host-tasks.ts';
 import type {
   HostConfig, HostPresentationConfig, HostServiceConfig, HostSnapshot, HostStorageConfig, RemoteController,
+  DesktopController,
 } from './host-config.ts';
 
 // Re-exported so existing importers keep working after the type move.
 export type {
   HostConfig, HostPresentationConfig, HostServiceConfig, HostSnapshot, HostStorageConfig, RemoteController,
+  DesktopController,
 };
 
 // Re-exported so existing importers (`import { HostError } from '../app-host.ts'`)
@@ -156,6 +158,8 @@ export class AppHost {
    */
   private agentTurns = new Map<Identifier, number>();
   remoteController: RemoteController | null = null;
+  /** the desktop window, or null in a browser tab or a headless run; see host-config.ts */
+  desktopController: DesktopController | null = null;
   clock: () => number;
   appName: string;
   appVersion: string;

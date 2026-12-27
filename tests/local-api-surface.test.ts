@@ -162,10 +162,14 @@ test('web: the allow-list covers every channel the renderer actually calls', () 
     IPC_CHANNELS.appInfo, IPC_CHANNELS.agentList, IPC_CHANNELS.groupList,
     IPC_CHANNELS.remoteStatus, IPC_CHANNELS.remoteStart, IPC_CHANNELS.remotePairingQr,
     IPC_CHANNELS.toolchainStatus, IPC_CHANNELS.backupExport,
+    // The rail menu's reload / zoom / full-screen / quit items; its boundaries are
+    // asserted in tests/desktop-window-channel.test.ts.
+    IPC_CHANNELS.desktopWindow,
   ]) {
     assert.equal(LOCAL_API_CHANNELS.has(channel), true, `${channel} must stay reachable`);
   }
-  // desktop:* channels are Electron-only and have no host dispatch.
+  // The old desktop:* names never were contract channels: they only existed as
+  // ipcMain handlers nothing could call. desktop.window above is the one that is.
   assert.equal(LOCAL_API_CHANNELS.has('looma:desktop.remote-start'), false);
 });
 

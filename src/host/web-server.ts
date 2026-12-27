@@ -52,8 +52,10 @@ const MIME: Record<string, string> = {
  * reachable by any local process, which meant anything on the machine could bring up
  * a 0.0.0.0 listener and take a pairing code.
  *
- * `desktop:*` window-chrome channels are absent because they are Electron-only by
- * construction — they are not in IPC_CHANNELS and have no host dispatch.
+ * The old `looma:desktop.*` names (remote-start, pairing-qr, remote-stop) are not
+ * contract channels: they only ever existed as `ipcMain` handlers that nothing could
+ * call. The one `desktop:*` channel the contract does define, `desktop.window`, is
+ * listed below.
  */
 export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
   IPC_CHANNELS.appInfo,
@@ -193,6 +195,13 @@ export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
   IPC_CHANNELS.updateDownload,
   IPC_CHANNELS.updateInstall,
   IPC_CHANNELS.updateSetAutoCheck,
+  // Window chrome for the app menu behind the rail's menu button (the replacement
+  // for the native File/Edit/View/Window bar): reload, zoom, full screen, DevTools,
+  // minimize, close, quit. The renderer is a client of this API like every other
+  // action, so excluding it would make every one of those menu items fail. It stays
+  // off the remote gateway capability table (secure-gateway.ts): a paired phone
+  // must never reload, close or quit this window. Quit needs `{ confirm: true }`.
+  IPC_CHANNELS.desktopWindow,
 ]);
 
 /**

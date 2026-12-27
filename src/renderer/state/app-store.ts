@@ -31,6 +31,7 @@ import { tasksActions, type TasksActions } from './slices/tasks-slice.ts';
 import { memoryActions, type MemoryActions } from './slices/memory-slice.ts';
 import { remoteActions, type RemoteActions } from './slices/remote-slice.ts';
 import { updateActions, type UpdateActions } from './slices/update-slice.ts';
+import { desktopActions, type DesktopActions } from './slices/desktop-slice.ts';
 
 export type {
   AppState,
@@ -53,7 +54,8 @@ export interface AppStore extends
   TasksActions,
   MemoryActions,
   RemoteActions,
-  UpdateActions {}
+  UpdateActions,
+  DesktopActions {}
 
 // The renderer only ever talks to the host through a single Invoker. The desktop
 // window and a browser tab both use the host's loopback HTTP endpoint; the host
@@ -247,4 +249,5 @@ Object.assign(
   memoryActions,
   remoteActions,
   updateActions,
+  desktopActions,
 );

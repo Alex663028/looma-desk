@@ -3,7 +3,7 @@
 // The main process is compiled to CommonJS (see tsconfig.electron.json), which is
 // the loader Electron fully supports for process APIs. Under CommonJS the API comes
 // from the plain `electron` specifier; the `electron/main` subpath is ESM-only.
-import { app, BrowserWindow, net, shell, dialog } from 'electron';
+import { app, BrowserWindow, Menu, net, shell, dialog } from 'electron';
 import type { Tray } from 'electron';
 import { dirname, join } from 'node:path';
 import { mkdirSync, existsSync, writeFileSync } from 'node:fs';
@@ -11,6 +11,7 @@ import { AppHost, type RemoteController } from '../host/app-host.ts';
 import { WebServer } from '../host/web-server.ts';
 import type { SecureGateway } from '../host/secure-gateway.ts';
 import { createRemoteController } from './remote-controller.ts';
+import { attachWindowShortcutsTo, createDesktopController } from './window-controller.ts';
 import { trayFor, trayIconPath } from './tray.ts';
 import { prepareStartup, reportFatal, alreadyRunningMessage } from './bootstrap-main.ts';
 import { appendSmokeTraceLine } from './smoke-trace.ts';
@@ -210,6 +211,12 @@ async function startServices(): Promise<AppContext> {
   // assignment the renderer's remote.start reached a host with no controller and
   // remote access could not be turned on in the packaged application at all.
   host.remoteController = remoteControllerFor(context);
+  // The app menu's reload/zoom/full-screen/quit take the same path, answered by the
+  // window this process owns. Read on each use: the window is created after this.
+  host.desktopController = createDesktopController({
+    getWindow: () => ctx?.window ?? null,
+    quit: () => { app.quit(); },
+  });
   return context;
 }
 
@@ -282,6 +289,23 @@ function createWindow(context: AppContext): BrowserWindow {
     note('did-fail-load', `${code} ${desc} ${url}`);
   });
   win.webContents.on('unresponsive', () => note('renderer unresponsive'));
+
+  // The native menu bar is gone (see bootstrap), and with it the accelerators it
+  // registered. These listeners give zoom, F11, F12, force-reload, minimize and
+  // close their keys back; see window-actions.ts for what was measured.
+  attachWindowShortcutsTo(
+    win,
+    (action) => {
+      try {
+        context.host.desktopController?.perform(action);
+      } catch (e) {
+        // A throw inside a key listener would reach the process-level handler, which
+        // treats every uncaught exception as fatal. A failed shortcut is not.
+        note('window shortcut failed', `${action}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    process.platform,
+  );
   win.on('closed', () => note('window closed'));
 
   // Show on a timer as well as on ready-to-show.
@@ -519,6 +543,15 @@ export async function bootstrap(): Promise<void> {
     ctx.host.close();
     app.exit(0);
     return;
+  }
+
+  // No native menu bar. Electron installs a default File/Edit/View/Window bar on
+  // Windows and Linux; it is removed here, before any window is created, and its
+  // actions live behind the rail's menu button instead. macOS keeps the system menu
+  // bar: there Cmd+C/V have no other route, and it is not inside the window.
+  if (process.platform !== 'darwin') {
+    Menu.setApplicationMenu(null);
+    note('menu bar', 'native menu bar removed; actions are in the rail menu');
   }
 
   // The renderer talks to the host over loopback HTTP; there is no preload bridge,

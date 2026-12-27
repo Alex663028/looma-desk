@@ -15,6 +15,7 @@ import { triggersHandlers } from './triggers.ts';
 import { pluginsHandlers } from './plugins.ts';
 import { mcpHandlers } from './mcp.ts';
 import { updateHandlers } from './update.ts';
+import { desktopHandlers } from './desktop.ts';
 import { mergeHandlers, type ChannelHandler } from './registry.ts';
 
 let table: Map<string, ChannelHandler> | null = null;
@@ -40,6 +41,7 @@ export function channelHandlers(): Map<string, ChannelHandler> {
     pluginsHandlers,
     mcpHandlers,
     updateHandlers,
+    desktopHandlers,
   );
   return table;
 }

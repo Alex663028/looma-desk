@@ -201,7 +201,32 @@ export const IPC_CHANNELS = {
   updateDownload: 'looma:update.download',
   updateInstall: 'looma:update.install',
   updateSetAutoCheck: 'looma:update.set-auto-check',
+  // Window chrome for the app menu behind the rail's menu button: reload, zoom,
+  // full screen, DevTools, minimize, close, quit. Local-only: the channel is absent
+  // from the remote gateway capability table, so a paired phone can never reload,
+  // close or quit this window. `quit` requires an explicit `{ confirm: true }`.
+  desktopWindow: 'looma:desktop.window',
 } as const;
+
+/**
+ * What `looma:desktop.window` may do to the desktop window. The list starts from
+ * the File/View/Window items of the menu bar this channel replaces.
+ */
+export const DESKTOP_WINDOW_ACTIONS = [
+  'reload',
+  'force-reload',
+  'zoom-in',
+  'zoom-out',
+  'zoom-reset',
+  'toggle-fullscreen',
+  'toggle-devtools',
+  'minimize',
+  'toggle-maximize',
+  'close',
+  'quit',
+] as const;
+
+export type DesktopWindowAction = (typeof DESKTOP_WINDOW_ACTIONS)[number];
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
 
@@ -575,6 +600,8 @@ export interface IpcRequestMap {
   'looma:update.download': { confirm: true };
   'looma:update.install': { confirm: true };
   'looma:update.set-auto-check': { enabled: boolean };
+  /** `confirm` is read for `quit` only; the other actions need nothing but their name. */
+  'looma:desktop.window': { action: DesktopWindowAction; confirm?: boolean };
 }
 
 export interface IpcResponseMap {
@@ -803,6 +830,17 @@ export interface IpcResponseMap {
   /** `ok` is true only when the installer process was actually spawned. */
   'looma:update.install': UpdateStatusView & { ok: boolean };
   'looma:update.set-auto-check': UpdateStatusView;
+  /**
+   * `ok` is false when no desktop shell owns the window (a browser tab or the
+   * headless server) or when it could not perform the action; `reason` is fixed
+   * text that is safe to show.
+   */
+  'looma:desktop.window': DesktopWindowReply;
+}
+
+export interface DesktopWindowReply {
+  ok: boolean;
+  reason: string;
 }
 
 export interface IpcEnvelope<K extends keyof IpcRequestMap> {

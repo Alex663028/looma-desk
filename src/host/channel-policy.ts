@@ -132,6 +132,8 @@ export const CHANNEL_PERSISTENCE: Readonly<Record<IpcChannel, ChannelPersistence
   [IPC_CHANNELS.updateDownload]: 'none',
   [IPC_CHANNELS.updateInstall]: 'none',
   [IPC_CHANNELS.updateSetAutoCheck]: 'none',
+  // Window state lives in the desktop shell, never in SQLite.
+  [IPC_CHANNELS.desktopWindow]: 'none',
 };
 
 /** Channels whose success must be followed by a snapshot save before returning. */
@@ -268,6 +270,7 @@ export const CHANNEL_PAYLOAD_KIND: Readonly<Record<IpcChannel, ChannelPayloadKin
   [IPC_CHANNELS.updateDownload]: 'required',
   [IPC_CHANNELS.updateInstall]: 'required',
   [IPC_CHANNELS.updateSetAutoCheck]: 'required',
+  [IPC_CHANNELS.desktopWindow]: 'required',
 };
 
 /**

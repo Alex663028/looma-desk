@@ -18,6 +18,7 @@ import type { MemoryService } from '../core/recall/memory-service.ts';
 import type { SecretsCodec } from '../core/models/credentials.ts';
 import type { CredentialStore } from '../core/models/types.ts';
 import type { UpdateService } from './update-service.ts';
+import type { DesktopWindowAction } from '../contracts/ipc.ts';
 
 /** Files, directories and persisted settings the host reads or writes. */
 export interface HostStorageConfig {
@@ -112,4 +113,15 @@ export interface RemoteController {
   start(): Promise<{ url: string; fingerprint: string; certFingerprint: string }>;
   pairingQr(): Promise<{ svg: string | null; code: string | null; url?: string; fingerprint?: string }>;
   stop(): Promise<void>;
+}
+
+/**
+ * Optional hook owned by whoever owns the desktop window, which is the Electron
+ * main process and nothing else. Like `RemoteController`, it keeps the host free
+ * of Electron while the app menu still has one dispatch path; a headless run
+ * leaves it out and the channel answers `ok: false`.
+ */
+export interface DesktopController {
+  /** Performs one window action; throws when the shell cannot perform it. */
+  perform(action: DesktopWindowAction): void;
 }

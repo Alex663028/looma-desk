@@ -78,6 +78,11 @@ const PATHS: Record<string, React.ReactNode> = {
       <path d="M14 5l-7 7 7 7M20 5l-7 7 7 7" />
     </>
   ),
+  menu: (
+    <>
+      <path d="M5 7h14M5 12h14M5 17h14" />
+    </>
+  ),
 };
 
 export function RailIcon({ name }: { name: string }): React.ReactElement {

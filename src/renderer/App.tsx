@@ -19,6 +19,7 @@ import { SettingsPanel } from './panels/SettingsPanel.tsx';
 import { Badge, Button } from './components/primitives.tsx';
 import { RailIcon } from './components/icons.tsx';
 import { CommandPalette } from './components/CommandPalette.tsx';
+import { AppMenu } from './components/AppMenu.tsx';
 import { Inspector } from './components/Inspector.tsx';
 import { ToastStack } from './components/ToastStack.tsx';
 import { formatCost } from './view-model/format.ts';
@@ -26,6 +27,7 @@ import { makeToast, pushToast, type Toast } from './view-model/toasts.ts';
 import { readBootstrap } from './view-model/bootstrap.ts';
 import { t } from './view-model/i18n.ts';
 import { paneEntryLoads } from './view-model/pane-navigation.ts';
+import { buildAppMenu, detectDesktopShell, type AppMenuItem, type AppMenuSection } from './view-model/app-menu.ts';
 import { changeLocale, useLocale } from './view-model/use-locale.ts';
 import { browserStorage } from './view-model/browser-storage.ts';
 import { matchesChord, detectPlatform, shortcutLabel, type Command } from './view-model/command-palette.ts';
@@ -56,6 +58,8 @@ function paneLabel(id: (typeof PANES)[number]['id']): string {
 type PaneId = (typeof PANES)[number]['id'];
 
 const platform = detectPlatform(typeof navigator !== 'undefined' ? navigator.userAgent : '');
+// The app menu lists window actions (zoom, reload, quit) only when there is a window.
+const desktopShell = detectDesktopShell(typeof navigator !== 'undefined' ? navigator.userAgent : '');
 
 const store = new AppStore(resolveInvoker());
 
@@ -68,6 +72,8 @@ export function App(): React.ReactElement {
   const paneRef = React.useRef<PaneId>('conversations');
   const [now, setNow] = React.useState(() => Date.now());
   const [paletteOpen, setPaletteOpen] = React.useState(false);
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const menuButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const [toasts, setToasts] = React.useState<Toast[]>([]);
   const [railCollapsed, setRailCollapsed] = React.useState(false);
   const [inspectorOpen, setInspectorOpen] = React.useState(true);
@@ -225,6 +231,20 @@ export function App(): React.ReactElement {
     }
   }, [state.remoteError, notify]);
 
+  // Shared by the command palette, the app menu and the Ctrl+R key, so the three
+  // cannot drift apart.
+  const startNewAgent = React.useCallback((): void => {
+    navigate('agents');
+    notify('info', t('palette.newAgentHint'));
+  }, [navigate, notify]);
+  const startNewConversation = React.useCallback((): void => {
+    navigate('conversations');
+    notify('info', t('palette.newConversationHint'));
+  }, [navigate, notify]);
+  const refreshAll = React.useCallback((): void => {
+    void store.refresh().then(() => notify('success', t('palette.refreshed')));
+  }, [notify]);
+
   const commands = React.useMemo<Command[]>(() => {
     const go: Command[] = PANES.map((p) => ({
       id: `go-${p.id}`,
@@ -240,14 +260,14 @@ export function App(): React.ReactElement {
         title: t('palette.newAgent'),
         keywords: ['create', 'hire', 'add'],
         group: 'Agent',
-        run: () => { navigate('agents'); notify('info', t('palette.newAgentHint')); },
+        run: startNewAgent,
       },
       {
         id: 'new-conversation',
         title: t('palette.newConversation'),
         keywords: ['group', 'chat', 'create'],
         group: 'Conversation',
-        run: () => { navigate('conversations'); notify('info', t('palette.newConversationHint')); },
+        run: startNewConversation,
       },
       {
         id: 'refresh',
@@ -255,7 +275,7 @@ export function App(): React.ReactElement {
         keywords: ['reload', 'sync'],
         shortcut: shortcutLabel({ key: 'r', ctrl: true }, platform),
         group: 'App',
-        run: () => { void store.refresh().then(() => notify('success', t('palette.refreshed'))); },
+        run: refreshAll,
       },
       {
         id: 'start-remote',
@@ -310,7 +330,33 @@ export function App(): React.ReactElement {
       },
     ];
     return [...go, ...actions];
-  }, [notify, navigate, locale]);
+  }, [notify, navigate, locale, startNewAgent, startNewConversation, refreshAll]);
+
+  // The app menu behind the rail's menu button. It is rebuilt when the language
+  // changes, like the palette, because its labels come from the same dictionary.
+  const appMenu = React.useMemo<AppMenuSection[]>(
+    () => buildAppMenu({ desktop: desktopShell, platform }),
+    [locale],
+  );
+  const closeMenu = React.useCallback((): void => setMenuOpen(false), []);
+  const runMenuItem = React.useCallback((item: AppMenuItem): void => {
+    setMenuOpen(false);
+    if (item.window) {
+      // Leaving is the one action the host insists on a confirmation for.
+      void store.desktopWindow(item.window, { confirm: item.window === 'quit' })
+        .then((reply) => { if (!reply.ok) notify('error', t('menu.unavailable')); })
+        .catch(() => { notify('error', t('common.actionFailed')); });
+      return;
+    }
+    switch (item.local) {
+      case 'new-conversation': startNewConversation(); break;
+      case 'new-agent': startNewAgent(); break;
+      // "About" is the About / Update card, which lives on the Settings pane.
+      case 'settings':
+      case 'about': navigate('settings'); break;
+      case 'refresh': refreshAll(); break;
+    }
+  }, [navigate, notify, startNewAgent, startNewConversation, refreshAll]);
 
   // Global shortcuts: palette, pane switching, refresh, rail.
   React.useEffect(() => {
@@ -325,7 +371,7 @@ export function App(): React.ReactElement {
       }
       if (matchesChord(e, { key: 'r', ctrl: true }, platform)) {
         e.preventDefault();
-        void store.refresh().then(() => notify('success', t('palette.refreshed')));
+        refreshAll();
         return;
       }
       if (matchesChord(e, { key: 'i', ctrl: true }, platform)) {
@@ -345,12 +391,22 @@ export function App(): React.ReactElement {
         if (hit) {
           e.preventDefault();
           navigate(hit.id);
+          return;
         }
+      }
+      // Ctrl+0 is also "actual size", as it was under the old View menu. Outside a
+      // text field the pane shortcut above takes it; inside one nothing in the page
+      // wants it, so the zoom resets. The desktop shell owns the shortcut keys now
+      // (src/shell/window-actions.ts) and leaves this one chord to the page on purpose.
+      if (desktopShell && typing && matchesChord(e, { key: '0', ctrl: true }, platform)) {
+        e.preventDefault();
+        void store.desktopWindow('zoom-reset').catch(() => { notify('error', t('common.actionFailed')); });
+        return;
       }
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [notify, navigate, locale]);
+  }, [notify, navigate, locale, refreshAll]);
 
   const currentPane = PANES.find((p) => p.id === pane);
   const currentLabel = currentPane ? paneLabel(currentPane.id) : '';
@@ -410,8 +466,22 @@ export function App(): React.ReactElement {
     <div className={`app${railCollapsed ? ' app--rail' : ''}${inspectorOpen ? ' app--inspector' : ''}`}>
       <aside className="rail">
         <div className="rail__brand">
-          <span className="rail__mark" aria-hidden="true" />
-          {!railCollapsed && <span className="rail__name">{t('app.name')}</span>}
+          {/* The menu lives where the native File menu used to be: top left. */}
+          <button
+            ref={menuButtonRef}
+            type="button"
+            className={`rail__menu${menuOpen ? ' rail__menu--on' : ''}`}
+            onClick={() => setMenuOpen(true)}
+            title={t('menu.title')}
+            aria-label={t('menu.title')}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+          >
+            <span className="rail__mark" aria-hidden="true">
+              <RailIcon name="menu" />
+            </span>
+            {!railCollapsed && <span className="rail__name">{t('app.name')}</span>}
+          </button>
         </div>
         <nav className="rail__nav" aria-label={t('app.mainNav')}>
           {PANES.map((p, index) => (
@@ -782,6 +852,13 @@ export function App(): React.ReactElement {
       {inspectorOpen && <Inspector state={state} now={now} onClose={() => setInspectorOpen(false)} />}
 
       <CommandPalette open={paletteOpen} commands={commands} onClose={() => setPaletteOpen(false)} />
+      <AppMenu
+        open={menuOpen}
+        sections={appMenu}
+        anchorRef={menuButtonRef}
+        onClose={closeMenu}
+        onRun={runMenuItem}
+      />
       <ToastStack toasts={toasts} onChange={setToasts} />
     </div>
   );

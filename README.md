@@ -40,6 +40,13 @@ single-agent inference to interchangeable adapters.
 > host, gateways and renderer view-models. The 2026-12-17 pass adds MCP tool servers,
 > a task board and expanded memory management.
 
+> **0.7.5** replaces the native File/Edit/View/Window menu bar with an app menu
+> behind a menu button at the top of the left sidebar: new conversation, new
+> agent, settings, refresh, reload, zoom, full screen, DevTools, minimize, close,
+> about and quit, in Chinese or English. The shortcuts that bar carried still work
+> (`Ctrl+R` refresh, zoom, `F11`, `Ctrl+Shift+R`, `Ctrl+M`, `Ctrl+W`), `F12` now
+> opens DevTools, and `Ctrl+C/V/X/A/Z` never needed the menu.
+>
 > **0.7.4** aligns the conversation window with mainstream agent clients
 > (DSH / ZCode / WorkBuddy): right-aligned user bubbles, full-width agent
 > replies, collapsed tool-call cards, a welcome empty state with suggestion
@@ -92,11 +99,11 @@ trust. The Windows installer is still unsigned (SmartScreen guidance below).
 
 ## Try it in 30 seconds
 
-1. Download `Looma.Desk-0.7.4-x64.exe` from
+1. Download `Looma.Desk-0.7.5-x64.exe` from
    [Releases](https://github.com/Alex663028/looma-desk/releases) (Windows x64,
    per-user install, no admin needed; zip and portable builds are there too).
 2. The build is unsigned, so SmartScreen will warn. Verify first, then run:
-   `Get-FileHash ".\Looma.Desk-0.7.4-x64.exe" -Algorithm SHA256` and compare
+   `Get-FileHash ".\Looma.Desk-0.7.5-x64.exe" -Algorithm SHA256` and compare
    with `SHA256SUMS.txt` from the same Release; if it matches, choose
    **More info → Run anyway**.
 3. Open **Models**, add a provider (presets include OpenAI, Anthropic, DeepSeek,
@@ -111,18 +118,18 @@ No Node.js, pnpm or other runtime is needed: the Windows x64 installer bundles t
 Electron runtime (Chromium + Node 24), the host, the renderer and the built-in SQLite
 engine.
 
-1. Download `Looma Desk-0.7.4-x64.exe` (the NSIS installer) from the GitHub Release
-   for the version you want, or use `Looma Desk-0.7.4-x64.zip` / the
+1. Download `Looma Desk-0.7.5-x64.exe` (the NSIS installer) from the GitHub Release
+   for the version you want, or use `Looma Desk-0.7.5-x64.zip` / the
    `-portable.exe` when you prefer no installation.
 2. Double-click the installer. It installs for the current user without admin
    elevation, creates Desktop and Start-menu shortcuts and launches Looma Desk.
 3. The build is unsigned, so Windows SmartScreen may show "Windows protected your PC";
    check the SHA-256 against `SHA256SUMS.txt` from the same Release, then choose
    **More info → Run anyway**. GitHub replaces spaces in release attachment names
-   with dots, so the downloaded installer is named `Looma.Desk-0.7.4-x64.exe` while
-   `SHA256SUMS.txt` lists the same bytes as `Looma Desk-0.7.4-x64.exe`; hash the file
+   with dots, so the downloaded installer is named `Looma.Desk-0.7.5-x64.exe` while
+   `SHA256SUMS.txt` lists the same bytes as `Looma Desk-0.7.5-x64.exe`; hash the file
    you actually downloaded:
-   `Get-FileHash ".\Looma.Desk-0.7.4-x64.exe" -Algorithm SHA256`.
+   `Get-FileHash ".\Looma.Desk-0.7.5-x64.exe" -Algorithm SHA256`.
 4. On first launch open **Models** to add an API provider/key; the app itself starts
    offline and stores its data in `%APPDATA%\Looma Desk\`.
 
@@ -347,7 +354,9 @@ every request afterwards is signed and replay-protected.
 ## Using it
 
 The window is a sidebar plus a work area. The sidebar switches panes; the work area
-shows the selected one.
+shows the selected one. The menu button at the top of the sidebar opens the app menu
+(new, settings, refresh, reload, zoom, full screen, DevTools, minimize, close, quit);
+the app has no native menu bar.
 
 > **The store installs tools; it does not run them.** A conversation turn is served
 > by the API model bound in **Models**. The agent store installs and updates external
@@ -362,6 +371,12 @@ shows the selected one.
 | `Ctrl/⌘ ,` | Open settings |
 | `Ctrl/⌘ B` | Collapse the sidebar |
 | `Ctrl/⌘ R` | Refresh everything |
+| `Ctrl/⌘ =` / `Ctrl/⌘ -` | Zoom in / out |
+| `Ctrl/⌘ 0` in a text field | Actual size (reset zoom) |
+| `F11` | Toggle full screen |
+| `F12` / `Ctrl+Shift+I` | Toggle DevTools |
+| `Ctrl+Shift+R` | Reload the window, ignoring the cache |
+| `Ctrl+M` / `Ctrl+W` | Minimize / close the window |
 | `Enter` / `Shift+Enter` | Send / newline in the composer |
 
 **Conversations** render agent output as Markdown (code blocks, lists, links), group
@@ -460,7 +475,7 @@ Two GitHub Actions workflows do this automatically:
 To cut a release:
 
 ```bash
-git tag v0.7.4 && git push origin v0.7.4
+git tag v0.7.5 && git push origin v0.7.5
 ```
 
 Both release and packaging jobs run on `windows-latest`, not Linux: the test suite
