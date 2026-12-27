@@ -6,6 +6,7 @@
 import { IPC_CHANNELS } from '../../contracts/ipc.ts';
 import type { Identifier } from '../../contracts/domain.ts';
 import { McpError, mcpServerView } from '../../core/mcp/registry.ts';
+import { probeMcpEndpoint } from '../../core/mcp/probe.ts';
 import type { AppHost } from '../app-host.ts';
 import type { HandlerTable } from './registry.ts';
 
@@ -67,6 +68,23 @@ export const mcpHandlers: HandlerTable = {
     const h = host as AppHost;
     const p = payload as { serverId?: unknown };
     return h.mcp.remove(requireServerId(p?.serverId));
+  },
+
+  // Wizard test button: validate + tools/list without installing or recording.
+  // Deliberately not in any remote capability table; a paired phone cannot probe.
+  [IPC_CHANNELS.mcpProbe]: async (_host, payload) => {
+    const p = payload as { document?: unknown };
+    if (typeof p?.document !== 'string' || !p.document.trim()) {
+      return { ok: false, kind: 'configuration', detail: 'An MCP server configuration is required' } as const;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(p.document);
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : String(e);
+      return { ok: false, kind: 'configuration', detail: `That is not valid JSON: ${detail.slice(0, 160)}` } as const;
+    }
+    return await probeMcpEndpoint(parsed);
   },
 
   [IPC_CHANNELS.mcpTools]: async (host, payload) => {

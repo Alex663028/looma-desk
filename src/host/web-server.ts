@@ -184,7 +184,11 @@ export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
  * or in both. Adding a channel therefore forces a deliberate exposure decision here
  * rather than silently inheriting one.
  */
-export const LOCAL_API_EXCLUSIONS: Readonly<Partial<Record<IpcChannel, string>>> = {};
+export const LOCAL_API_EXCLUSIONS: Readonly<Partial<Record<IpcChannel, string>>> = {
+  // Probing takes an arbitrary endpoint plus credential headers from the caller;
+  // that is a wizard action for the person at the keyboard, not a scripting surface.
+  [IPC_CHANNELS.mcpProbe]: 'wizard-only endpoint probe with caller-supplied credentials',
+};
 
 /**
  * Content-Security-Policy for the app shell.

@@ -1,0 +1,29 @@
+# looma-node systemd unit.
+# Install:
+#   sudo useradd --system --home /opt/looma-node --shell /usr/sbin/nologin looma-node
+#   sudo chown -R looma-node /opt/looma-node
+#   sudo cp deploy/looma-node.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now looma-node
+[Unit]
+Description=looma-node remote MCP node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=looma-node
+Group=looma-node
+ExecStart=/usr/bin/node /opt/looma-node/looma-node.mjs --config /opt/looma-node/looma-node.json
+WorkingDirectory=/opt/looma-node
+Restart=on-failure
+RestartSec=5
+# Basic hardening. ReadWritePaths must cover dataDir and files.root from
+# the config; widen it if you move those outside /opt/looma-node.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/looma-node
+
+[Install]
+WantedBy=multi-user.target

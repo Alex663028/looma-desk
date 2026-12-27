@@ -9,7 +9,7 @@ export type Milliseconds = number;
  * reads it from package.json through Electron instead; a test keeps the two in step so
  * a release cannot ship two different answers to "which version is this?".
  */
-export const APP_VERSION = '0.6.0';
+export const APP_VERSION = '0.7.0';
 
 export type AgentState =
   | 'idle'
@@ -715,3 +715,12 @@ export interface McpCallResult {
   text: string;
   isError: boolean;
 }
+
+/**
+ * Outcome of probing an MCP endpoint before installing it (the add-node wizard's
+ * test button). A failure is data, not an exception, so the interface can say
+ * which kind it was; `detail` never carries header values.
+ */
+export type McpProbeResult =
+  | { ok: true; toolCount: number; groups: string[] }
+  | { ok: false; kind: 'unauthorized' | 'unreachable' | 'timeout' | 'server' | 'configuration'; detail: string };

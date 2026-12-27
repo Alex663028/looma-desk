@@ -689,7 +689,8 @@ export function App(): React.ReactElement {
               onSetEnabled={(id, enabled) => { void store.setMcpEnabled(id, enabled); }}
               onSetSandbox={(id, sandboxed) => { void store.setMcpSandbox(id, sandboxed); }}
               onRemove={(id) => { void store.removeMcpServer(id); }}
-              onLoadTools={(id) => { void store.loadMcpTools(id); }}
+              onLoadTools={(id) => store.loadMcpTools(id)}
+              onProbe={(document) => store.probeMcpNode(document)}
               onCall={(id, tool, args) => { void store.callMcpTool(id, tool, args); }}
               onSetAgentTools={(id, tools) => { void store.updateAgent(id, { tools }); }}
             />

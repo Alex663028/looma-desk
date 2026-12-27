@@ -1,8 +1,9 @@
 import React from 'react';
-import type { Agent, Identifier, McpServerView, McpToolInfo, ToolCallAuditRecord, ToolSet } from '../../contracts/domain.ts';
+import type { Agent, Identifier, McpProbeResult, McpServerView, McpToolInfo, ToolCallAuditRecord, ToolSet } from '../../contracts/domain.ts';
 import { Badge, Button, Card, EmptyState, ErrorBanner, Field, Toolbar } from '../components/primitives.tsx';
 import { t } from '../view-model/i18n.ts';
 import { agentHasServerGrant, withServerGrant } from '../view-model/mcp-access.ts';
+import { NodeWizard } from './NodeWizard.tsx';
 
 export interface McpCallOutcome {
   serverId: Identifier;
@@ -48,6 +49,7 @@ export function McpPanel({
   onSetSandbox,
   onRemove,
   onLoadTools,
+  onProbe,
   onCall,
   onSetAgentTools,
 }: {
@@ -62,7 +64,8 @@ export function McpPanel({
   onSetEnabled: (serverId: Identifier, enabled: boolean) => void;
   onSetSandbox: (serverId: Identifier, sandboxed: boolean) => void;
   onRemove: (serverId: Identifier) => void;
-  onLoadTools: (serverId: Identifier) => void;
+  onLoadTools: (serverId: Identifier) => Promise<boolean>;
+  onProbe: (document: string) => Promise<McpProbeResult>;
   onCall: (serverId: Identifier, tool: string, args: Record<string, unknown>) => void;
   onSetAgentTools: (agentId: Identifier, tools: ToolSet) => void;
 }): React.ReactElement {
@@ -79,6 +82,9 @@ export function McpPanel({
   const [callArgs, setCallArgs] = React.useState('{}');
   const [callError, setCallError] = React.useState<string | null>(null);
   const [calling, setCalling] = React.useState(false);
+  // Last manual reachability check per http server; no polling, the person
+  // refreshes. Cached tools also count as online (they were just listed).
+  const [reachability, setReachability] = React.useState<Record<Identifier, boolean>>({});
 
   const enabled = servers.filter((s) => s.enabled);
 
@@ -164,6 +170,7 @@ export function McpPanel({
   return (
     <div className="panel">
       {error && <ErrorBanner message={error} />}
+      <NodeWizard busy={busy} onInstall={onInstall} onProbe={onProbe} />
       <Card title={t('mcp.title')} meta={<span>{t('mcp.count', { n: servers.length })}</span>}>
         <p className="hint">{t('mcp.hint')}</p>
         <form onSubmit={(e) => { void submitInstall(e); }} className="form">
@@ -278,12 +285,29 @@ export function McpPanel({
                       <Badge tone={server.enabled ? 'active' : 'attention'}>
                         {server.enabled ? t('mcp.enabled') : t('mcp.disabled')}
                       </Badge>
+                      {server.transport === 'http' && (() => {
+                        const known = reachability[server.serverId];
+                        const online = known ?? (cached !== undefined ? true : undefined);
+                        return (
+                          <Badge tone={online === undefined ? 'attention' : online ? 'active' : 'danger'}>
+                            {online === undefined
+                              ? t('mcp.node.unknown')
+                              : online ? t('mcp.node.online') : t('mcp.node.offline')}
+                          </Badge>
+                        );
+                      })()}
                       <Button
                         variant="ghost"
                         disabled={busy || !server.enabled}
-                        onClick={() => onLoadTools(server.serverId)}
+                        onClick={() => {
+                          void onLoadTools(server.serverId).then((ok) => {
+                            if (server.transport === 'http') {
+                              setReachability((prev) => ({ ...prev, [server.serverId]: ok }));
+                            }
+                          });
+                        }}
                       >
-                        {t('mcp.tools')}
+                        {server.transport === 'http' ? t('mcp.node.refresh') : t('mcp.tools')}
                       </Button>
                       <Button
                         variant="ghost"

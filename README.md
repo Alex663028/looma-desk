@@ -21,7 +21,10 @@ A local-first desktop control plane for a team of AI agents.
   each server or plugin. A server can also be a remote resident node over
   Streamable HTTP (another always-on machine on your LAN or Tailscale) under the
   same grants and approval rules; it sees tool arguments, so only connect
-  networks you trust.
+  networks you trust. The companion daemon for that machine ships in this
+  repository as [looma-node](node/README.md): one command turns an old phone,
+  Raspberry Pi or NAS into a token-authenticated node with system, files,
+  schedule and Home Assistant tool groups.
 
 Define agents, run group conversations between them, give them reusable skills,
 and control what they remember — with hard cost caps, local storage, and a full
@@ -37,13 +40,41 @@ single-agent inference to interchangeable adapters.
 > host, gateways and renderer view-models. The 2026-12-17 pass adds MCP tool servers,
 > a task board and expanded memory management.
 
+## What's new in 0.7.0 — remote resident nodes
+
+Your agent team can now use tools on a machine that stays on while your PC is
+off:
+
+- **MCP over Streamable HTTP** — an MCP server no longer has to be a local
+  subprocess. Looma connects to a remote server (JSON and SSE responses,
+  session handling, timeout and cancellation) under exactly the same rules as
+  a local one: installs disabled, per-agent default-deny grants, human
+  approval for destructive calls, hashed-argument audit log. Header values
+  (e.g. a Bearer token) are sealed like env values and never reach the UI.
+- **looma-node daemon** — the companion server for that always-on machine
+  ships in this repository ([node/README.md](node/README.md)). One install
+  script turns an old phone, Raspberry Pi, NAS or spare PC into a node with
+  token authentication, tool-group switches (system / files / schedule /
+  Home Assistant, only system on by default), a files root that refuses path
+  traversal and symlink escapes, a schedule that runs allowlisted commands
+  only, and a JSONL audit log. Zero dependencies; the node needs Node.js 18+.
+- **Add-node wizard** — the MCP pane has an "Add looma-node" card: type the
+  host and token, test the connection (unauthorized / unreachable / timeout
+  are told apart), and the node appears in the list with an online/offline
+  badge.
+
+Honest limits: looma-node speaks plain HTTP without TLS, so run it on your
+LAN or a VPN such as Tailscale and never expose it to the public internet;
+the node sees tool arguments, so only connect machines and networks you
+trust. The Windows installer is still unsigned (SmartScreen guidance below).
+
 ## Try it in 30 seconds
 
-1. Download `Looma.Desk-0.6.0-x64.exe` from
+1. Download `Looma.Desk-0.7.0-x64.exe` from
    [Releases](https://github.com/Alex663028/looma-desk/releases) (Windows x64,
    per-user install, no admin needed; zip and portable builds are there too).
 2. The build is unsigned, so SmartScreen will warn. Verify first, then run:
-   `Get-FileHash ".\Looma.Desk-0.6.0-x64.exe" -Algorithm SHA256` and compare
+   `Get-FileHash ".\Looma.Desk-0.7.0-x64.exe" -Algorithm SHA256` and compare
    with `SHA256SUMS.txt` from the same Release; if it matches, choose
    **More info → Run anyway**.
 3. Open **Models**, add a provider (presets include OpenAI, Anthropic, DeepSeek,
@@ -58,18 +89,18 @@ No Node.js, pnpm or other runtime is needed: the Windows x64 installer bundles t
 Electron runtime (Chromium + Node 24), the host, the renderer and the built-in SQLite
 engine.
 
-1. Download `Looma Desk-0.6.0-x64.exe` (the NSIS installer) from the GitHub Release
-   for the version you want, or use `Looma Desk-0.6.0-x64.zip` / the
+1. Download `Looma Desk-0.7.0-x64.exe` (the NSIS installer) from the GitHub Release
+   for the version you want, or use `Looma Desk-0.7.0-x64.zip` / the
    `-portable.exe` when you prefer no installation.
 2. Double-click the installer. It installs for the current user without admin
    elevation, creates Desktop and Start-menu shortcuts and launches Looma Desk.
 3. The build is unsigned, so Windows SmartScreen may show "Windows protected your PC";
    check the SHA-256 against `SHA256SUMS.txt` from the same Release, then choose
    **More info → Run anyway**. GitHub replaces spaces in release attachment names
-   with dots, so the downloaded installer is named `Looma.Desk-0.6.0-x64.exe` while
-   `SHA256SUMS.txt` lists the same bytes as `Looma Desk-0.6.0-x64.exe`; hash the file
+   with dots, so the downloaded installer is named `Looma.Desk-0.7.0-x64.exe` while
+   `SHA256SUMS.txt` lists the same bytes as `Looma Desk-0.7.0-x64.exe`; hash the file
    you actually downloaded:
-   `Get-FileHash ".\Looma.Desk-0.6.0-x64.exe" -Algorithm SHA256`.
+   `Get-FileHash ".\Looma.Desk-0.7.0-x64.exe" -Algorithm SHA256`.
 4. On first launch open **Models** to add an API provider/key; the app itself starts
    offline and stores its data in `%APPDATA%\Looma Desk\`.
 
@@ -405,7 +436,7 @@ Two GitHub Actions workflows do this automatically:
 To cut a release:
 
 ```bash
-git tag v0.6.0 && git push origin v0.6.0
+git tag v0.7.0 && git push origin v0.7.0
 ```
 
 Both release and packaging jobs run on `windows-latest`, not Linux: the test suite

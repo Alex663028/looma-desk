@@ -28,6 +28,7 @@ import type {
   ToolApprovalView,
   McpToolInfo,
   McpCallResult,
+  McpProbeResult,
   RateWindow,
 } from './domain.ts';
 
@@ -173,6 +174,8 @@ export const IPC_CHANNELS = {
   mcpRemove: 'looma:mcp.remove',
   mcpTools: 'looma:mcp.tools',
   mcpCall: 'looma:mcp.call',
+  // Probes an endpoint from a manifest document without installing it (wizard test).
+  mcpProbe: 'looma:mcp.probe',
   // The catalog of installable agent CLIs.
   agentCatalogList: 'looma:catalog.list',
   agentCatalogInstall: 'looma:catalog.install',
@@ -490,6 +493,7 @@ export interface IpcRequestMap {
   'looma:mcp.remove': { serverId: Identifier };
   'looma:mcp.tools': { serverId: Identifier };
   'looma:mcp.call': { serverId: Identifier; tool: string; args?: Record<string, unknown> };
+  'looma:mcp.probe': { document: string };
   'looma:catalog.list': undefined;
   'looma:catalog.install': { id: string };
   'looma:catalog.update': { id: string };
@@ -666,6 +670,7 @@ export interface IpcResponseMap {
   'looma:mcp.remove': { removed: boolean };
   'looma:mcp.tools': McpToolInfo[];
   'looma:mcp.call': McpCallResult;
+  'looma:mcp.probe': McpProbeResult;
   'looma:catalog.list': {
     entries: {
       id: string; name: string; publisher: string; description: string;

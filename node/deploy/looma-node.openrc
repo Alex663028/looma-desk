@@ -1,0 +1,24 @@
+#!/sbin/openrc-run
+# looma-node OpenRC init script (Alpine).
+# Install:
+#   cp deploy/looma-node.openrc /etc/init.d/looma-node
+#   chmod +x /etc/init.d/looma-node
+#   rc-update add looma-node default
+#   rc-service looma-node start
+
+name="looma-node"
+description="looma-node remote MCP node"
+command="/usr/bin/node"
+command_args="/opt/looma-node/looma-node.mjs --config /opt/looma-node/looma-node.json"
+directory="/opt/looma-node"
+command_background=true
+pidfile="/run/looma-node.pid"
+output_log="/var/log/looma-node.log"
+error_log="/var/log/looma-node.log"
+# Run as a dedicated user if it exists; create with:
+#   adduser -S -H -h /opt/looma-node looma-node && chown -R looma-node /opt/looma-node
+# command_user="looma-node"
+
+depend() {
+	need net
+}

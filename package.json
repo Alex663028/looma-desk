@@ -1,6 +1,6 @@
 {
   "name": "looma-desk",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.22.0",
@@ -50,7 +50,8 @@
     "verify:live": "node scripts/smoke-model-live.mjs && node scripts/smoke-remote-live.mjs && node scripts/smoke-mobile-live.mjs",
     "verify:live:real": "node scripts/smoke-model-real.mjs",
     "verify:all": "pnpm run verify:source && pnpm run verify:live",
-    "build:sandbox-helper": "node scripts/build-sandbox-helper.mjs"
+    "build:sandbox-helper": "node scripts/build-sandbox-helper.mjs",
+    "package:node": "node scripts/package-looma-node.mjs"
   },
   "dependencies": {},
   "devDependencies": {

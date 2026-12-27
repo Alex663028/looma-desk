@@ -1,6 +1,6 @@
 // Plugin and MCP tool-server actions.
 import type { AppStore } from '../app-store.ts';
-import type { Identifier, McpCallResult, McpToolInfo, ToolApprovalView } from '../../../contracts/domain.ts';
+import type { Identifier, McpCallResult, McpProbeResult, McpToolInfo, ToolApprovalView } from '../../../contracts/domain.ts';
 import { IPC_CHANNELS } from '../../../contracts/ipc.ts';
 import { t } from '../../view-model/i18n.ts';
 import { errorMessage, failureDetail } from '../../view-model/action-feedback.ts';
@@ -30,7 +30,9 @@ export interface ToolsActions {
   setMcpSandbox(serverId: Identifier, sandboxed: boolean): Promise<void>;
   removeMcpServer(serverId: Identifier): Promise<void>;
   /** Asks a server for its tool list; cached per server until disabled or removed. */
-  loadMcpTools(serverId: Identifier): Promise<void>;
+  loadMcpTools(serverId: Identifier): Promise<boolean>;
+  /** Tests an endpoint from a manifest document without installing it. */
+  probeMcpNode(document: string): Promise<McpProbeResult>;
   /** Calls one tool and keeps the outcome, error text included, for the call card. */
   callMcpTool(serverId: Identifier, tool: string, args?: Record<string, unknown>): Promise<void>;
   /** Polls destructive tool calls waiting for a decision. */
@@ -173,16 +175,28 @@ export const toolsActions = {
     }
   },
 
-  async loadMcpTools(this: AppStore, serverId: Identifier): Promise<void> {
+  async loadMcpTools(this: AppStore, serverId: Identifier): Promise<boolean> {
     this.set({ mcpBusy: true, mcpError: null });
     try {
       const result = await this.invoke(IPC_CHANNELS.mcpTools, { serverId });
       const list = Array.isArray(result) ? result as McpToolInfo[] : [];
       this.set({ mcpTools: { ...this.state.mcpTools, [serverId]: list } });
+      return true;
     } catch (e) {
       this.set({ mcpError: errorMessage(e) });
+      return false;
     } finally {
       this.set({ mcpBusy: false });
+    }
+  },
+
+  async probeMcpNode(this: AppStore, document: string): Promise<McpProbeResult> {
+    try {
+      const result = await this.invoke(IPC_CHANNELS.mcpProbe, { document }) as McpProbeResult | undefined;
+      if (result && typeof result.ok === 'boolean') return result;
+      return { ok: false, kind: 'server', detail: 'the host returned no probe result' };
+    } catch (e) {
+      return { ok: false, kind: 'server', detail: errorMessage(e) };
     }
   },
 
