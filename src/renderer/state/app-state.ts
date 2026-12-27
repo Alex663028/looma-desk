@@ -10,7 +10,7 @@ import type {
   PluginRecord, PluginBinding, Trigger, RateWindow, McpServerView, McpToolInfo, ToolApprovalView, ToolCallAuditRecord,
   WorkTask, TaskDispatch, MemoryScope, InjectionLog,
 } from '../../contracts/domain.ts';
-import type { IpcChannel, ToolchainStatus } from '../../contracts/ipc.ts';
+import type { IpcChannel, ToolchainStatus, UpdateStatusView } from '../../contracts/ipc.ts';
 import type { CatalogEntry, CatalogActionOutcome } from '../view-model/catalog-view.ts';
 import type { ExportView } from '../view-model/export-view.ts';
 
@@ -222,6 +222,11 @@ export interface TriggersState {
   triggerError: string | null;
 }
 
+/** In-client update state, as last reported by the host; null before first read. */
+export interface UpdateState {
+  update: UpdateStatusView | null;
+}
+
 /** Remote gateway state. */
 export interface RemoteState {
   remoteEnabled: boolean;
@@ -241,7 +246,8 @@ export interface AppState extends
   TasksState,
   MemoryState,
   TriggersState,
-  RemoteState {}
+  RemoteState,
+  UpdateState {}
 
 export const INITIAL_SHELL_STATE: ShellState = {
   ready: false,
@@ -335,6 +341,10 @@ export const INITIAL_TRIGGERS_STATE: TriggersState = {
   triggerError: null,
 };
 
+export const INITIAL_UPDATE_STATE: UpdateState = {
+  update: null,
+};
+
 export const INITIAL_REMOTE_STATE: RemoteState = {
   remoteEnabled: false,
   devices: [],
@@ -354,6 +364,7 @@ export const INITIAL_STATE: AppState = {
   ...INITIAL_MEMORY_STATE,
   ...INITIAL_TRIGGERS_STATE,
   ...INITIAL_REMOTE_STATE,
+  ...INITIAL_UPDATE_STATE,
 };
 
 export type Invoker = <K extends IpcChannel>(channel: K, payload: unknown) => Promise<unknown>;

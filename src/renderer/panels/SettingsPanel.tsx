@@ -11,6 +11,7 @@ import { errorMessage } from '../view-model/action-feedback.ts';
 import { copyDiagnostics, diagnosticsLocale } from '../view-model/diagnostics.ts';
 import { detectPlatform } from '../view-model/command-palette.ts';
 import { TriggersCard, type CreateTriggerInput as TriggerInput, type CreateTriggerResult } from './TriggersCard.tsx';
+import { UpdateCard } from './UpdateCard.tsx';
 
 // Settings gathers the facts an operator needs in one place: what is configured,
 // what protects it, and where the data lives.
@@ -23,6 +24,10 @@ export function SettingsPanel({
   onSetTriggerEnabled,
   onRemoveTrigger,
   onRunTrigger,
+  onCheckUpdate,
+  onDownloadUpdate,
+  onInstallUpdate,
+  onSetAutoCheck,
 }: {
   state: AppState;
   now: number;
@@ -32,6 +37,10 @@ export function SettingsPanel({
   onSetTriggerEnabled: (triggerId: string, enabled: boolean) => Promise<void>;
   onRemoveTrigger: (triggerId: string) => Promise<void>;
   onRunTrigger: (triggerId: string) => Promise<void>;
+  onCheckUpdate: () => void;
+  onDownloadUpdate: () => void;
+  onInstallUpdate: () => void;
+  onSetAutoCheck: (enabled: boolean) => void;
 }): React.ReactElement {
   const [exporting, setExporting] = React.useState(false);
   const [copying, setCopying] = React.useState(false);
@@ -230,6 +239,14 @@ export function SettingsPanel({
           </li>
         </ul>
       </Card>
+
+      <UpdateCard
+        update={state.update}
+        onCheck={onCheckUpdate}
+        onDownload={onDownloadUpdate}
+        onInstall={onInstallUpdate}
+        onSetAutoCheck={onSetAutoCheck}
+      />
 
       <TriggersCard
         groups={state.groups}

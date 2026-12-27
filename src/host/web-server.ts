@@ -143,6 +143,15 @@ export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
   IPC_CHANNELS.mcpRemove,
   IPC_CHANNELS.mcpTools,
   IPC_CHANNELS.mcpCall,
+  // The add-node wizard's connection test. The renderer reaches the host only
+  // through this token-gated local API, so excluding probe made the wizard fail
+  // with "channel is not available on the local API" on a real machine (v0.7.0).
+  // Probe only runs tools/list against the endpoint the caller typed — it
+  // installs nothing and records nothing — so it is no riskier than mcpInstall
+  // and mcpCall above, which persist servers and invoke tools. It stays off the
+  // remote gateway capability table (secure-gateway.ts): a paired phone must
+  // never aim this computer at an arbitrary endpoint with supplied credentials.
+  IPC_CHANNELS.mcpProbe,
   IPC_CHANNELS.taskList,
   IPC_CHANNELS.taskCreate,
   IPC_CHANNELS.taskUpdate,
@@ -174,6 +183,16 @@ export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
   IPC_CHANNELS.toolchainStatus,
   IPC_CHANNELS.toolchainSetDirs,
   IPC_CHANNELS.backupExport,
+  // In-client updates: the renderer is a client of this token-gated local API,
+  // so excluding these would break the update card exactly as excluding mcpProbe
+  // broke the add-node wizard. They stay off the remote gateway capability
+  // table (secure-gateway.ts): a paired phone must never download or install a
+  // replacement binary, and download/install require explicit confirmation.
+  IPC_CHANNELS.updateStatus,
+  IPC_CHANNELS.updateCheck,
+  IPC_CHANNELS.updateDownload,
+  IPC_CHANNELS.updateInstall,
+  IPC_CHANNELS.updateSetAutoCheck,
 ]);
 
 /**
@@ -185,9 +204,11 @@ export const LOCAL_API_CHANNELS: ReadonlySet<string> = new Set<string>([
  * rather than silently inheriting one.
  */
 export const LOCAL_API_EXCLUSIONS: Readonly<Partial<Record<IpcChannel, string>>> = {
-  // Probing takes an arbitrary endpoint plus credential headers from the caller;
-  // that is a wizard action for the person at the keyboard, not a scripting surface.
-  [IPC_CHANNELS.mcpProbe]: 'wizard-only endpoint probe with caller-supplied credentials',
+  // Empty today: every contract channel is reachable over the token-gated local
+  // API, because the renderer itself is a client of that API — excluding a
+  // channel the UI calls breaks the UI, as mcpProbe proved in v0.7.0. The map
+  // stays so the partition test keeps forcing a deliberate decision for each
+  // new channel instead of silent inheritance.
 };
 
 /**

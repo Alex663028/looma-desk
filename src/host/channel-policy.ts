@@ -126,6 +126,12 @@ export const CHANNEL_PERSISTENCE: Readonly<Record<IpcChannel, ChannelPersistence
   [IPC_CHANNELS.toolchainStatus]: 'none',
   [IPC_CHANNELS.toolchainSetDirs]: 'none',
   [IPC_CHANNELS.backupExport]: 'none',
+  // Update state and its settings file are owned by the update service, not SQLite.
+  [IPC_CHANNELS.updateStatus]: 'none',
+  [IPC_CHANNELS.updateCheck]: 'none',
+  [IPC_CHANNELS.updateDownload]: 'none',
+  [IPC_CHANNELS.updateInstall]: 'none',
+  [IPC_CHANNELS.updateSetAutoCheck]: 'none',
 };
 
 /** Channels whose success must be followed by a snapshot save before returning. */
@@ -257,6 +263,11 @@ export const CHANNEL_PAYLOAD_KIND: Readonly<Record<IpcChannel, ChannelPayloadKin
   [IPC_CHANNELS.toolchainStatus]: 'none',
   [IPC_CHANNELS.toolchainSetDirs]: 'required',
   [IPC_CHANNELS.backupExport]: 'none',
+  [IPC_CHANNELS.updateStatus]: 'none',
+  [IPC_CHANNELS.updateCheck]: 'optional',
+  [IPC_CHANNELS.updateDownload]: 'required',
+  [IPC_CHANNELS.updateInstall]: 'required',
+  [IPC_CHANNELS.updateSetAutoCheck]: 'required',
 };
 
 /**

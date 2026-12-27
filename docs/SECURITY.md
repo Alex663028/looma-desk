@@ -309,6 +309,17 @@ a cloud drive, its structural secret handling is a property of the builder:
   file that looks complete; a second export in the same second gets a `-2` suffix
   rather than replacing the first.
 
+## In-client updates
+
+The update service (`src/host/update-service.ts`) only ever connects to this
+repository's GitHub Releases: discovery, the installer and `SHA256SUMS.txt` are
+fetched from trusted release URLs, redirects are followed by hand and refused
+unless every hop stays on https and a GitHub asset host, and the downloaded
+installer must match its published SHA-256 before it can be installed. The
+installer is unsigned, so installing takes the person's explicit confirmation
+(including any SmartScreen prompt) and is never silent; the update channels are
+local-API only and absent from the remote gateway capability table.
+
 ## Startup integrity
 
 A desktop app that exits silently is a security problem as much as a usability one:

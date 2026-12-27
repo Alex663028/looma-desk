@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebServer, LOCAL_API_CHANNELS, LOCAL_API_EXCLUSIONS } from '../src/host/web-server.ts';
@@ -167,6 +167,49 @@ test('web: the allow-list covers every channel the renderer actually calls', () 
   }
   // desktop:* channels are Electron-only and have no host dispatch.
   assert.equal(LOCAL_API_CHANNELS.has('looma:desktop.remote-start'), false);
+});
+
+test('web: mcpProbe is reachable locally but never remotely (v0.7.0 wizard regression)', () => {
+  // v0.7.0 shipped the add-node wizard with probe in LOCAL_API_EXCLUSIONS, but the
+  // renderer reaches the host only through this local API, so "test connection"
+  // failed on a real machine with "channel is not available on the local API".
+  assert.equal(LOCAL_API_CHANNELS.has(IPC_CHANNELS.mcpProbe), true,
+    'the wizard calls probe through the local API; it must be exposed there');
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(LOCAL_API_EXCLUSIONS, IPC_CHANNELS.mcpProbe),
+    false, 'probe must not be excluded from the local API');
+  // Local-only stays local-only: a paired phone must not aim this computer at an
+  // arbitrary endpoint with caller-supplied credentials.
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(CHANNEL_CAPABILITY, IPC_CHANNELS.mcpProbe),
+    false, 'probe must stay off the remote gateway capability table');
+});
+
+test('web: every channel the renderer references is on the local API', () => {
+  // The renderer is a client of the local API, so any IPC_CHANNELS member it
+  // names must be dispatchable there. Scanning the source keeps a future
+  // exclusion from silently breaking a UI action the way mcpProbe broke.
+  const root = join(import.meta.dirname, '..', 'src', 'renderer');
+  const referenced = new Set<string>();
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (/\.(ts|tsx)$/.test(entry.name)) {
+        for (const match of readFileSync(path, 'utf8').matchAll(/IPC_CHANNELS\.([A-Za-z]+)/g)) {
+          referenced.add(match[1] as string);
+        }
+      }
+    }
+  };
+  walk(root);
+  assert.ok(referenced.size > 50, 'renderer channel scan found suspiciously few channels');
+  for (const name of referenced) {
+    const channel = (IPC_CHANNELS as Record<string, string>)[name];
+    assert.ok(channel, `renderer references unknown IPC_CHANNELS.${name}`);
+    assert.equal(LOCAL_API_CHANNELS.has(channel), true,
+      `renderer calls IPC_CHANNELS.${name} (${channel}) but the local API would refuse it`);
+  }
 });
 
 test('contract: every channel has an explicit local-API and remote decision', () => {

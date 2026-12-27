@@ -192,6 +192,15 @@ export const IPC_CHANNELS = {
   // Writes a plain-JSON archive of all local state. Read-only for the domain, and
   // deliberately not exposed to a paired phone: it is the whole dataset.
   backupExport: 'looma:backup.export',
+  // In-client updates. Local-only by construction: these channels are absent from
+  // the remote gateway capability table, so a paired phone can never check for,
+  // download or install a replacement binary on this computer. Download and
+  // install each require an explicit `{ confirm: true }` from the person.
+  updateStatus: 'looma:update.status',
+  updateCheck: 'looma:update.check',
+  updateDownload: 'looma:update.download',
+  updateInstall: 'looma:update.install',
+  updateSetAutoCheck: 'looma:update.set-auto-check',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
@@ -316,6 +325,40 @@ export interface ToolchainStatus {
   npmVersion: string | null;
   /** why the search failed, when it did */
   reason: string | null;
+}
+
+export type UpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'ready'
+  | 'installing'
+  | 'error';
+
+/**
+ * The update state the renderer renders. It carries no download URL and no
+ * filesystem path: where the installer came from and where it landed are host
+ * facts the interface never needs.
+ */
+export interface UpdateStatusView {
+  phase: UpdatePhase;
+  currentVersion: string;
+  /** Whether the client checks for a newer release once after launch. */
+  autoCheck: boolean;
+  latest: {
+    version: string;
+    /** Release-notes summary, already truncated by the host. */
+    notes: string;
+    assetName: string | null;
+    assetSize: number | null;
+  } | null;
+  progress: { downloaded: number; total: number } | null;
+  error: string | null;
+  /** Host clock of the last successful check, or null before the first one. */
+  checkedAt: number | null;
 }
 
 export interface UsageSummary {
@@ -506,6 +549,13 @@ export interface IpcRequestMap {
   'looma:toolchain.status': undefined;
   'looma:toolchain.set-dirs': { dirs: string[] };
   'looma:backup.export': undefined;
+  'looma:update.status': undefined;
+  /** `manual` distinguishes a button press (failures are shown) from the silent
+   *  launch check (failures are swallowed). */
+  'looma:update.check': { manual?: boolean } | undefined;
+  'looma:update.download': { confirm: true };
+  'looma:update.install': { confirm: true };
+  'looma:update.set-auto-check': { enabled: boolean };
 }
 
 export interface IpcResponseMap {
@@ -728,6 +778,12 @@ export interface IpcResponseMap {
     /** what was deliberately left out */
     redactions: string[];
   };
+  'looma:update.status': UpdateStatusView;
+  'looma:update.check': UpdateStatusView;
+  'looma:update.download': UpdateStatusView;
+  /** `ok` is true only when the installer process was actually spawned. */
+  'looma:update.install': UpdateStatusView & { ok: boolean };
+  'looma:update.set-auto-check': UpdateStatusView;
 }
 
 export interface IpcEnvelope<K extends keyof IpcRequestMap> {

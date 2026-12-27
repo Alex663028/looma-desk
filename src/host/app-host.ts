@@ -44,6 +44,7 @@ import { buildToolchainReport, persistToolchainDirsFile } from './toolchain.ts';
 import { newId, now } from '../core/util.ts';
 import { exportHostBackup } from './backup-export.ts';
 import { TriggerScheduler } from './trigger-scheduler.ts';
+import { UpdateService } from './update-service.ts';
 import { ChatClient, type RateLimitEvent } from '../core/models/chat-client.ts';
 import { RateWindowStore } from '../core/models/rate-windows.ts';
 import { ModelRegistry } from '../core/models/registry.ts';
@@ -137,6 +138,8 @@ export class AppHost {
   toolApprovals: ToolApprovalQueue;
   /** directories searched for node/npm before PATH; persisted beside the database */
   toolchainDirs: string[];
+  /** in-client updates: check/download/verify/install; see update-service.ts */
+  updateService: UpdateService;
   /** path of the state database, used to locate the toolchain settings file */
   dbPath: string;
   /** JSONL archive for audit rows rotated out of the live table, or null for :memory: */
@@ -328,6 +331,15 @@ export class AppHost {
           this.log('audit rotation failed', `${reason}: ${detail}`);
         },
       },
+    });
+    // Updates talk only to this repository's GitHub Releases and persist only
+    // the auto-check preference, beside the database like the toolchain dirs.
+    this.updateService = config.updateService ?? new UpdateService({
+      currentVersion: this.appVersion,
+      arch: process.arch,
+      settingsDir: this.dbPath === ':memory:' ? null : dirname(this.dbPath),
+      fetchImpl: this.fetchImpl,
+      clock: this.clock,
     });
     this.persistence = new HostPersistence(this);
     this.startedAt = this.clock();

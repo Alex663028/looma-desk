@@ -1,11 +1,12 @@
-// Update notices for packaged builds.
+// Update discovery for packaged builds.
 //
 // There is no silent self-installer: the build is unsigned, and replacing the
 // executable behind the person's back would be indistinguishable from tampering.
-// Instead, a packaged app asks GitHub's Releases API once per launch whether a newer
-// release exists, and only offers to open the official download page in the browser.
-// Every URL that opens externally is checked against this repository's release path,
-// so a compromised or malformed API response cannot redirect the person elsewhere.
+// Instead, the client asks GitHub's Releases API whether a newer release exists and
+// surfaces it in the interface; downloading and installing are separate, explicit
+// steps the person confirms (see `src/host/update-service.ts`). Every URL that is
+// followed is checked against this repository's release path, so a compromised or
+// malformed API response cannot redirect the person elsewhere.
 
 export const UPDATE_OWNER = 'Alex663028';
 export const UPDATE_REPO = 'looma-desk';
@@ -15,7 +16,12 @@ export const UPDATE_RELEASE_URL = `https://github.com/${UPDATE_OWNER}/${UPDATE_R
 export interface UpdateAsset {
   name: string;
   browser_download_url: string;
+  /** Byte size reported by the Releases API, when it reports a sane one. */
+  size?: number | null;
 }
+
+/** Release notes are shown as a summary in the client, never in full. */
+export const MAX_UPDATE_NOTES_LENGTH = 2_000;
 
 export interface UpdateInfo {
   /** Version without the leading `v`, e.g. `0.5.4`. */
@@ -24,6 +30,14 @@ export interface UpdateInfo {
   downloadUrl: string;
   /** Name of the matched asset, or null when only the release page can be offered. */
   assetName: string | null;
+  /** Release body, trimmed and truncated to a summary; empty when none was published. */
+  notes: string;
+  /** Byte size of the matched asset, or null when the feed did not report one. */
+  assetSize: number | null;
+  /** Trusted URL of the release's `SHA256SUMS.txt`, or null when it has none. */
+  checksumsUrl: string | null;
+  /** ISO timestamp the release was published, or null when the feed omitted it. */
+  publishedAt: string | null;
 }
 
 export type UpdateFetch = (
@@ -88,7 +102,8 @@ function isRepoReleaseUrl(raw: string): boolean {
   }
 }
 
-function isTrustedAssetUrl(raw: string): boolean {
+/** True only for a download URL under this repository's own Releases path. */
+export function isTrustedAssetUrl(raw: string): boolean {
   return isRepoReleaseUrl(raw) && new URL(raw).pathname.startsWith(
     `/${UPDATE_OWNER}/${UPDATE_REPO}/releases/download/`,
   );
@@ -102,7 +117,7 @@ function isTrustedAssetUrl(raw: string): boolean {
  * dots and underscores are all separators here; the version's own dots are
  * normalised on both sides, so matching stays exact for the rest of the name.
  */
-function comparableAssetName(name: string): string {
+export function comparableAssetName(name: string): string {
   return name.trim().toLowerCase().replace(/[.\s_]+/g, '-');
 }
 
@@ -143,9 +158,21 @@ function readAssets(raw: unknown): UpdateAsset[] {
     const url = record['browser_download_url'];
     if (typeof name !== 'string' || typeof url !== 'string') continue;
     if (!isTrustedAssetUrl(url)) continue;
-    assets.push({ name, browser_download_url: url });
+    const size = record['size'];
+    assets.push({
+      name,
+      browser_download_url: url,
+      size: typeof size === 'number' && Number.isFinite(size) && size >= 0 ? size : null,
+    });
   }
   return assets;
+}
+
+function summariseNotes(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const notes = raw.trim();
+  if (notes.length <= MAX_UPDATE_NOTES_LENGTH) return notes;
+  return `${notes.slice(0, MAX_UPDATE_NOTES_LENGTH).trimEnd()}…`;
 }
 
 /**
@@ -180,11 +207,24 @@ export async function checkForUpdate(options: CheckUpdateOptions): Promise<Updat
     const pageUrl = typeof release['html_url'] === 'string' && isRepoReleaseUrl(release['html_url'])
       ? release['html_url']
       : UPDATE_RELEASE_URL;
-    const asset = selectUpdateAsset(readAssets(release['assets']), version, options.arch ?? 'x64');
+    const assets = readAssets(release['assets']);
+    const asset = selectUpdateAsset(assets, version, options.arch ?? 'x64');
+    // The checksum file is only trusted from the same release path as the asset
+    // itself; `readAssets` has already dropped anything pointing elsewhere.
+    const checksums = assets.find(
+      (candidate) => comparableAssetName(candidate.name) === comparableAssetName('SHA256SUMS.txt'),
+    );
+    const publishedAt = typeof release['published_at'] === 'string' && release['published_at'].trim()
+      ? release['published_at']
+      : null;
     return {
       version,
       downloadUrl: asset ? asset.browser_download_url : pageUrl,
       assetName: asset ? asset.name : null,
+      notes: summariseNotes(release['body']),
+      assetSize: asset?.size ?? null,
+      checksumsUrl: checksums ? checksums.browser_download_url : null,
+      publishedAt,
     };
   } finally {
     clearTimeout(timer);

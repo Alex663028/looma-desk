@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  checkForUpdate, isNewerVersion, parseVersion, selectUpdateAsset, shouldOfferUpdate, UPDATE_FEED_URL,
+  checkForUpdate, comparableAssetName, isNewerVersion, isTrustedAssetUrl, parseVersion,
+  selectUpdateAsset, shouldOfferUpdate, UPDATE_FEED_URL,
   type UpdateAsset, type UpdateFetch,
 } from '../src/shell/update-check.ts';
 
@@ -19,10 +20,13 @@ function release(overrides: Record<string, unknown> = {}): Record<string, unknow
     html_url: RELEASE_URL,
     draft: false,
     prerelease: false,
+    body: 'Faster rounds and a quieter tray.',
+    published_at: '2026-12-20T00:00:00Z',
     assets: [
-      { name: 'Looma Desk-0.5.4-x64.zip', browser_download_url: `${DOWNLOAD_BASE}/Looma%20Desk-0.5.4-x64.zip` },
-      { name: 'Looma Desk-0.5.4-portable.exe', browser_download_url: `${DOWNLOAD_BASE}/Looma%20Desk-0.5.4-portable.exe` },
-      { name: 'Looma Desk-0.5.4-x64.exe', browser_download_url: INSTALLER_URL },
+      { name: 'Looma Desk-0.5.4-x64.zip', browser_download_url: `${DOWNLOAD_BASE}/Looma%20Desk-0.5.4-x64.zip`, size: 10 },
+      { name: 'Looma Desk-0.5.4-portable.exe', browser_download_url: `${DOWNLOAD_BASE}/Looma%20Desk-0.5.4-portable.exe`, size: 20 },
+      { name: 'Looma Desk-0.5.4-x64.exe', browser_download_url: INSTALLER_URL, size: 123_456 },
+      { name: 'SHA256SUMS.txt', browser_download_url: `${DOWNLOAD_BASE}/SHA256SUMS.txt`, size: 300 },
     ],
     ...overrides,
   };
@@ -68,11 +72,9 @@ test('update: GitHub-normalised dotted asset names still select the installer', 
     ],
   });
   const info = await checkForUpdate({ currentVersion: '0.5.3', fetchImpl: async () => response(200, dotted) });
-  assert.deepEqual(info, {
-    version: '0.5.4',
-    downloadUrl: `${DOWNLOAD_BASE}/Looma.Desk-0.5.4-x64.exe`,
-    assetName: 'Looma.Desk-0.5.4-x64.exe',
-  });
+  assert.equal(info?.version, '0.5.4');
+  assert.equal(info?.downloadUrl, `${DOWNLOAD_BASE}/Looma.Desk-0.5.4-x64.exe`);
+  assert.equal(info?.assetName, 'Looma.Desk-0.5.4-x64.exe');
   const portableOnly = [
     { name: 'Looma.Desk-0.5.4-portable.exe', browser_download_url: `${DOWNLOAD_BASE}/Looma.Desk-0.5.4-portable.exe` },
   ];
@@ -91,6 +93,10 @@ test('update: a newer release returns the installer url', async () => {
     version: '0.5.4',
     downloadUrl: INSTALLER_URL,
     assetName: 'Looma Desk-0.5.4-x64.exe',
+    notes: 'Faster rounds and a quieter tray.',
+    assetSize: 123_456,
+    checksumsUrl: `${DOWNLOAD_BASE}/SHA256SUMS.txt`,
+    publishedAt: '2026-12-20T00:00:00Z',
   });
 });
 
@@ -139,4 +145,46 @@ test('update: a skipped version stays quiet while newer releases are offered aga
   assert.equal(shouldOfferUpdate('0.5.5', '0.5.4'), true);
   assert.equal(shouldOfferUpdate('0.5.3', '0.5.4'), false);
   assert.equal(shouldOfferUpdate('0.5.4', 'not-a-version'), true);
+});
+
+test('update: notes are truncated, and missing metadata stays null', async () => {
+  const long = await checkForUpdate({
+    currentVersion: '0.5.3',
+    fetchImpl: async () => response(200, release({ body: `  ${'x'.repeat(5_000)}  ` })),
+  });
+  assert.ok(long && long.notes.length <= 2_001 && long.notes.endsWith('…'));
+  const bare = await checkForUpdate({
+    currentVersion: '0.5.3',
+    fetchImpl: async () => response(200, release({
+      body: undefined,
+      published_at: undefined,
+      assets: [{ name: 'Looma Desk-0.5.4-x64.exe', browser_download_url: INSTALLER_URL }],
+    })),
+  });
+  assert.equal(bare?.notes, '');
+  assert.equal(bare?.assetSize, null);
+  assert.equal(bare?.checksumsUrl, null);
+  assert.equal(bare?.publishedAt, null);
+});
+
+test('update: a checksums asset on an untrusted host is dropped', async () => {
+  const poisoned = release({
+    assets: [
+      { name: 'Looma Desk-0.5.4-x64.exe', browser_download_url: INSTALLER_URL, size: 1 },
+      { name: 'SHA256SUMS.txt', browser_download_url: 'https://evil.example/SHA256SUMS.txt' },
+    ],
+  });
+  const info = await checkForUpdate({ currentVersion: '0.5.3', fetchImpl: async () => response(200, poisoned) });
+  assert.equal(info?.checksumsUrl, null);
+});
+
+test('update: trusted-url and comparable-name helpers are exact', () => {
+  assert.equal(isTrustedAssetUrl(INSTALLER_URL), true);
+  assert.equal(isTrustedAssetUrl(RELEASE_URL), false, 'a tag page is not a download');
+  assert.equal(isTrustedAssetUrl('https://github.com/other/looma-desk/releases/download/v1/x.exe'), false);
+  assert.equal(isTrustedAssetUrl('http://github.com/Alex663028/looma-desk/releases/download/v1/x.exe'), false);
+  assert.equal(
+    comparableAssetName('Looma Desk-0.5.4-x64.exe'),
+    comparableAssetName('Looma.Desk_0.5.4-x64.exe'),
+  );
 });

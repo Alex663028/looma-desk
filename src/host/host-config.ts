@@ -17,6 +17,7 @@ import type { RemoteAccess } from '../core/remote/remote-access.ts';
 import type { MemoryService } from '../core/recall/memory-service.ts';
 import type { SecretsCodec } from '../core/models/credentials.ts';
 import type { CredentialStore } from '../core/models/types.ts';
+import type { UpdateService } from './update-service.ts';
 
 /** Files, directories and persisted settings the host reads or writes. */
 export interface HostStorageConfig {
@@ -63,6 +64,8 @@ export interface HostServiceConfig {
   agentInstaller?: AgentInstaller;
   /** injectable process runner for git, so tests never spawn one */
   worktreeRunner?: CommandRunner;
+  /** in-client update service; tests inject one with a fake fetch/spawn */
+  updateService?: UpdateService;
 }
 
 /** Identity and advisory presentation hooks. None of these affect round logic. */

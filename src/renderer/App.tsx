@@ -111,6 +111,9 @@ export function App(): React.ReactElement {
   React.useEffect(() => {
     void store.refresh();
     void store.loadCredentials();
+    // One quiet update check after launch, when the person left auto-check on.
+    // Failures stay silent; a newer release only lights the status bar.
+    void store.autoCheckUpdate();
   }, []);
 
   React.useEffect(() => {
@@ -736,6 +739,10 @@ export function App(): React.ReactElement {
               onSetTriggerEnabled={(triggerId, enabled) => store.setTriggerEnabled(triggerId, enabled)}
               onRemoveTrigger={(triggerId) => store.removeTrigger(triggerId)}
               onRunTrigger={(triggerId) => store.runTrigger(triggerId)}
+              onCheckUpdate={() => { void store.checkUpdate(); }}
+              onDownloadUpdate={() => { void store.downloadUpdate(); }}
+              onInstallUpdate={() => { void store.installUpdate(); }}
+              onSetAutoCheck={(enabled) => { void store.setAutoCheck(enabled); }}
             />
           ) : (
             <UsagePanel usage={state.usage} byGroup={state.usageByGroup} groups={state.groups} />
@@ -756,6 +763,15 @@ export function App(): React.ReactElement {
               onClick={() => navigate('mcp')}
             >
               {t('app.statusApprovals', { n: state.mcpApprovals.length })}
+            </button>
+          )}
+          {state.update?.latest && state.update.phase !== 'up-to-date' && (
+            <button
+              type="button"
+              className="statusbar__item statusbar__item--alert"
+              onClick={() => navigate('settings')}
+            >
+              {t('update.statusAvailable', { version: state.update.latest.version })}
             </button>
           )}
           <span className="statusbar__spacer" />

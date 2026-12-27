@@ -306,6 +306,8 @@ button.statusbar__item {
 .hint { margin: 0; font-size: var(--text-sm); color: var(--text-tertiary); line-height: var(--leading-relaxed); }
 .hint--danger { color: var(--status-danger); }
 .hint--attention { color: var(--status-warning); }
+.update-notes { white-space: pre-wrap; max-height: 12em; overflow-y: auto; }
+.update-progress { width: 100%; }
 .lede { margin: 0; color: var(--text-primary); font-size: var(--text-md); }
 
 /* ==== transcript =========================================================== */

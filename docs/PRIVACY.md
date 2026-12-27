@@ -16,13 +16,15 @@ single background exception described under "Update check" below.
   anything else in the selected context are sent to the OpenAI/Anthropic-compatible
   endpoint you add in **Models**. That provider's own privacy policy applies. API keys
   are stored locally, sealed with the operating-system keystore where available.
-- **Update check.** About eight seconds after a packaged build starts, it sends one
-  HTTPS request to `https://api.github.com/repos/Alex663028/looma-desk/releases/latest`
-  to see whether a newer release exists. The request carries no account identifier or
-  local data beyond ordinary HTTPS metadata (IP address and a `looma-desk-update-check`
+- **Update check.** After a packaged build starts, it sends one HTTPS request to
+  `https://api.github.com/repos/Alex663028/looma-desk/releases/latest` to see whether
+  a newer release exists. The request carries no account identifier or local data
+  beyond ordinary HTTPS metadata (IP address and a `looma-desk-update-check`
   User-Agent). It never downloads or installs anything by itself: if a newer release
-  exists, the interface offers to open the official GitHub release page in your
-  browser. Set `LOOMA_DISABLE_UPDATE_CHECK=1` before launch to disable it completely.
+  exists, the status bar flags it and **Settings → About / Update** lets you download
+  it in-client (verified against the release's `SHA256SUMS.txt`) and install it only
+  after your explicit confirmation. Turn the launch check off in Settings, or set
+  `LOOMA_DISABLE_UPDATE_CHECK=1` before launch to disable it completely.
 - **Agent Store / optional runtimes.** Installing or updating an external agent CLI or
   its private runtime is an explicit action; the download comes from the source named
   in the catalog.
