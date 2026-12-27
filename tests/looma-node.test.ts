@@ -4,7 +4,7 @@
 // node server over a loopback socket).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseMcpManifest } from '../src/core/mcp/manifest.ts';
@@ -14,6 +14,26 @@ import { createNodeServer } from '../node/lib/server.mjs';
 import { parseCron, cronMatches, CronError } from '../node/lib/cron.mjs';
 
 const TOKEN = 'test-token-that-is-long-enough-0123456789';
+
+/**
+ * Whether this process may create file symlinks at all.
+ *
+ * Windows answers `symlink()` with EPERM unless the user is elevated or Developer
+ * Mode is on, and the escape case below cannot be arranged without them. The OS is
+ * asked rather than the platform guessed, the same way the sandbox cases probe for
+ * bubblewrap, so the case still runs on a Windows machine that does allow symlinks.
+ */
+const SYMLINKS_ALLOWED = (() => {
+  const probe = mkdtempSync(join(tmpdir(), 'looma-symlink-probe-'));
+  try {
+    symlinkSync(join(probe, 'target.txt'), join(probe, 'link.txt'));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+})();
 
 function makeWorkspace() {
   const dir = mkdtempSync(join(tmpdir(), 'looma-node-'));
@@ -113,7 +133,9 @@ test('missing or wrong token is refused with a generic 401 and audited', async (
   assert.ok(!audit.includes(TOKEN));
 });
 
-test('files tools refuse traversal and symlink escapes', async () => {
+test('files tools refuse traversal and symlink escapes', {
+  skip: SYMLINKS_ALLOWED ? false : 'the OS refuses to create file symlinks (Windows without Developer Mode or elevation)',
+}, async () => {
   const { dir, shared } = makeWorkspace();
   symlinkSync(join(dir, 'secret.txt'), join(shared, 'escape.txt'));
   symlinkSync(dir, join(shared, 'escape-dir'));
