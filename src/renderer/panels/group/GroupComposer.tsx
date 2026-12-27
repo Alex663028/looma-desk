@@ -198,18 +198,30 @@ export function GroupComposer({
         />
         <div className="composer__bar">
           <span className="composer__hint">{t('groups.composerHint')}</span>
+          {composer.text.length > 0 && (
+            <span className="composer__count">{t('groups.chars', { n: composer.text.length })}</span>
+          )}
           {busy ? (
-            <Button variant="danger" onClick={onStop}>
-              {stopArmed ? t('groups.stopConfirm') : t('common.stop')}
-            </Button>
+            <button
+              type="button"
+              className={`composer__send composer__send--stop${stopArmed ? ' composer__send--armed' : ''}`}
+              onClick={onStop}
+              aria-label={stopArmed ? t('groups.stopConfirm') : t('common.stop')}
+              title={stopArmed ? t('groups.stopConfirm') : t('common.stop')}
+            >
+              ■
+            </button>
           ) : (
-            <Button
-              variant="primary"
+            <button
+              type="button"
+              className="composer__send"
               disabled={!group || !canSend(composer) || !affordances.canSend}
               onClick={onSend}
+              aria-label={t('common.send')}
+              title={t('common.send')}
             >
-              {composer.status === 'sending' ? t('common.sending') : t('common.send')}
-            </Button>
+              {composer.status === 'sending' ? '…' : '↑'}
+            </button>
           )}
         </div>
       </div>

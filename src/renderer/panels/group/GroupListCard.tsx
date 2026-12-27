@@ -31,6 +31,7 @@ export function GroupListCard({
   onCreate,
 }: GroupListCardProps): React.ReactElement {
   const [title, setTitle] = React.useState('');
+  const [search, setSearch] = React.useState('');
   const available = agents.filter((a) => a.state !== 'archived');
   // Preselect the first agent so "new conversation" is one click, like every
   // chat app; a single agent is a valid conversation.
@@ -102,13 +103,35 @@ export function GroupListCard({
         {groups.length === 0 ? (
           <EmptyState title={t('groups.empty.title')} hint={t('groups.empty.hint')} />
         ) : (
-          <ul className="rows">
-            {groups.map((g) => {
-              const summary = summarizeGroup(g, messagesByGroup[g.id] ?? [], formatCost);
+          <>
+          <input
+            className="input input--search conv-search"
+            value={search}
+            placeholder={t('groups.searchPlaceholder')}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <ul className="rows conv-rows">
+            {[...groups]
+              .map((g) => ({ g, summary: summarizeGroup(g, messagesByGroup[g.id] ?? [], formatCost) }))
+              .filter(({ summary }) => !search.trim()
+                || summary.title.toLowerCase().includes(search.trim().toLowerCase())
+                || summary.lastPreview.toLowerCase().includes(search.trim().toLowerCase()))
+              .sort((a, b) => (b.summary.lastActivityAt ?? 0) - (a.summary.lastActivityAt ?? 0))
+              .map(({ g, summary }, index, all) => {
+              const bucket = (at: number | null): string => {
+                if (at === null) return t('groups.earlier');
+                const d = new Date(at).toDateString();
+                if (d === new Date(now).toDateString()) return t('groups.today');
+                if (d === new Date(now - 24 * 60 * 60 * 1000).toDateString()) return t('groups.yesterday');
+                return t('groups.earlier');
+              };
+              const head = bucket(summary.lastActivityAt);
+              const showHead = index === 0 || bucket(all[index - 1]!.summary.lastActivityAt) !== head;
               return (
+                <React.Fragment key={g.id}>
+                {showHead && <li className="conv-rows__head" aria-hidden="true">{head}</li>}
                 <li
-                  key={g.id}
-                  className={`row row--pick${g.id === selectedGroupId ? ' row--active' : ''}`}
+                  className={`row row--pick conv-row${g.id === selectedGroupId ? ' row--active' : ''}`}
                   onClick={() => onSelect(g.id)}
                   role="button"
                   tabIndex={0}
@@ -134,9 +157,11 @@ export function GroupListCard({
                     )}
                   </div>
                 </li>
+                </React.Fragment>
               );
             })}
           </ul>
+          </>
         )}
       </Card>
     </>

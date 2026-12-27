@@ -122,21 +122,34 @@ export function GroupTimeline({
         </p>
       )}
       {visible.length === 0 ? (
-        <>
-          <EmptyState
-            title={filter ? t('groups.noMatch') : t('groups.noMessages')}
-            hint={filter ? t('groups.noMatchHint') : t('groups.noMessagesHint')}
-          />
-          {!filter && (
-            <div className="suggest-row">
-              {[t('groups.suggest1'), t('groups.suggest2'), t('groups.suggest3')].map((text) => (
-                <button key={text} type="button" className="suggest-chip" onClick={() => onSuggest(text)}>
+        filter ? (
+          <EmptyState title={t('groups.noMatch')} hint={t('groups.noMatchHint')} />
+        ) : (
+          /* Empty state like DSH/ZCode/WorkBuddy: a centred welcome with
+             suggestion cards, not a bare "no messages" line. */
+          <div className="chat-welcome">
+            <div className="chat-welcome__avatars" aria-hidden="true">
+              {group.members.slice(0, 6).map((m) => (
+                <span key={m.agentId} className="msg__avatar msg__avatar--agent chat-welcome__avatar">
+                  {(names[m.agentId] ?? 'Agent').slice(0, 1).toUpperCase()}
+                </span>
+              ))}
+            </div>
+            <h2 className="chat-welcome__title">
+              {t('groups.welcomeTitle', {
+                names: group.members.map((m) => names[m.agentId] ?? 'Agent').join(' · '),
+              })}
+            </h2>
+            <p className="chat-welcome__hint">{t('groups.welcomeHint')}</p>
+            <div className="suggest-grid">
+              {[t('groups.suggest1'), t('groups.suggest2'), t('groups.suggest3'), t('groups.suggest4')].map((text) => (
+                <button key={text} type="button" className="suggest-card" onClick={() => onSuggest(text)}>
                   {text}
                 </button>
               ))}
             </div>
-          )}
-        </>
+          </div>
+        )
       ) : (
         <ol className="timeline">
           {visible.map((m) => {
@@ -161,9 +174,25 @@ export function GroupTimeline({
               : m.author.kind === 'agent'
                 ? names[m.author.agentId] ?? 'Agent'
                 : t('groups.system');
+            const day = new Date(m.createdAt);
+            const prevDay = prev ? new Date(prev.createdAt) : null;
+            const newDay = !prevDay
+              || day.getFullYear() !== prevDay.getFullYear()
+              || day.getMonth() !== prevDay.getMonth()
+              || day.getDate() !== prevDay.getDate();
+            const today = new Date(now);
+            const yesterday = new Date(now - 24 * 60 * 60 * 1000);
+            const dayLabel = day.toDateString() === today.toDateString()
+              ? t('groups.today')
+              : day.toDateString() === yesterday.toDateString()
+                ? t('groups.yesterday')
+                : day.toLocaleDateString();
             return (
+              <React.Fragment key={m.id}>
+              {newDay && (
+                <li className="timeline__day" aria-hidden="true"><span>{dayLabel}</span></li>
+              )}
               <li
-                key={m.id}
                 className={`msg msg--${m.author.kind} msg--${m.kind}${startsTurn ? ' msg--turn-start' : ''}${sameAuthor ? ' msg--continued' : ''}`}
               >
                 <div className="msg__head">
@@ -207,19 +236,24 @@ export function GroupTimeline({
                 </div>
                 <div className="msg__body">
                   {m.kind === 'tool-call' || m.kind === 'tool-result'
-                    ? (m.body.length > 320 || m.body.split('\n').length > 8
-                      ? (
-                        <details className="msg__tool">
-                          <summary>
-                            {t('groups.toolExpand')} · {m.body.split('\n')[0]!.slice(0, 90)}
-                          </summary>
-                          <pre className="msg__toolpre">{m.body}</pre>
-                        </details>
-                      )
-                      : <pre className="msg__toolpre">{m.body}</pre>)
+                    ? (
+                      /* Tool activity is a collapsed card, like the tool
+                         timeline in DSH/ZCode/WorkBuddy: one summary line,
+                         full payload on expand. */
+                      <details className="msg__tool">
+                        <summary>
+                          <span className="msg__toolkind">
+                            {m.kind === 'tool-call' ? t('groups.toolCall') : t('groups.toolResult')}
+                          </span>
+                          <span className="msg__toolsummary">{m.body.split('\n')[0]!.slice(0, 90)}</span>
+                        </summary>
+                        <pre className="msg__toolpre">{m.body}</pre>
+                      </details>
+                    )
                     : <Markdown source={m.body} />}
                 </div>
               </li>
+              </React.Fragment>
             );
           })}
         </ol>
@@ -236,6 +270,9 @@ export function GroupTimeline({
       {live && (
         <div className="msg msg--agent msg--text msg--live" aria-live="polite">
           <div className="msg__head">
+            <span className="msg__avatar msg__avatar--agent" aria-hidden="true">
+              {(names[live.agentId] ?? 'Agent').slice(0, 1).toUpperCase()}
+            </span>
             <span className="msg__author">{names[live.agentId] ?? 'Agent'}</span>
             <Badge tone="active">{t('groups.streaming')}</Badge>
           </div>

@@ -317,3 +317,21 @@ test('conversation pane fills the pane and single-agent creation is allowed', as
   assert.doesNotMatch(list, /picked\.length < 2/);
   assert.match(list, /picked\.length < 1/);
 });
+
+// --- conversation window: agent-client chat style (DSH/ZCode/WorkBuddy) ---
+test('chat style: user bubbles right, agent full-width, welcome cards, round send', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync(new URL('../src/renderer/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.msg--human \{\s+align-self: flex-end; max-width: 75%;/);
+  assert.match(css, /\.msg \{ background: transparent; border-left: 0;/);
+  assert.match(css, /\.composer__send \{\s+width: 34px; height: 34px; border-radius: var\(--radius-full\);/);
+  assert.match(css, /\.chat-welcome \{/);
+  assert.match(css, /\.suggest-grid \{ display: grid;/);
+  const timeline = readFileSync(new URL('../src/renderer/panels/group/GroupTimeline.tsx', import.meta.url), 'utf8');
+  assert.match(timeline, /chat-welcome__title/);
+  assert.match(timeline, /groups\.suggest4/);
+  assert.match(timeline, /msg__toolkind/);
+  const list = readFileSync(new URL('../src/renderer/panels/group/GroupListCard.tsx', import.meta.url), 'utf8');
+  assert.match(list, /groups\.searchPlaceholder/);
+  assert.match(list, /conv-rows__head/);
+});
