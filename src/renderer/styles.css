@@ -703,3 +703,40 @@ button.statusbar__item {
   padding: var(--space-1) var(--space-3); text-align: left;
 }
 .md__table th { background: var(--bg-inset); font-weight: var(--weight-semibold); }
+
+/* ==== conversation: full-pane chat layout =================================
+   Like every chat/agent app: the conversation fills the whole pane, the
+   message list is the only scroller, and the composer is pinned to the
+   bottom at full column width. Content column is centred and capped, the
+   container is not. */
+.main__body:has(> .panel--conversation) { overflow: hidden; padding: 0; }
+.panel--conversation {
+  height: 100%; min-height: 0; align-items: stretch; gap: 0;
+  grid-template-columns: minmax(var(--list-min), var(--list-max)) minmax(0, 1fr);
+}
+.panel--conversation .panel__list {
+  min-height: 0; overflow-y: auto; padding: var(--space-5);
+  border-right: var(--hairline) solid var(--border-default);
+}
+.panel__detail--conversation {
+  min-height: 0; height: 100%; padding: var(--space-5) var(--space-6);
+  gap: var(--space-4);
+}
+.card--conversation {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+}
+.card--conversation .card__head { flex-shrink: 0; }
+.card--conversation .card__body {
+  flex: 1; min-height: 0; overflow-y: auto;
+}
+.card--conversation .timeline-wrap,
+.card--conversation .timeline {
+  width: 100%; max-width: 860px; margin-inline: auto;
+}
+.panel__detail--conversation .composer {
+  flex-shrink: 0; width: 100%; max-width: 860px; margin-inline: auto;
+}
+@media (max-width: 1080px) {
+  .panel--conversation { grid-template-rows: minmax(0, 38%) minmax(0, 1fr); }
+  .panel--conversation .panel__list { border-right: 0; border-bottom: var(--hairline) solid var(--border-default); }
+}

@@ -28,8 +28,8 @@ export function buildNewGroup(input: CreateGroupInput, ts: number): Group {
     throw new GroupEngineError('agentIds must be a list of agent ids');
   }
   const unique = [...new Set(input.agentIds)];
-  if (unique.length < 2 || unique.length > 6) {
-    throw new GroupEngineError('A group requires between 2 and 6 distinct agents');
+  if (unique.length < 1 || unique.length > 6) {
+    throw new GroupEngineError('A conversation requires between 1 and 6 distinct agents');
   }
   if (input.contextWindow !== undefined && !['all', 'recent', 'mentions-only'].includes(input.contextWindow)) {
     throw new GroupEngineError('contextWindow must be all, recent or mentions-only');

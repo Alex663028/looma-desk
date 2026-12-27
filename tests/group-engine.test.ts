@@ -32,9 +32,11 @@ function makeEngine(opts: { maxTokens?: number | null; maxTurns?: number | null;
 
 const human = { eventId: 'evt-1', author: { kind: 'human' } as const, body: 'Ship it', mentions: [] };
 
-test('F2: requires 2-6 distinct agents (duplicates are de-duplicated)', () => {
+test('F2: requires 1-6 distinct agents (duplicates are de-duplicated)', () => {
   const e = new GroupEngine({ adapter: new MockAgentAdapter() });
-  assert.throws(() => e.createGroup({ title: 'x', agentIds: ['only-one'] }), GroupEngineError);
+  assert.throws(() => e.createGroup({ title: 'x', agentIds: [] }), GroupEngineError);
+  const single = e.createGroup({ title: 'solo', agentIds: ['only-one'] });
+  assert.equal(single.members.length, 1);
   const dedup = e.createGroup({ title: 'x', agentIds: ['a', 'a', 'b'] });
   assert.equal(dedup.members.length, 2);
   assert.throws(() => e.createGroup({ title: 'x', agentIds: ['1', '2', '3', '4', '5', '6', '7'] }), GroupEngineError);

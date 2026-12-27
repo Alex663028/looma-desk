@@ -304,3 +304,16 @@ test('composer: read-only says why, and a budget stop blocks sending', () => {
   assert.equal(fine.modelLabel, 'offline mock');
   assert.equal(fine.budgetWarningKey, null);
 });
+
+// --- conversation pane layout (regression: small-box chat, cannot create) ---
+test('conversation pane fills the pane and single-agent creation is allowed', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync(new URL('../src/renderer/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.main__body:has\(> \.panel--conversation\) \{ overflow: hidden; padding: 0; \}/);
+  assert.match(css, /\.panel--conversation \{\s+height: 100%;/);
+  assert.match(css, /\.card--conversation \.card__body \{\s+flex: 1; min-height: 0; overflow-y: auto;/);
+  assert.match(css, /\.panel__detail--conversation \.composer \{\s+flex-shrink: 0; width: 100%;/);
+  const list = readFileSync(new URL('../src/renderer/panels/group/GroupListCard.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(list, /picked\.length < 2/);
+  assert.match(list, /picked\.length < 1/);
+});

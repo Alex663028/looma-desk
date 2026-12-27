@@ -31,7 +31,18 @@ export function GroupListCard({
   onCreate,
 }: GroupListCardProps): React.ReactElement {
   const [title, setTitle] = React.useState('');
+  const available = agents.filter((a) => a.state !== 'archived');
+  // Preselect the first agent so "new conversation" is one click, like every
+  // chat app; a single agent is a valid conversation.
   const [picked, setPicked] = React.useState<Identifier[]>([]);
+  React.useEffect(() => {
+    setPicked((prev) => {
+      const valid = prev.filter((id) => available.some((a) => a.id === id));
+      if (valid.length > 0) return valid;
+      return available.length > 0 ? [available[0]!.id] : [];
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [available.map((a) => a.id).join(',')]);
 
   function togglePick(id: Identifier): void {
     setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -39,6 +50,54 @@ export function GroupListCard({
 
   return (
     <>
+      <Card title={t('groups.new')}>
+        {available.length === 0 ? (
+          <EmptyState title={t('groups.new')} hint={t('groups.noAgents')} />
+        ) : (
+          <form
+            className="form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (picked.length < 1) return;
+              const fallback = available
+                .filter((a) => picked.includes(a.id))
+                .map((a) => a.displayName)
+                .join(' · ');
+              onCreate(title.trim() || fallback || t('groups.new'), picked);
+              setTitle('');
+            }}
+          >
+            <input
+              className="input"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={t('groups.titlePlaceholder')}
+            />
+            <div className="chips">
+              {available.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  className={`chip${picked.includes(a.id) ? ' chip--on' : ''}`}
+                  aria-pressed={picked.includes(a.id)}
+                  onClick={() => togglePick(a.id)}
+                >
+                  {a.displayName}
+                </button>
+              ))}
+            </div>
+            <Button
+              variant="primary"
+              type="submit"
+              disabled={busy || picked.length < 1 || picked.length > 6}
+              title={picked.length < 1 ? t('groups.pickAtLeastOne') : undefined}
+            >
+              {t('groups.create', { n: picked.length })}
+            </Button>
+          </form>
+        )}
+      </Card>
+
       <Card title={t('groups.title')} meta={<span>{groups.length}</span>}>
         {groups.length === 0 ? (
           <EmptyState title={t('groups.empty.title')} hint={t('groups.empty.hint')} />
@@ -79,42 +138,6 @@ export function GroupListCard({
             })}
           </ul>
         )}
-      </Card>
-
-      <Card title={t('groups.new')}>
-        <form
-          className="form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            onCreate(title.trim(), picked);
-            setTitle('');
-            setPicked([]);
-          }}
-        >
-          <input
-            className="input"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder={t('groups.titlePlaceholder')}
-            required
-          />
-          <div className="chips">
-            {agents.filter((a) => a.state !== 'archived').map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                className={`chip${picked.includes(a.id) ? ' chip--on' : ''}`}
-                aria-pressed={picked.includes(a.id)}
-                onClick={() => togglePick(a.id)}
-              >
-                {a.displayName}
-              </button>
-            ))}
-          </div>
-          <Button variant="primary" type="submit" disabled={busy || title.trim().length === 0 || picked.length < 2}>
-            {t('groups.create', { n: picked.length })}
-          </Button>
-        </form>
       </Card>
     </>
   );

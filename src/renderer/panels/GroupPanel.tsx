@@ -290,7 +290,7 @@ export function GroupPanel({
   }
 
   return (
-    <div className="panel panel--split">
+    <div className="panel panel--split panel--conversation">
       <div className="panel__list">
         <GroupListCard
           agents={agents}
@@ -306,8 +306,9 @@ export function GroupPanel({
         />
       </div>
 
-      <div className="panel__detail">
+      <div className="panel__detail panel__detail--conversation">
         <Card
+          className="card--conversation"
           title={group ? group.title : t('groups.pickFirst')}
           meta={
             group ? (

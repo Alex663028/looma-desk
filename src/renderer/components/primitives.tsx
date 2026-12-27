@@ -37,14 +37,16 @@ export function Card({
   meta,
   children,
   footer,
+  className,
 }: {
   title?: string;
+  className?: string;
   meta?: React.ReactNode;
   children: React.ReactNode;
   footer?: React.ReactNode;
 }): React.ReactElement {
   return (
-    <section className="card">
+    <section className={className ? `card ${className}` : 'card'}>
       {(title || meta) && (
         <header className="card__head">
           {title && <h2 className="card__title">{title}</h2>}

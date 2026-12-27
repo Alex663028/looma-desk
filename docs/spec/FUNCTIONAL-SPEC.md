@@ -110,7 +110,7 @@ can be active at once; exporting then importing reproduces the Roster.
 
 The application MUST:
 
-1. Create a Group with a human participant and 2–6 Agent participants.
+1. Create a Group with a human participant and 1–6 Agent participants.
 2. Support four turn policies: round-robin, mention-triggered, host-assigned, and
    bounded relay.
 3. Maintain a message timeline containing human messages, Agent replies, system
