@@ -339,6 +339,21 @@ export type UpdatePhase =
   | 'error';
 
 /**
+ * Why an update check/download failed, classified by the host so the
+ * interface can give network advice in the person's language instead of
+ * echoing a raw `fetch failed`. `other` covers non-network failures
+ * (checksum, trust, platform) whose message already says what happened.
+ */
+export type UpdateErrorKind =
+  | 'dns'
+  | 'refused'
+  | 'timeout'
+  | 'tls'
+  | 'reset'
+  | 'network'
+  | 'other';
+
+/**
  * The update state the renderer renders. It carries no download URL and no
  * filesystem path: where the installer came from and where it landed are host
  * facts the interface never needs.
@@ -357,6 +372,10 @@ export interface UpdateStatusView {
   } | null;
   progress: { downloaded: number; total: number } | null;
   error: string | null;
+  /** Classified cause of `error`, for localised network advice; null when no error. */
+  errorKind: UpdateErrorKind | null;
+  /** Trusted GitHub page for manual download when the in-client path fails. */
+  releasePageUrl: string;
   /** Host clock of the last successful check, or null before the first one. */
   checkedAt: number | null;
 }

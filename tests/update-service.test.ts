@@ -9,7 +9,11 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { UpdateService } from '../src/host/update-service.ts';
+import {
+  classifyUpdateError,
+  describeUpdateError,
+  UpdateService,
+} from '../src/host/update-service.ts';
 import { AppHost } from '../src/host/app-host.ts';
 import { IPC_CHANNELS, type UpdateStatusView } from '../src/contracts/ipc.ts';
 import { LOCAL_API_CHANNELS } from '../src/host/web-server.ts';
@@ -80,6 +84,7 @@ function service(options: MockOptions & { platform?: string } = {}): {
     settingsDir: dir,
     tmpDir: dir,
     platform: options.platform ?? 'win32',
+    retryDelayMs: 0,
     fetchImpl: mockFetch(options),
     spawnImpl: (command) => {
       spawned.push(command);
@@ -120,6 +125,69 @@ test('update service: automatic check failure is silent, manual reports it', asy
   const loud = await manual.check(true);
   assert.equal(loud.phase, 'error');
   assert.match(loud.error ?? '', /offline/);
+  assert.equal(loud.releasePageUrl, 'https://github.com/Alex663028/looma-desk/releases/latest');
+});
+
+test('update service: a failed check retries once before reporting', async () => {
+  let feedCalls = 0;
+  const flaky = (async (input: string | URL | Request) => {
+    if (String(input) === FEED) {
+      feedCalls += 1;
+      if (feedCalls === 1) {
+        const cause = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+        throw Object.assign(new Error('fetch failed'), { cause });
+      }
+    }
+    return mockFetch()(input as never);
+  }) as typeof fetch;
+  const dir = mkdtempSync(join(tmpdir(), 'looma-update-'));
+  const svc = new UpdateService({
+    currentVersion: '0.7.1', arch: 'x64', settingsDir: dir, tmpDir: dir,
+    platform: 'win32', retryDelayMs: 0, fetchImpl: flaky,
+  });
+  const status = await svc.check(true);
+  assert.equal(feedCalls, 2, 'first failure is retried');
+  assert.equal(status.phase, 'available');
+  assert.equal(status.error, null);
+  assert.equal(status.errorKind, null);
+});
+
+test('update service: manual check failure is classified with its cause', async () => {
+  const dns = Object.assign(
+    new Error('getaddrinfo ENOTFOUND api.github.com'),
+    { code: 'ENOTFOUND' },
+  );
+  const failing = (async () => {
+    throw Object.assign(new Error('fetch failed'), { cause: dns });
+  }) as typeof fetch;
+  const dir = mkdtempSync(join(tmpdir(), 'looma-update-'));
+  const svc = new UpdateService({
+    currentVersion: '0.7.1', arch: 'x64', settingsDir: dir, tmpDir: dir,
+    platform: 'win32', retryDelayMs: 0, fetchImpl: failing,
+  });
+  const status = await svc.check(true);
+  assert.equal(status.phase, 'error');
+  assert.equal(status.errorKind, 'dns');
+  assert.match(status.error ?? '', /fetch failed \(getaddrinfo ENOTFOUND api\.github\.com\)/);
+});
+
+test('update errors: Node and Chromium spellings classify alike', () => {
+  const withCause = (code: string) => Object.assign(new Error('fetch failed'), {
+    cause: Object.assign(new Error(code), { code }),
+  });
+  assert.equal(classifyUpdateError(withCause('ENOTFOUND')), 'dns');
+  assert.equal(classifyUpdateError(new Error('net::ERR_NAME_NOT_RESOLVED')), 'dns');
+  assert.equal(classifyUpdateError(withCause('ECONNREFUSED')), 'refused');
+  assert.equal(classifyUpdateError(new Error('net::ERR_PROXY_CONNECTION_FAILED')), 'refused');
+  assert.equal(classifyUpdateError(withCause('ETIMEDOUT')), 'timeout');
+  assert.equal(classifyUpdateError(new Error('net::ERR_TIMED_OUT')), 'timeout');
+  assert.equal(classifyUpdateError(withCause('UNABLE_TO_VERIFY_LEAF_SIGNATURE')), 'tls');
+  assert.equal(classifyUpdateError(new Error('net::ERR_CERT_AUTHORITY_INVALID')), 'tls');
+  assert.equal(classifyUpdateError(withCause('ECONNRESET')), 'reset');
+  assert.equal(classifyUpdateError(new Error('net::ERR_CONNECTION_RESET')), 'reset');
+  assert.equal(classifyUpdateError(new Error('fetch failed')), 'network');
+  assert.equal(classifyUpdateError(new Error('checksum mismatch')), 'other');
+  assert.match(describeUpdateError(withCause('ECONNRESET')), /fetch failed \(ECONNRESET\)/);
 });
 
 test('update service: download verifies the checksum and becomes ready', async () => {

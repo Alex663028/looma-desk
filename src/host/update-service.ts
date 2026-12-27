@@ -13,11 +13,12 @@ import { createHash } from 'node:crypto';
 import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { UpdatePhase, UpdateStatusView } from '../contracts/ipc.ts';
+import type { UpdateErrorKind, UpdatePhase, UpdateStatusView } from '../contracts/ipc.ts';
 import {
   checkForUpdate,
   comparableAssetName,
   isTrustedAssetUrl,
+  UPDATE_RELEASE_URL,
   type UpdateInfo,
 } from '../shell/update-check.ts';
 
@@ -55,10 +56,76 @@ export interface UpdateServiceOptions {
   clock?: () => number;
   /** Injectable so tests can exercise the size ceiling without 512 MB. */
   maxDownloadBytes?: number;
+  /** Pause before the one automatic retry of a failed check; tests set 0. */
+  retryDelayMs?: number;
 }
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Flattens an error and its `cause` chain into searchable text.
+ *
+ * Node's fetch hides the real failure one level down (`fetch failed` with a
+ * cause carrying `ENOTFOUND`/`ECONNRESET`/…), and Chromium's stack reports
+ * `net::ERR_NAME_NOT_RESOLVED`-style messages. Both spellings must classify,
+ * because the preferred-fetch adapter may surface either — or both at once.
+ */
+function errorChainText(error: unknown): string {
+  const parts: string[] = [];
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current !== null && current !== undefined; depth += 1) {
+    if (current instanceof Error) {
+      parts.push(current.name, current.message);
+      const code = (current as { code?: unknown }).code;
+      if (typeof code === 'string') parts.push(code);
+      current = (current as { cause?: unknown }).cause;
+    } else {
+      parts.push(String(current));
+      break;
+    }
+  }
+  return parts.join(' ');
+}
+
+/** Classifies an update failure so the interface can advise, not just echo. */
+export function classifyUpdateError(error: unknown): UpdateErrorKind {
+  const text = errorChainText(error);
+  if (/ENOTFOUND|EAI_AGAIN|ERR_NAME_NOT_RESOLVED|ERR_NAME_RESOLUTION_FAILED|getaddrinfo/i.test(text)) return 'dns';
+  if (/CERT|TLS|SSL|ERR_CERT|UNABLE_TO_VERIFY|DEPTH_ZERO|SELF_SIGNED/i.test(text)) return 'tls';
+  if (/ECONNREFUSED|ERR_CONNECTION_REFUSED|ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED/i.test(text)) return 'refused';
+  if (/AbortError|aborted|ETIMEDOUT|ERR_TIMED_OUT|ERR_CONNECTION_TIMED_OUT|timeout/i.test(text)) return 'timeout';
+  if (/ECONNRESET|EPIPE|ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_NETWORK_CHANGED|socket hang up/i.test(text)) return 'reset';
+  if (/fetch failed|ERR_INTERNET_DISCONNECTED|ERR_NETWORK|ERR_ADDRESS_UNREACHABLE|EHOSTUNREACH|ENETUNREACH|network/i.test(text)) return 'network';
+  return 'other';
+}
+
+/**
+ * A one-line diagnostic: the message plus the cause summary Node hides.
+ *
+ * `fetch failed` alone tells the person nothing; `fetch failed
+ * (ENOTFOUND: getaddrinfo ENOTFOUND api.github.com)` tells them (and us)
+ * exactly which layer broke. Bounded, because it lands in the interface.
+ */
+export function describeUpdateError(error: unknown): string {
+  const message = messageOf(error);
+  let detail = '';
+  let current: unknown = error instanceof Error
+    ? (error as { cause?: unknown }).cause
+    : undefined;
+  for (let depth = 0; depth < 4 && current instanceof Error; depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    const piece = typeof code === 'string' && !current.message.includes(code)
+      ? `${code}: ${current.message}`
+      : current.message;
+    if (piece && piece !== message && !message.includes(piece)) {
+      detail = detail ? `${detail} ← ${piece}` : piece;
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  const full = detail ? `${message} (${detail})` : message;
+  return full.length > 300 ? `${full.slice(0, 297)}…` : full;
 }
 
 /** The portable exe is not an installer; only the NSIS build may be installed. */
@@ -77,12 +144,14 @@ export class UpdateService {
   private readonly platform: string;
   private readonly clock: () => number;
   private readonly maxDownloadBytes: number;
+  private readonly retryDelayMs: number;
 
   private phase: UpdatePhase = 'idle';
   private autoCheck: boolean;
   private latest: UpdateInfo | null = null;
   private progress: { downloaded: number; total: number } | null = null;
   private error: string | null = null;
+  private errorKind: UpdateErrorKind | null = null;
   private checkedAt: number | null = null;
   /** Verified installer on disk, set only in the `ready` phase. */
   private downloadedPath: string | null = null;
@@ -98,6 +167,7 @@ export class UpdateService {
     this.platform = options.platform ?? process.platform;
     this.clock = options.clock ?? Date.now;
     this.maxDownloadBytes = options.maxDownloadBytes ?? MAX_UPDATE_BYTES;
+    this.retryDelayMs = options.retryDelayMs ?? 1_500;
     this.autoCheck = this.readAutoCheck();
   }
 
@@ -116,6 +186,8 @@ export class UpdateService {
         : null,
       progress: this.progress ? { ...this.progress } : null,
       error: this.error,
+      errorKind: this.errorKind,
+      releasePageUrl: UPDATE_RELEASE_URL,
       checkedAt: this.checkedAt,
     };
   }
@@ -170,12 +242,9 @@ export class UpdateService {
     const previous = this.phase;
     this.phase = 'checking';
     this.error = null;
+    this.errorKind = null;
     try {
-      const info = await checkForUpdate({
-        currentVersion: this.currentVersion,
-        arch: this.arch,
-        fetchImpl: (url, init) => this.fetchImpl(url, init),
-      });
+      const info = await this.checkWithRetry();
       this.checkedAt = this.clock();
       this.latest = info;
       this.progress = null;
@@ -184,13 +253,45 @@ export class UpdateService {
     } catch (e) {
       if (manual) {
         this.phase = 'error';
-        this.error = `update check failed: ${messageOf(e)}`;
+        this.error = `update check failed: ${describeUpdateError(e)}`;
+        this.errorKind = classifyUpdateError(e);
       } else {
         this.phase = previous === 'error' ? 'idle' : previous;
         this.error = null;
+        this.errorKind = null;
       }
     }
     return this.status();
+  }
+
+  /**
+   * One check, retried once after a short pause.
+   *
+   * A single dropped connection or a proxy that was still waking up should
+   * not be reported as "updates are broken"; two failures in a row is a
+   * network fact worth surfacing. The retry is only for thrown failures —
+   * an HTTP answer (even 404) already came back and retrying changes nothing.
+   */
+  private async checkWithRetry(): Promise<UpdateInfo | null> {
+    const attempt = (): Promise<UpdateInfo | null> => checkForUpdate({
+      currentVersion: this.currentVersion,
+      arch: this.arch,
+      fetchImpl: (url, init) => this.fetchImpl(url, init),
+    });
+    try {
+      return await attempt();
+    } catch {
+      if (this.retryDelayMs > 0) {
+        await new Promise((resolve) => { setTimeout(resolve, this.retryDelayMs); });
+      }
+      try {
+        return await attempt();
+      } catch (second) {
+        // The second failure is the current state of the network; the first
+        // is history. Report the fresher one.
+        throw second;
+      }
+    }
   }
 
   /**
@@ -218,6 +319,7 @@ export class UpdateService {
     }
     this.phase = 'downloading';
     this.error = null;
+    this.errorKind = null;
     this.progress = { downloaded: 0, total: info.assetSize ?? 0 };
     const dir = join(this.tmpDir, `looma-update-${info.version}`);
     const filePath = join(dir, info.assetName.replace(/[^A-Za-z0-9._-]/g, '-'));
@@ -238,7 +340,7 @@ export class UpdateService {
     } catch (e) {
       rmSync(filePath, { force: true });
       this.downloadedPath = null;
-      return this.fail(messageOf(e));
+      return this.fail(describeUpdateError(e), classifyUpdateError(e));
     }
   }
 
@@ -266,6 +368,7 @@ export class UpdateService {
     }
     this.phase = 'installing';
     this.error = null;
+    this.errorKind = null;
     try {
       const child = this.spawnImpl(this.downloadedPath, [], { detached: true, stdio: 'ignore' });
       child.unref();
@@ -276,9 +379,10 @@ export class UpdateService {
     }
   }
 
-  private fail(message: string): UpdateStatusView {
+  private fail(message: string, kind: UpdateErrorKind = 'other'): UpdateStatusView {
     this.phase = 'error';
     this.error = message;
+    this.errorKind = kind;
     return this.status();
   }
 

@@ -338,7 +338,9 @@ export class AppHost {
       currentVersion: this.appVersion,
       arch: process.arch,
       settingsDir: this.dbPath === ':memory:' ? null : dirname(this.dbPath),
-      fetchImpl: this.fetchImpl,
+      // Update traffic prefers Chromium's stack (system proxy) when the
+      // shell provides it; see src/shell/update-fetch.ts.
+      fetchImpl: config.updateFetchImpl ?? this.fetchImpl,
       clock: this.clock,
     });
     this.persistence = new HostPersistence(this);

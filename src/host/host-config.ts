@@ -60,6 +60,12 @@ export interface HostServiceConfig {
   pairingCodeFactory?: () => string;
   credentials?: CredentialStore;
   fetchImpl?: typeof fetch;
+  /**
+   * Fetch for update traffic only. The desktop shell supplies Chromium's
+   * network stack here (system proxy + OS certificates); headless runs fall
+   * back to `fetchImpl`. Kept separate so model traffic keeps Node's stack.
+   */
+  updateFetchImpl?: typeof fetch;
   /** injected in tests so no real process is spawned */
   agentInstaller?: AgentInstaller;
   /** injectable process runner for git, so tests never spawn one */

@@ -94,6 +94,9 @@ export function UpdateCard({
       {phase === 'error' && update?.error && (
         <p className="hint hint--danger">{t('update.error', { message: update.error })}</p>
       )}
+      {phase === 'error' && update?.errorKind && update.errorKind !== 'other' && (
+        <p className="hint">{t(`update.errorKind.${update.errorKind}`)}</p>
+      )}
 
       <div className="toolbar">
         <Button disabled={!update || busy} onClick={onCheck}>
@@ -108,6 +111,16 @@ export function UpdateCard({
           <Button variant="primary" onClick={onInstall}>
             {t('update.install')}
           </Button>
+        )}
+        {phase === 'error' && update?.releasePageUrl && (
+          <a
+            className="btn btn--secondary"
+            href={update.releasePageUrl}
+            target="_blank"
+            rel="noreferrer noopener"
+          >
+            {t('update.manualDownload')}
+          </a>
         )}
       </div>
     </Card>

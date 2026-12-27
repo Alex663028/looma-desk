@@ -3,7 +3,7 @@
 // The main process is compiled to CommonJS (see tsconfig.electron.json), which is
 // the loader Electron fully supports for process APIs. Under CommonJS the API comes
 // from the plain `electron` specifier; the `electron/main` subpath is ESM-only.
-import { app, BrowserWindow, shell, dialog } from 'electron';
+import { app, BrowserWindow, net, shell, dialog } from 'electron';
 import type { Tray } from 'electron';
 import { dirname, join } from 'node:path';
 import { mkdirSync, existsSync, writeFileSync } from 'node:fs';
@@ -23,6 +23,7 @@ import {
   sandboxMarkerPath, stampSandboxMarker,
 } from './main-markers.ts';
 import { scheduleUpdateCheck } from './update-prompt.ts';
+import { createPreferredUpdateFetch } from './update-fetch.ts';
 import {
   decideSandboxRelaunch, mergeStartupNotices, resolveSandboxPolicy,
   resolveStartupSandbox, shouldRetryWithoutSandbox,
@@ -150,6 +151,10 @@ async function startServices(): Promise<AppContext> {
   const host = new AppHost({
     dbPath: join(dataDir, 'state.sqlite'),
     appVersion: app.getVersion(),
+    // Updates go through Chromium's network stack so the system proxy and
+    // OS certificates apply (Node fetch ignores both, which breaks update
+    // checks wherever GitHub needs a proxy); Node fetch stays as fallback.
+    updateFetchImpl: createPreferredUpdateFetch(net),
     // The startup log is the only trail a packaged app leaves; catalog actions go in it.
     log: (step: string, detail?: string) => note(step, detail ?? ''),
     // A catalog the person maintains themselves, so third-party agents can be added
