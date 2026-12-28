@@ -10,8 +10,8 @@ import {
   decideSandboxRelaunch,
   formatSandboxMarker,
   mergeStartupNotices,
-  resolveSandboxPolicy,
-  resolveStartupSandbox,
+  resolveSandboxPolicy as resolveSandboxPolicyForPlatform,
+  resolveStartupSandbox as resolveStartupSandboxForPlatform,
   retrySandboxAfterFailedStamp,
   sandboxMarkerIsFresh,
   sandboxMarkerReason,
@@ -19,7 +19,22 @@ import {
   shouldRetryWithoutSandbox,
   writeSandboxMarkerFile,
   type SandboxFallbackInput,
+  type SandboxPolicyInput,
+  type StartupSandboxInput,
 } from '../src/shell/sandbox-policy.ts';
+
+// The host platform must not leak into these tests: the policy default differs
+// on Windows (no-sandbox) from Linux/macOS (sandbox on), so a bare
+// resolveSandboxPolicy({}) asserts opposite things on a Windows CI runner and
+// a Linux dev machine. Default every call to Linux here; Windows behaviour is
+// covered by the cases that pass platform: 'win32' explicitly.
+function resolveSandboxPolicy(input: SandboxPolicyInput) {
+  return resolveSandboxPolicyForPlatform({ platform: 'linux', ...input });
+}
+
+function resolveStartupSandbox(input: StartupSandboxInput) {
+  return resolveStartupSandboxForPlatform({ platform: 'linux', ...input });
+}
 
 function tempDir(): { dir: string; cleanup: () => void } {
   const dir = mkdtempSync(join(tmpdir(), 'looma-sandbox-'));
