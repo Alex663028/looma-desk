@@ -4,7 +4,6 @@
 // the same guard the update channels use, so a stray or replayed request cannot end
 // the session.
 import { DESKTOP_WINDOW_ACTIONS, IPC_CHANNELS, type DesktopWindowAction, type DesktopWindowReply } from '../../contracts/ipc.ts';
-import type { AppHost } from '../app-host.ts';
 import { ChannelPayloadError } from '../channel-policy.ts';
 import { fieldsOf, requireText } from './fields.ts';
 import type { HandlerTable } from './registry.ts';
@@ -13,7 +12,7 @@ const ACTIONS: ReadonlySet<string> = new Set<string>(DESKTOP_WINDOW_ACTIONS);
 
 export const desktopHandlers: HandlerTable = {
   [IPC_CHANNELS.desktopWindow]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const action = requireText(p, 'action');
     // The union is refused by name, never narrowed on trust: an unknown string must

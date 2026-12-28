@@ -154,6 +154,52 @@ test('files tools refuse traversal and symlink escapes', {
   });
 });
 
+test('files tools refuse dangling symlinks, not just live escapes', {
+  skip: SYMLINKS_ALLOWED ? false : 'the OS refuses to create file symlinks (Windows without Developer Mode or elevation)',
+}, async () => {
+  // Regression: `existsSync`/`realpath` follow links, so a dangling symlink
+  // (target does not exist yet) looked like "no file here" and the old
+  // parent check waved it through — files.write then created the target
+  // outside the root. Every component is now lstat-checked.
+  const { dir, shared } = makeWorkspace();
+  // Dangling final component pointing outside the root at a missing target.
+  symlinkSync(join(dir, 'pwned.txt'), join(shared, 'dangle.txt'));
+  // Final component pointing outside at a file that does exist.
+  symlinkSync(join(dir, 'secret.txt'), join(shared, 'live.txt'));
+  // Intermediate directory component is a link to outside.
+  symlinkSync(dir, join(shared, 'linked-dir'));
+  // Dangling intermediate component: the directory it names does not exist.
+  symlinkSync(join(dir, 'no-such-dir'), join(shared, 'dangle-dir'));
+  // A link that stays inside the root is refused too: no component below the
+  // root may be a symlink, so the rule never depends on where it points.
+  symlinkSync(join(shared, 'hello.txt'), join(shared, 'inside-link.txt'));
+  await withNode(makeConfig(dir), async (url) => {
+    for (const path of ['dangle.txt', 'live.txt', 'linked-dir/pwned.txt', 'dangle-dir/pwned.txt', 'inside-link.txt']) {
+      const write = await callMcpTool(loomaRecord(url), 'files.write', { path, content: 'escaped' });
+      assert.equal(write.isError, true, `files.write must refuse ${path}`);
+    }
+    assert.equal(existsSync(join(dir, 'pwned.txt')), false, 'the dangling target must not be created');
+    assert.equal(readFileSync(join(dir, 'secret.txt'), 'utf8'), 'outside the root', 'the live target must not be overwritten');
+    assert.equal(readFileSync(join(shared, 'hello.txt'), 'utf8'), 'hello node');
+
+    for (const path of ['dangle.txt', 'live.txt', 'linked-dir/secret.txt', 'inside-link.txt']) {
+      const read = await callMcpTool(loomaRecord(url), 'files.read', { path });
+      assert.equal(read.isError, true, `files.read must refuse ${path}`);
+      assert.ok(!read.text.includes('outside the root'));
+    }
+    for (const path of ['linked-dir', 'dangle-dir']) {
+      const list = await callMcpTool(loomaRecord(url), 'files.list', { path });
+      assert.equal(list.isError, true, `files.list must refuse ${path}`);
+    }
+    // Ordinary paths still work, including creating a new file and listing
+    // the root that merely contains the links.
+    const writeOk = await callMcpTool(loomaRecord(url), 'files.write', { path: 'note.txt', content: 'inside' });
+    assert.equal(writeOk.isError, false);
+    const listOk = await callMcpTool(loomaRecord(url), 'files.list', { path: '.' });
+    assert.equal(listOk.isError, false);
+  });
+});
+
 test('schedule only runs whitelisted commands and persists jobs', async () => {
   const { dir } = makeWorkspace();
   await withNode(makeConfig(dir), async (url) => {

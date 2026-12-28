@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -82,7 +82,6 @@ function service(options: MockOptions & { platform?: string } = {}): {
     currentVersion: '0.7.1',
     arch: 'x64',
     settingsDir: dir,
-    tmpDir: dir,
     platform: options.platform ?? 'win32',
     retryDelayMs: 0,
     fetchImpl: mockFetch(options),
@@ -142,7 +141,7 @@ test('update service: a failed check retries once before reporting', async () =>
   }) as typeof fetch;
   const dir = mkdtempSync(join(tmpdir(), 'looma-update-'));
   const svc = new UpdateService({
-    currentVersion: '0.7.1', arch: 'x64', settingsDir: dir, tmpDir: dir,
+    currentVersion: '0.7.1', arch: 'x64', settingsDir: dir,
     platform: 'win32', retryDelayMs: 0, fetchImpl: flaky,
   });
   const status = await svc.check(true);
@@ -162,7 +161,7 @@ test('update service: manual check failure is classified with its cause', async 
   }) as typeof fetch;
   const dir = mkdtempSync(join(tmpdir(), 'looma-update-'));
   const svc = new UpdateService({
-    currentVersion: '0.7.1', arch: 'x64', settingsDir: dir, tmpDir: dir,
+    currentVersion: '0.7.1', arch: 'x64', settingsDir: dir,
     platform: 'win32', retryDelayMs: 0, fetchImpl: failing,
   });
   const status = await svc.check(true);
@@ -197,8 +196,12 @@ test('update service: download verifies the checksum and becomes ready', async (
   assert.equal(status.phase, 'ready');
   assert.equal(status.progress?.downloaded, INSTALLER_BYTES.length);
   assert.equal(status.progress?.total, INSTALLER_BYTES.length);
-  const files = readdirSync(join(dir, 'looma-update-0.8.0'));
-  assert.deepEqual(files, ['Looma.Desk-0.8.0-x64.exe']);
+  const files = readdirSync(join(dir, 'updates', 'looma-update-0.8.0'));
+  assert.deepEqual(files, ['Looma.Desk-0.8.0-x64.exe'],
+    'the verified installer waits in the app data directory, not the shared temp area');
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(join(dir, 'updates')).mode & 0o777, 0o700, 'owner-only update directory');
+  }
 
   const installed = await svc.install();
   assert.equal(installed.ok, true);
@@ -213,7 +216,7 @@ test('update service: a redirect to a non-GitHub host is refused', async () => {
   const status = await svc.download();
   assert.equal(status.phase, 'error');
   assert.match(status.error ?? '', /untrusted host evil\.example/);
-  assert.equal(existsSync(join(dir, 'looma-update-0.8.0', 'Looma.Desk-0.8.0-x64.exe')), false);
+  assert.equal(existsSync(join(dir, 'updates', 'looma-update-0.8.0', 'Looma.Desk-0.8.0-x64.exe')), false);
 });
 
 test('update service: a checksum mismatch deletes the file and errors', async () => {
@@ -223,7 +226,7 @@ test('update service: a checksum mismatch deletes the file and errors', async ()
   const status = await svc.download();
   assert.equal(status.phase, 'error');
   assert.match(status.error ?? '', /does not match/);
-  assert.equal(existsSync(join(dir, 'looma-update-0.8.0', 'Looma.Desk-0.8.0-x64.exe')), false);
+  assert.equal(existsSync(join(dir, 'updates', 'looma-update-0.8.0', 'Looma.Desk-0.8.0-x64.exe')), false);
 });
 
 test('update service: a missing checksum entry deletes the file and errors', async () => {
@@ -232,7 +235,7 @@ test('update service: a missing checksum entry deletes the file and errors', asy
   const status = await svc.download();
   assert.equal(status.phase, 'error');
   assert.match(status.error ?? '', /no entry/);
-  assert.equal(existsSync(join(dir, 'looma-update-0.8.0', 'Looma.Desk-0.8.0-x64.exe')), false);
+  assert.equal(existsSync(join(dir, 'updates', 'looma-update-0.8.0', 'Looma.Desk-0.8.0-x64.exe')), false);
 });
 
 test('update service: download without an installer asset is refused', async () => {
@@ -275,11 +278,11 @@ test('update channels: confirm is required and status round-trips', async () => 
   const host = new AppHost({ dbPath: ':memory:', updateService: svc });
   try {
     await assert.rejects(
-      () => host.dispatch(IPC_CHANNELS.updateDownload, {}),
+      () => host.dispatch(IPC_CHANNELS.updateDownload, {} as never),
       /requires explicit confirmation/,
     );
     await assert.rejects(
-      () => host.dispatch(IPC_CHANNELS.updateInstall, { confirm: false }),
+      () => host.dispatch(IPC_CHANNELS.updateInstall, { confirm: false } as never),
       /requires explicit confirmation/,
     );
     const status = await host.dispatch(IPC_CHANNELS.updateStatus, undefined) as UpdateStatusView;
@@ -314,4 +317,73 @@ test('update channels: local API only, never the remote gateway', () => {
       `${channel} must stay off the remote surface`,
     );
   }
+});
+
+
+test('update service: an installer tampered with after verification is refused and deleted', async () => {
+  const { svc, dir, spawned } = service();
+  await svc.check(true);
+  await svc.download();
+  const installer = join(dir, 'updates', 'looma-update-0.8.0', 'Looma.Desk-0.8.0-x64.exe');
+  assert.equal(existsSync(installer), true);
+  // Anything that could write between download and the install click — the
+  // old sandbox grant over %TEMP% being the motivating case — must not get
+  // its bytes executed as the update.
+  writeFileSync(installer, 'tampered-installer-bytes');
+  const status = await svc.install();
+  assert.equal(status.ok, false);
+  assert.equal(status.phase, 'error');
+  assert.match(status.error ?? '', /changed after it was verified/);
+  assert.deepEqual(spawned, [], 'the tampered installer is never spawned');
+  assert.equal(existsSync(installer), false, 'the tampered file is deleted');
+  const retry = await svc.install();
+  assert.equal(retry.ok, false);
+  assert.match(retry.error ?? '', /no verified update/);
+  assert.deepEqual(spawned, []);
+});
+
+test('update service: install re-verifies and a missing installer is refused', async () => {
+  const { svc, dir, spawned } = service();
+  await svc.check(true);
+  await svc.download();
+  const first = await svc.install();
+  assert.equal(first.ok, true, 'the untouched verified installer still installs');
+  // Cancelling the unsigned installer's prompt leaves the service in
+  // `installing`; the retry re-verifies rather than trusting the first pass.
+  const second = await svc.install();
+  assert.equal(second.ok, true);
+  assert.equal(spawned.length, 2);
+  rmSync(join(dir, 'updates', 'looma-update-0.8.0', 'Looma.Desk-0.8.0-x64.exe'));
+  const missing = await svc.install();
+  assert.equal(missing.ok, false);
+  assert.match(missing.error ?? '', /changed after it was verified/);
+  assert.equal(spawned.length, 2, 'nothing spawns for a missing installer');
+});
+
+test('update service: an explicit download directory is honoured', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'looma-update-'));
+  const downloadDir = join(dir, 'app-data', 'updates');
+  const svc = new UpdateService({
+    currentVersion: '0.7.1', arch: 'x64', settingsDir: dir, downloadDir,
+    platform: 'win32', retryDelayMs: 0, fetchImpl: mockFetch(),
+    spawnImpl: () => ({ unref: () => undefined }),
+  });
+  await svc.check(true);
+  const status = await svc.download();
+  assert.equal(status.phase, 'ready');
+  assert.equal(
+    existsSync(join(downloadDir, 'looma-update-0.8.0', 'Looma.Desk-0.8.0-x64.exe')),
+    true,
+  );
+});
+
+test('update service: without an app data directory the download is refused, not temp', async () => {
+  const svc = new UpdateService({
+    currentVersion: '0.7.1', arch: 'x64', settingsDir: null,
+    platform: 'win32', retryDelayMs: 0, fetchImpl: mockFetch(),
+  });
+  await svc.check(true);
+  const status = await svc.download();
+  assert.equal(status.phase, 'error');
+  assert.match(status.error ?? '', /refusing to download it into the shared temp directory/);
 });

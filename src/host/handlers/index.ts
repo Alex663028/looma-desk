@@ -16,9 +16,9 @@ import { pluginsHandlers } from './plugins.ts';
 import { mcpHandlers } from './mcp.ts';
 import { updateHandlers } from './update.ts';
 import { desktopHandlers } from './desktop.ts';
-import { mergeHandlers, type ChannelHandler } from './registry.ts';
+import { mergeHandlers, type AnyChannelHandler } from './registry.ts';
 
-let table: Map<string, ChannelHandler> | null = null;
+let table: Map<string, AnyChannelHandler> | null = null;
 
 /**
  * The handler for every channel, built once.
@@ -26,7 +26,7 @@ let table: Map<string, ChannelHandler> | null = null;
  * Lazy so importing this module has no side effect, and cached so a dispatch costs a
  * Map lookup rather than rebuilding seven objects per request.
  */
-export function channelHandlers(): Map<string, ChannelHandler> {
+export function channelHandlers(): Map<string, AnyChannelHandler> {
   if (table) return table;
   table = mergeHandlers(
     appHandlers,
@@ -47,4 +47,4 @@ export function channelHandlers(): Map<string, ChannelHandler> {
 }
 
 export { mergeHandlers, unhandledChannels } from './registry.ts';
-export type { ChannelHandler, HandlerTable } from './registry.ts';
+export type { AnyChannelHandler, ChannelHandler, HandlerTable } from './registry.ts';

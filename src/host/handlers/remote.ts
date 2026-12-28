@@ -2,7 +2,7 @@
 import { IPC_CHANNELS } from '../../contracts/ipc.ts';
 import type { RemoteCapability } from '../../contracts/domain.ts';
 import { MAX_GRANT_TTL_MS } from '../../core/remote/permission-gate.ts';
-import { HostError, type AppHost } from '../app-host.ts';
+import { HostError } from '../app-host.ts';
 import { fieldsOf, optionalString, requireString, requireText } from './fields.ts';
 import type { HandlerTable } from './registry.ts';
 
@@ -17,12 +17,12 @@ const GRANTABLE: ReadonlySet<RemoteCapability> = new Set<RemoteCapability>(['gro
 
 export const remoteHandlers: HandlerTable = {
   [IPC_CHANNELS.remoteStatus]: (host) => {
-    const h = host as AppHost;
+    const h = host;
     return { enabled: h.remote.enabled, devices: h.remote.status().pairedDevices };
   },
 
   [IPC_CHANNELS.remoteDevices]: (host) => {
-    const h = host as AppHost;
+    const h = host;
     return {
       devices: h.remote.trustedDevices().map((d) => ({
         id: d.id,
@@ -37,7 +37,7 @@ export const remoteHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.remotePair]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const code = requireString(p, 'code');
     const label = requireString(p, 'label');
@@ -47,15 +47,15 @@ export const remoteHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.remoteRevoke]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const deviceId = requireText(fieldsOf(payload), 'deviceId');
     return { revoked: h.remote.revokeDevice(deviceId) };
   },
 
-  [IPC_CHANNELS.remoteAudit]: (host) => (host as AppHost).remote.auditRecords(),
+  [IPC_CHANNELS.remoteAudit]: (host) => host.remote.auditRecords(),
 
   [IPC_CHANNELS.remoteGrant]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const deviceId = optionalString(p, 'deviceId');
     const capability = String(p['capability'] ?? '') as RemoteCapability;
@@ -77,7 +77,7 @@ export const remoteHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.remoteStart]: async (host) => {
-    const h = host as AppHost;
+    const h = host;
     if (!h.remoteController) {
       return { ok: false, reason: 'remote access is not available in this mode; run with --remote' };
     }
@@ -86,13 +86,13 @@ export const remoteHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.remotePairingQr]: async (host) => {
-    const h = host as AppHost;
+    const h = host;
     if (!h.remoteController) return { svg: null, code: null };
     return h.remoteController.pairingQr();
   },
 
   [IPC_CHANNELS.remoteStop]: async (host) => {
-    const h = host as AppHost;
+    const h = host;
     if (h.remoteController) await h.remoteController.stop();
     return { ok: true };
   },

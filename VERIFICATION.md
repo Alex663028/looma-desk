@@ -1,8 +1,10 @@
 # Verification evidence
 
-Runtime for the current pass (0.5.5): Node v26.13.1 on Windows 10 Pro (build 19044),
-pnpm 11.22.0, TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled Node
-24.22.3). Earlier passes name the Node version they ran on.
+Runtime for the current pass (0.7.5): the 0.7.x releases were built and
+published by the GitHub Actions release workflow on windows-latest; the
+gate numbers re-measured for this entry ran on Linux with Node v24.22.1,
+pnpm 11.22.0, TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1
+(bundled Node 24.22.3). Earlier passes name the Node version they ran on.
 
 > **How to read this file.** Every row is a command that was actually run, and the
 > numbers are copied from its output. A row is only true of the tree it was run
@@ -12,6 +14,53 @@ pnpm 11.22.0, TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1 (bundled
 > after packaging and use `--require-distributables` (or
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
+
+## 2026-12-27 — remote nodes, in-client updates, conversation restyle (0.7.0–0.7.5, published)
+
+Six releases in one day, each driven by real-device use and each gated by a
+full `pnpm run verify` before tagging. Test totals are the verify run's own
+counts for that version:
+
+| Version | Commit | What shipped | Verify tests |
+|---|---|---|---|
+| 0.7.0 | `8fd398c` | looma-node daemon (`node/`), packaging, add-node wizard | 1133 |
+| 0.7.1 | `0820dd7` | add-node probe fix; in-client updates (check → download → SHA-256 verify → confirmed install) | 1150 |
+| 0.7.2 | `fce1559` | full-pane conversation layout, single-agent conversations | 1151 |
+| 0.7.3 | `a610b31` | update traffic through Chromium's network stack (system proxy), retry, classified errors, manual-download fallback | 1162 |
+| 0.7.4 | `ae96469` | agent-style conversation window | 1163 |
+| 0.7.5 | `d3ccc4a` | left-rail app menu replaces the native menu bar | 1185 (1181 passing, 0 failed, 4 skipped) |
+
+- Re-measured on this tree (Linux, Node v24.22.1,
+  `ELECTRON_SKIP_BINARY_DOWNLOAD=1`): 1185 tests, 1178 passing, 0 failed,
+  7 skipped (Windows-only paths). Coverage over `src/**` excluding
+  `src/renderer/**`: **94.95% lines / 84.49% branches / 91.68% functions**
+  against the 85/75/80 thresholds. The thresholds used to live only in
+  `test:coverage`, which nothing ran; `verify` now runs the suite once with
+  those flags, so the release workflow enforces them. The looma-node
+  packaging dry run (`scripts/verify-looma-node.mjs`: deterministic
+  18,685-byte tarball, exact file list, no live config) is in the same chain.
+- **Real hardware (Le Max2, Alpine aarch64):** looma-node 0.1.0 installed and
+  running; after a DHCP address move (`.200` → `.201`, static binding set on
+  the router) the node answered `401` unauthenticated over Wi-Fi and was
+  added in looma 0.7.1 as an enabled, online node with `system.status`
+  listed. That closes the add-node loop on hardware.
+- **Found on the real machine, fixed same day:** the 0.7.1 update check
+  failed with `fetch failed` because Node's fetch ignores the system proxy
+  (fixed in 0.7.3; 0.7.3 itself had to be installed manually once); the
+  add-node wizard probe was excluded from the local API the renderer uses
+  (fixed in 0.7.1).
+- **Not verified — do not read the table above as covering these:** no agent
+  has yet been created, authorized for the node, and observed calling its
+  tools; the node's `files`/`schedule`/`ha` tool groups have not been
+  enabled or exercised on the Le Max2; the 0.7.4 conversation visuals and
+  the 0.7.5 hamburger menu have not had a human click-through on the
+  reference Windows machine; in-client updating end-to-end from 0.7.3
+  onward (check → download → verify → install on the real machine) is
+  unconfirmed; 48-hour node stability has not been observed.
+- **Signing:** every published 0.7.x installer is **unsigned**. The SignPath
+  route is prepared in-repo but not applied for/approved and no signing
+  secrets are configured, so the workflow records `unsigned`. See
+  `docs/SIGNING.md` for the routes and the release checklist.
 
 ## 2026-12-22 — plugin/MCP trust-boundary pass (0.6.0, unreleased)
 

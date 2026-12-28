@@ -4,6 +4,26 @@ What this is, how to run it, what has been verified, and what is honestly not do
 
 - **Product:** Looma Desk — a local-first desktop control plane for a team of AI agents.
 
+- **2026-12-27 remote-node and in-client-update pass (published v0.7.0–v0.7.5;
+  `package.json`/`APP_VERSION` 0.7.5):** v0.7.0 ships **looma-node**, a
+  zero-dependency daemon under `node/` that turns an always-on machine into a
+  governable remote MCP node (Streamable HTTP, Bearer-token auth, optional IP
+  allowlist, JSONL audit with hashed parameters, tool groups off by default
+  except `system`), plus an add-node wizard in the client; `pnpm run
+  package:node` builds the deterministic `looma-node-<version>.tar.gz`.
+  v0.7.1 adds **in-client updates**: the client checks GitHub Releases,
+  downloads the installer, verifies it against the release `SHA256SUMS.txt`,
+  and installs only after explicit confirmation — never silently; v0.7.3
+  routes update traffic through Electron's Chromium network stack so the
+  system proxy applies. v0.7.2/v0.7.4 restyle the conversation pane
+  full-pane, agent-client style; v0.7.5 replaces the native menu bar with a
+  left-rail app menu. Behaviour suite at 0.7.5: 1185 tests (1181 passing,
+  0 failed, 4 skipped on the release machine). **All published 0.7.x
+  installers are unsigned** (see §5). Real-device status is recorded in
+  [VERIFICATION.md](VERIFICATION.md): the Le Max2 node loop was verified on
+  hardware; the 0.7.4/0.7.5 visuals and the node's `files`/`schedule`/`ha`
+  tool groups were not yet human-verified when this was written.
+
 - **2026-12-22 plugin/MCP trust-boundary pass (unreleased, version 0.6.0 in
   `package.json`/`APP_VERSION`; the published GitHub Release is still v0.5.5):**
   MCP tool access is default-deny per agent (breaking: agents that relied on
@@ -62,7 +82,8 @@ What this is, how to run it, what has been verified, and what is honestly not do
   `SHA256SUMS.txt` and `sbom.cdx.json` from the tagged clean commit. Rebuild and
   release only from a clean commit. 366 files scanned by the compliance gate.
 - **Code:** 216 source files · 82 test files.
-- **Tests:** 1071 run, 1071 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-22) ·
+- **Tests:** 1071 run, 1071 passing, 0 failed, 0 skipped, 0 cancelled, 0 todo (2026-12-22;
+  superseded by the 0.7.5 counts at the top) ·
   five TypeScript projects typecheck clean (`base`, `renderer`, `desktop`, `electron`/host,
   and `node` for the two ESM entry points).
 - **Runtime:** state needs `node:sqlite` — Node 24 for source runs, Electron 45.4.1
@@ -132,7 +153,10 @@ Your data lives in `%APPDATA%\Looma Desk\data\state.sqlite`.
 ### Build and verify the repaired artifacts
 
 ```sh
-pnpm run verify:source     # compliance, runtime, isolated tests, 5 typechecks, icon, compiled bundles
+pnpm run verify            # compliance, docs, runtime, quality, golden journey, tests with
+                           # coverage thresholds (85/75/80) enforced, looma-node packaging
+                           # dry run, 5 typechecks, icon
+pnpm run verify:source     # verify + compiled bundles
 pnpm run dist:release      # clean build: NSIS + portable .exe + .zip
 node scripts/checksum-release.mjs --require-all
 pnpm run verify:release    # clean git checkout + exact artifacts + strict bundle/checksum gates
@@ -161,6 +185,8 @@ and an ASCII-only output path.
 | **MCP tools** | Install, enable, remove and inspect stdio MCP servers from a JSON manifest; list and call their tools from the MCP panel. Each operation runs one short-lived process with a filtered environment, bounded output and a timeout; Windows `.cmd`/`.bat` shims launch through `cmd.exe` and refuse arguments cmd.exe could reinterpret. |
 | **Models** | Any OpenAI-compatible or Anthropic-compatible endpoint. Per-agent binding; cost comes from the provider's own token counts. The agent store is separate and is not an inference backend. |
 | **Remote** | A phone pairs over TLS with a single-use code, proves pinned Ed25519 identities in a mutual handshake, then signs every request. Capabilities are granted per device; revocation takes effect on the next request. |
+| **Remote nodes** | looma-node (`node/`, packaged by `pnpm run package:node`) turns an always-on machine into a remote MCP node the same default-deny, approval and audit rules govern. Bearer-token auth, optional IP allowlist, tool groups (`system` on; `files` root-confined, `schedule` allowlist-only, `ha`) off unless enabled. No TLS in the daemon — LAN/VPN only. |
+| **Updates** | In-client since 0.7.1: check GitHub Releases (once after launch, can be turned off), download the installer, verify its SHA-256 against the release `SHA256SUMS.txt`, install only on explicit confirmation. Never silent, never self-installing; update traffic uses Chromium's network stack (0.7.3) so the system proxy applies, with a manual-download fallback link. |
 | **Durability** | Mutations commit to SQLite before success is reported. Failed transactions do not advance the incremental writer's seen/live state, so changed rows and deletions remain pending for retry. |
 | **Control** | A running round can be stopped or retried from the conversation UI. Retry re-asks that reply's own question under a fresh event id, so inference really runs again. |
 | **Backup** | Settings → 导出数据 writes a plain-JSON archive of local state to `backups/`. Credentials, provider header values and the keystore file are excluded by construction; a paired phone cannot request it. |
@@ -222,16 +248,19 @@ acceptance evidence.
 
 ## 5. What is not done
 
-1. **Artifacts are unsigned.** The annotated tag `v0.5.5` marks the current release
-   commit `4366379`; `.github/workflows/release.yml` published the GitHub Release
-   `Looma Desk 0.5.5` (NSIS installer, zip, portable exe, `SHA256SUMS.txt`,
-   `sbom.cdx.json`) to the public repository `https://github.com/Alex663028/looma-desk`
-   from that tag. The earlier `v0.5.4` tag marks `5962bc0`. The local `release/` folder
-   still holds the 0.5.4 rebuild from 2026-12-21; rebuild with `pnpm run dist:release`
-   from a clean checkout if you need matching bytes and regenerate
-   `release/SHA256SUMS.txt`. No build is code-signed. Because electron-builder output is
-   not reproducible, bytes from different builds differ; each build's `build-info.json`
-   and `SHA256SUMS.txt` describe that build's own bytes.
+1. **Artifacts are unsigned — including every published 0.7.x release.** Releases
+   through v0.7.5 (2026-12-27) were published by `.github/workflows/release.yml`
+   to `https://github.com/Alex663028/looma-desk` as NSIS installer, zip, portable
+   exe, `SHA256SUMS.txt` and `sbom.cdx.json`, and none of them is code-signed:
+   SmartScreen warns, and the in-client updater's SHA-256 check against
+   `SHA256SUMS.txt` is the integrity guarantee that exists today. The SignPath
+   material (`.signpath/artifact-configuration.xml`, workflow steps gated on
+   `SIGNPATH_ORGANIZATION_ID`) is prepared but not active — no application has
+   been approved and no signing variable/secret is configured, so the steps
+   skip. Because electron-builder output is not reproducible, bytes from
+   different builds differ; each build's `build-info.json` and `SHA256SUMS.txt`
+   describe that build's own bytes. (Historical detail: the v0.5.5 tag marks
+   `4366379`, v0.5.4 marks `5962bc0`.)
 2. **No human click-through of this tree.** Smoke mode proves Electron main/CommonJS loading,
    database/host startup, HTTP startup and renderer serving, and was re-run on the unpacked
    tree, the extracted ZIP, the portable executable and the silently installed NSIS app
@@ -247,19 +276,27 @@ acceptance evidence.
    placeholder version/checksum. A real runtime artifact, build-time checksum and actual
    start/readiness/stop probes are still required. The agent store manages external CLIs;
    it does not make them inference backends.
-4. **No code-signing certificate.** Installers are unsigned, so SmartScreen warns.
-   [docs/SIGNING.md](docs/SIGNING.md) has the runbook; credentials and commercial signing
-   conditions are external. The release workflow already consumes `WIN_CSC_LINK` /
-   `WIN_CSC_KEY_PASSWORD` secrets and verifies the signature when they are present.
+4. **No code-signing certificate and no active signing route.** Installers are
+   unsigned, so SmartScreen warns. [docs/SIGNING.md](docs/SIGNING.md) has the
+   runbook and the route comparison (SignPath Foundation free for OSS is the
+   recommended path for this repository; its repo-side material is prepared,
+   the application/approval is not done). The release workflow already
+   consumes `WIN_CSC_LINK` / `WIN_CSC_KEY_PASSWORD` secrets and the SignPath
+   variables, and verifies the signature when either route is configured;
+   until then it records `unsigned` and the release notes say so.
 5. **The phone UI has not been used on a physical phone.** Protocol, same-origin serving,
    browser cryptography and grant flows are tested; the touch interface is not.
 6. **API-key persistence is platform-dependent.** The desktop shell seals keys with the OS
    keystore; headless `serve.ts` uses an AES-256-GCM key file beside the database. The
    headless key file protects a copied `credentials.json`, not a process already running
    as the same user. An unavailable keystore keeps keys in memory for that session.
-7. **No skill marketplace, directory watcher or silent auto-update.** A packaged build
-   checks GitHub Releases once after launch and offers to open the official download
-   page; it never downloads or installs an update by itself.
+7. **No skill marketplace or directory watcher; updates are in-client but never
+   silent.** Since 0.7.1 a packaged build checks GitHub Releases once after launch
+   (the check can be turned off), and on request downloads the installer, verifies
+   its SHA-256 against the release `SHA256SUMS.txt`, and starts it only after the
+   person confirms. It never downloads or installs an update by itself, and
+   because the build is unsigned the Windows installer prompts are part of the
+   flow, not an error.
 8. **Trademark clearance and legal review are not done.** `docs/COMMERCIAL.md` is the
    decision document; a repository check cannot settle those questions.
 

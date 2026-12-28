@@ -643,7 +643,7 @@ test('gateway: authorized dispatch failures correct the audit outcome', async ()
     const original = h.host.dispatch.bind(h.host);
     h.host.dispatch = async <K extends IpcChannel>(channel: K, payload: unknown) => {
       if (channel === IPC_CHANNELS.groupRunRound) throw new Error('private filesystem detail');
-      return original(channel, payload);
+      return original(channel, payload as never);
     };
     await assert.rejects(
       () => phone.invoke(IPC_CHANNELS.groupRunRound, { groupId: 'missing', eventId: 'e', body: 'x' }),

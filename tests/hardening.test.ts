@@ -91,7 +91,7 @@ test('host: remote.devices lists paired devices and remote.grant unblocks sendin
     assert.equal(h.remote.authorize(paired.deviceId, 'group.send', 'g').decision.allowed, false);
 
     const grant = await h.dispatch(IPC_CHANNELS.remoteGrant, {
-      deviceId: paired.deviceId, capability: 'group.send', ttlMs: 60_000,
+      deviceId: paired.deviceId, capability: 'group.send', ttlMs: 60_000, confirm: true,
     }) as { granted: boolean; expiresAt: number | null };
     assert.equal(grant.granted, true);
     assert.ok(grant.expiresAt && grant.expiresAt > h.clock());
@@ -110,13 +110,13 @@ test('host: only the documented capability can be granted, and a grant is bounde
     }) as { deviceId: string };
 
     const forbidden = await h.dispatch(IPC_CHANNELS.remoteGrant, {
-      deviceId, capability: 'input.control', ttlMs: 60_000,
+      deviceId, capability: 'input.control', ttlMs: 60_000, confirm: true,
     }) as { granted: boolean; reason: string };
     assert.equal(forbidden.granted, false);
     assert.match(forbidden.reason, /cannot be granted/i);
 
     const huge = await h.dispatch(IPC_CHANNELS.remoteGrant, {
-      deviceId, capability: 'group.send', ttlMs: 365 * 24 * 60 * 60_000,
+      deviceId, capability: 'group.send', ttlMs: 365 * 24 * 60 * 60_000, confirm: true,
     }) as { granted: boolean; expiresAt: number };
     assert.equal(huge.granted, true);
     // Ceiling is one hour, not a year.
@@ -313,7 +313,7 @@ test('catalog: an unverified package cannot be installed without an explicit con
   const h = new AppHost({ dbPath: ':memory:', agentInstaller: installer });
   try {
     await assert.rejects(
-      () => h.dispatch(IPC_CHANNELS.agentCatalogInstall, { id: 'unverified' }),
+      () => h.dispatch(IPC_CHANNELS.agentCatalogInstall, { id: 'unverified' } as never),
       HostError,
     );
     assert.equal(installed, 0, 'nothing is spawned without the confirmation');

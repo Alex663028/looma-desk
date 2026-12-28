@@ -31,29 +31,29 @@ const MEMORY_INJECTION_PAGE_MAX = 500;
 const MEMORY_INJECTION_PAGE_DEFAULT = 100;
 
 export const knowledgeHandlers: HandlerTable = {
-  [IPC_CHANNELS.skillList]: (host) => (host as AppHost).skills.list(),
+  [IPC_CHANNELS.skillList]: (host) => host.skills.list(),
 
   [IPC_CHANNELS.skillInstall]: (host, payload) => {
     const p = fieldsOf(payload);
-    return (host as AppHost).skills.install(requireString(p, 'document'), optionalString(p, 'source') ?? '');
+    return host.skills.install(requireString(p, 'document'), optionalString(p, 'source') ?? '');
   },
 
-  [IPC_CHANNELS.skillBindings]: (host) => (host as AppHost).skills.bindingList(),
+  [IPC_CHANNELS.skillBindings]: (host) => host.skills.bindingList(),
 
   [IPC_CHANNELS.skillBind]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const b = skillBinding(h, fieldsOf(payload));
     return h.skills.bind(b.scope, b.ownerId, b.skillId);
   },
 
   [IPC_CHANNELS.skillUnbind]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const b = skillBinding(h, fieldsOf(payload));
     return h.skills.unbind(b.scope, b.ownerId, b.skillId);
   },
 
   [IPC_CHANNELS.skillEnable]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const skillId = requireString(p, 'skillId');
     if (typeof p.enabled !== 'boolean') throw new ChannelPayloadError('"enabled" must be a boolean');
@@ -61,16 +61,16 @@ export const knowledgeHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.skillRemove]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const skillId = requireString(fieldsOf(payload), 'skillId');
     return { removed: h.skills.uninstall(skillId) };
   },
 
-  [IPC_CHANNELS.memoryList]: (host) => (host as AppHost).memory.list(),
+  [IPC_CHANNELS.memoryList]: (host) => host.memory.list(),
 
   [IPC_CHANNELS.memoryWrite]: (host, payload) => {
     const p = fieldsOf(payload);
-    return (host as AppHost).memory.write({
+    return host.memory.write({
       text: requireString(p, 'text'),
       scope: requireString(p, 'scope') as MemoryRecord['scope'],
     });
@@ -81,7 +81,7 @@ export const knowledgeHandlers: HandlerTable = {
     if (!p || typeof p.recordId !== 'string' || !p.recordId.trim()) {
       throw new MemoryError('A memory id is required');
     }
-    return { removed: (host as AppHost).memory.forget(p.recordId) };
+    return { removed: host.memory.forget(p.recordId) };
   },
 
   [IPC_CHANNELS.memoryEdit]: (host, payload) => {
@@ -95,7 +95,7 @@ export const knowledgeHandlers: HandlerTable = {
     if (!p || typeof p.recordId !== 'string' || !p.recordId.trim()) {
       throw new MemoryError('A memory id is required');
     }
-    const h = host as AppHost;
+    const h = host;
     const patch: {
       text?: string;
       keywords?: string[];
@@ -118,11 +118,11 @@ export const knowledgeHandlers: HandlerTable = {
     if (scope !== undefined) filter.scope = scope as MemoryScope;
     if (ownerId !== undefined) filter.ownerId = ownerId;
     if (groupId !== undefined) filter.groupId = groupId;
-    return { removed: (host as AppHost).memory.clear(filter) };
+    return { removed: host.memory.clear(filter) };
   },
 
   [IPC_CHANNELS.memoryExport]: (host) => {
-    const h = host as AppHost;
+    const h = host;
     const snap = h.memory.export();
     return {
       kind: 'looma-desk-memory' as const,
@@ -140,13 +140,13 @@ export const knowledgeHandlers: HandlerTable = {
     if (typeof requested === 'number' && Number.isFinite(requested)) {
       limit = Math.min(MEMORY_INJECTION_PAGE_MAX, Math.max(1, Math.floor(requested)));
     }
-    const indexed = (host as AppHost).memory.injections.map((log: InjectionLog, index: number) => ({ log, index }));
+    const indexed = host.memory.injections.map((log: InjectionLog, index: number) => ({ log, index }));
     indexed.sort((a, b) => b.log.at - a.log.at || b.index - a.index);
     return indexed.slice(0, limit).map((entry) => entry.log);
   },
 
   [IPC_CHANNELS.usageSummary]: (host) => {
-    const h = host as AppHost;
+    const h = host;
     const s = h.ledger.summary();
     // The ledger keys spend by group, so its `byAgent` view was always group data
     // under the wrong name. Per-agent totals are aggregated from the committed

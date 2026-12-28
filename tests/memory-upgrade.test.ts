@@ -248,7 +248,7 @@ test('memory: host memory channels edit, clear, export and page injections', asy
     assert.equal(edited.text, 'release window');
     assert.equal(edited.importance, 0.8);
 
-    await assert.rejects(host.dispatch(IPC_CHANNELS.memoryEdit, { text: 'x' }), /memory id is required/);
+    await assert.rejects(host.dispatch(IPC_CHANNELS.memoryEdit, { text: 'x' } as never), /memory id is required/);
     await assert.rejects(
       host.dispatch(IPC_CHANNELS.memoryEdit, { recordId: 'nope', text: 'x' }),
       (error: unknown) => {

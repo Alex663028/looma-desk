@@ -21,12 +21,12 @@ function requireTrigger(host: AppHost, triggerId: unknown) {
 
 export const triggersHandlers: HandlerTable = {
   [IPC_CHANNELS.triggerList]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     return h.triggers.list(optionalString(fieldsOf(payload), 'groupId'));
   },
 
   [IPC_CHANNELS.triggerCreate]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const groupId = requireText(p, 'groupId');
     const prompt = requireString(p, 'prompt');
@@ -53,7 +53,7 @@ export const triggersHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.triggerUpdate]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const triggerId = requireText(p, 'triggerId');
     requireTrigger(h, triggerId);
@@ -68,14 +68,14 @@ export const triggersHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.triggerRemove]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const triggerId = requireText(fieldsOf(payload), 'triggerId');
     requireTrigger(h, triggerId);
     return { removed: h.triggers.remove(triggerId) };
   },
 
   [IPC_CHANNELS.triggerRun]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const triggerId = requireText(fieldsOf(payload), 'triggerId');
     requireTrigger(h, triggerId);
     return h.fireTrigger(triggerId);

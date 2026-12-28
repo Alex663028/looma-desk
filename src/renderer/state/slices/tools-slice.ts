@@ -44,7 +44,7 @@ export const toolsActions = {
   async installPlugin(this: AppStore, document: string): Promise<void> {
     this.set({ pluginBusy: true, pluginError: null });
     try {
-      await this.invoke(IPC_CHANNELS.pluginInstall, { document });
+      await this.invoke(IPC_CHANNELS.pluginInstall, { document, confirm: true });
       await this.refresh();
       this.set({ notice: t('plugins.installed') });
     } catch (e) {
@@ -113,7 +113,7 @@ export const toolsActions = {
   async installMcpServer(this: AppStore, document: string): Promise<boolean> {
     this.set({ mcpBusy: true, mcpError: null });
     try {
-      await this.invoke(IPC_CHANNELS.mcpInstall, { document });
+      await this.invoke(IPC_CHANNELS.mcpInstall, { document, confirm: true });
       await this.refresh();
       this.set({ notice: t('mcp.installed') });
       return true;
@@ -243,7 +243,7 @@ export const toolsActions = {
   async decideApproval(this: AppStore, id: string, decision: 'once' | 'session' | 'deny'): Promise<void> {
     this.set({ mcpApprovals: this.state.mcpApprovals.filter((row) => row.id !== id) });
     try {
-      await this.invoke(IPC_CHANNELS.mcpApprovalDecide, { id, decision });
+      await this.invoke(IPC_CHANNELS.mcpApprovalDecide, { id, decision, confirm: true });
     } catch (e) {
       this.set({ mcpError: errorMessage(e) });
     }

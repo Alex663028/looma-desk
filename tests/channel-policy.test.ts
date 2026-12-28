@@ -76,7 +76,7 @@ test('dispatch: a malformed payload envelope is refused before a handler can thr
     assert.ok(Array.isArray(await host.dispatch(IPC_CHANNELS.taskList, undefined)));
     // An unknown channel still fails as unknown rather than as a payload error.
     await assert.rejects(
-      () => host.dispatch('looma:not.a.channel' as never, null),
+      () => host.dispatch('looma:not.a.channel' as never, null as never),
       /Unhandled channel/,
     );
   } finally {
@@ -109,7 +109,7 @@ test('dispatch: payload validation runs on every surface because it lives in App
     // handle() is the single choke point shared by local HTTP, remote gateway and
     // direct callers; validating in dispatch() alone would miss the other two.
     await assert.rejects(
-      () => host.handle(IPC_CHANNELS.memoryWrite, 'not-an-object'),
+      () => host.handle(IPC_CHANNELS.memoryWrite, 'not-an-object' as never),
       ChannelPayloadError,
     );
   } finally {

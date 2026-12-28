@@ -159,7 +159,7 @@ export const modelsActions = {
   async setKey(this: AppStore, ref: string, secret: string): Promise<ActionResult> {
     this.set({ error: null });
     try {
-      const r = await this.invoke(IPC_CHANNELS.credentialSet, { ref, secret }) as { persistent: boolean };
+      const r = await this.invoke(IPC_CHANNELS.credentialSet, { ref, secret, confirm: true }) as { persistent: boolean };
       await this.loadCredentials();
       await this.refresh();
       // Say what actually happened: with a persistent store the key is still there
@@ -177,7 +177,7 @@ export const modelsActions = {
 
   async clearKey(this: AppStore, ref: string): Promise<void> {
     try {
-      await this.invoke(IPC_CHANNELS.credentialClear, { ref });
+      await this.invoke(IPC_CHANNELS.credentialClear, { ref, confirm: true });
       await this.loadCredentials();
       await this.refresh();
       this.set({ notice: t('models.keyCleared') });

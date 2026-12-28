@@ -167,7 +167,7 @@ export function parsePluginManifest(raw: unknown): PluginManifestFields {
     } else if (isUnsafeWorkdir(workdirRaw)) {
       // A workdir at or above home would be bound back into the sandbox
       // read-write, silently cancelling the isolation the toggle promises.
-      problems.push('workdir must not be the home directory, an ancestor of it, or a filesystem root');
+      problems.push('workdir must not be the home or temp directory, an ancestor of either, or a filesystem root');
     } else {
       workdir = workdirRaw;
     }

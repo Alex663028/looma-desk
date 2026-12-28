@@ -126,7 +126,7 @@ export const catalogActions = {
   async installRuntime(this: AppStore): Promise<void> {
     this.set({ runtimeBusy: true, catalogResult: null, runtimeError: null });
     try {
-      const result = await this.invoke(IPC_CHANNELS.runtimeInstall, {}) as {
+      const result = await this.invoke(IPC_CHANNELS.runtimeInstall, { confirm: true }) as {
         ok: boolean; detail: string; version: string | null;
       };
       this.set({
@@ -164,7 +164,7 @@ export const catalogActions = {
   async setToolchainDirs(this: AppStore, dirs: string[]): Promise<void> {
     this.set({ toolchainBusy: true, toolchainError: null });
     try {
-      const result = await this.invoke(IPC_CHANNELS.toolchainSetDirs, { dirs }) as ToolchainStatus & { ok: boolean };
+      const result = await this.invoke(IPC_CHANNELS.toolchainSetDirs, { dirs, confirm: true }) as ToolchainStatus & { ok: boolean };
       // Report the state the host answered with, so the person sees the effect
       // without waiting for the follow-up reads. A failed read must not erase it.
       const { ok: writeOk, ...toolchain } = result;

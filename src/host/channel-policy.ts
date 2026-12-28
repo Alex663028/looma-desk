@@ -197,8 +197,14 @@ export const CHANNEL_PAYLOAD_KIND: Readonly<Record<IpcChannel, ChannelPayloadKin
   [IPC_CHANNELS.remoteAudit]: 'none',
   [IPC_CHANNELS.remoteDevices]: 'none',
   [IPC_CHANNELS.remoteGrant]: 'required',
-  [IPC_CHANNELS.remoteStart]: 'none',
-  [IPC_CHANNELS.remotePairingQr]: 'none',
+  // 'optional', not 'none': over the local API this confirm channel
+  // carries { confirm: true } (web-server.ts); a bare internal dispatch
+  // with no payload stays valid.
+  [IPC_CHANNELS.remoteStart]: 'optional',
+  // 'optional', not 'none': over the local API this confirm channel
+  // carries { confirm: true } (web-server.ts); a bare internal dispatch
+  // with no payload stays valid.
+  [IPC_CHANNELS.remotePairingQr]: 'optional',
   [IPC_CHANNELS.remoteStop]: 'none',
   [IPC_CHANNELS.providerList]: 'none',
   [IPC_CHANNELS.providerAdd]: 'required',
@@ -264,7 +270,10 @@ export const CHANNEL_PAYLOAD_KIND: Readonly<Record<IpcChannel, ChannelPayloadKin
   [IPC_CHANNELS.runtimeRemove]: 'required',
   [IPC_CHANNELS.toolchainStatus]: 'none',
   [IPC_CHANNELS.toolchainSetDirs]: 'required',
-  [IPC_CHANNELS.backupExport]: 'none',
+  // 'optional', not 'none': over the local API this confirm channel
+  // carries { confirm: true } (web-server.ts); a bare internal dispatch
+  // with no payload stays valid.
+  [IPC_CHANNELS.backupExport]: 'optional',
   [IPC_CHANNELS.updateStatus]: 'none',
   [IPC_CHANNELS.updateCheck]: 'optional',
   [IPC_CHANNELS.updateDownload]: 'required',

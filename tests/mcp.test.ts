@@ -433,7 +433,7 @@ test('mcp: host channels install, enable, list tools, call, persist across resta
   const host = new AppHost({ dbPath });
   try {
     await assert.rejects(
-      host.dispatch(IPC_CHANNELS.mcpInstall, { document: '{not json' }),
+      host.dispatch(IPC_CHANNELS.mcpInstall, { document: '{not json', confirm: true }),
       (error: unknown) => {
         assert.ok(error instanceof McpError);
         assert.match(error.message, /not valid JSON/);
@@ -443,7 +443,7 @@ test('mcp: host channels install, enable, list tools, call, persist across resta
     );
 
     const record = await host.dispatch(IPC_CHANNELS.mcpInstall, {
-      document: JSON.stringify(stubManifest('normal', { env: { LOOMA_TEST_SECRET: 'declared-on-purpose' } })),
+      document: JSON.stringify(stubManifest('normal', { env: { LOOMA_TEST_SECRET: 'declared-on-purpose' } })), confirm: true,
     }) as { serverId: string; enabled: boolean; envKeys: string[] };
     assert.equal(record.serverId, 'stub');
     assert.equal(record.enabled, false, 'installing does not enable the server');
@@ -471,7 +471,7 @@ test('mcp: host channels install, enable, list tools, call, persist across resta
     assert.equal(called.isError, false);
 
     await assert.rejects(
-      host.dispatch(IPC_CHANNELS.mcpCall, { serverId: 'stub', tool: 'echo', args: ['not', 'an', 'object'] }),
+      host.dispatch(IPC_CHANNELS.mcpCall, { serverId: 'stub', tool: 'echo', args: ['not', 'an', 'object'] } as never),
       /JSON object/,
     );
   } finally {
@@ -520,7 +520,7 @@ test('mcp: the local HTTP API shows a configuration error verbatim, not request 
     const res = await fetch(`http://127.0.0.1:${addr.port}/api/invoke`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-looma-local-token': token },
-      body: JSON.stringify({ channel: IPC_CHANNELS.mcpInstall, payload: { document: '{not json' } }),
+      body: JSON.stringify({ channel: IPC_CHANNELS.mcpInstall, payload: { document: '{not json', confirm: true } }),
     });
     assert.equal(res.status, 400);
     const body = await res.json() as { error?: string };
@@ -548,7 +548,7 @@ test('mcp: env values are sealed into the credential store, not the database', a
   const host = new AppHost({ dbPath, credentials });
   try {
     await host.dispatch(IPC_CHANNELS.mcpInstall, {
-      document: JSON.stringify(stubManifest('normal', { env: { LOOMA_TEST_SECRET: 'sealed-on-purpose' } })),
+      document: JSON.stringify(stubManifest('normal', { env: { LOOMA_TEST_SECRET: 'sealed-on-purpose' } })), confirm: true,
     });
     assert.equal(
       readFileSync(dbPath).includes('sealed-on-purpose'),

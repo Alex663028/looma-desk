@@ -396,6 +396,17 @@ export interface UpdateStatusView {
     assetSize: number | null;
   } | null;
   progress: { downloaded: number; total: number } | null;
+  /**
+   * How the release's `SHA256SUMS.txt` was authenticated:
+   * - `'signed'`: its detached Ed25519 signature verified against the key
+   *   pinned in the app (only claimed after verification, during download);
+   * - `'unsigned'`: the release publishes no signature, so the installer is
+   *   checked against a same-origin checksum only — the interface says so
+   *   (未签名校验和) instead of implying the stronger guarantee;
+   * - `null`: no release is being offered, or its signature has not been
+   *   checked yet.
+   */
+  checksumTrust: 'signed' | 'unsigned' | null;
   error: string | null;
   /** Classified cause of `error`, for localised network advice; null when no error. */
   errorKind: UpdateErrorKind | null;
@@ -414,6 +425,15 @@ export interface UsageSummary {
   hardStops: Identifier[];
 }
 
+/**
+ * Request payloads per channel.
+ *
+ * A `confirm: true` field marks a sensitive channel (see
+ * LOCAL_API_CONFIRM_CHANNELS in src/host/web-server.ts): over the local HTTP
+ * API — the renderer's only path to the host — the request is refused
+ * without it, so the effect can only follow a deliberate press. It is not
+ * authentication; the local token is.
+ */
 export interface IpcRequestMap {
   'looma:app.info': undefined;
   'looma:agent.list': undefined;
@@ -436,7 +456,24 @@ export interface IpcRequestMap {
   'looma:agent.import': { document: string; replace?: boolean };
   'looma:agent.transition': { agentId: Identifier; to: string };
   'looma:group.list': undefined;
-  'looma:group.create': { title: string; agentIds: Identifier[] };
+  'looma:group.create': {
+    title: string;
+    agentIds: Identifier[];
+    turnPolicy?: {
+      kind?: string;
+      hostAgentId?: Identifier | null;
+      maxTurnsPerRound?: number;
+      maxRelayDepth?: number;
+    };
+    budget?: {
+      maxTokens?: number | null;
+      maxCost?: number | null;
+      maxTurns?: number | null;
+      timeoutMs?: number | null;
+    };
+    contextWindow?: string;
+    recentLimit?: number;
+  };
   'looma:group.update': {
     groupId: Identifier;
     title?: string;
@@ -487,9 +524,9 @@ export interface IpcRequestMap {
   'looma:remote.revoke': { deviceId: Identifier };
   'looma:remote.audit': undefined;
   'looma:remote.devices': undefined;
-  'looma:remote.grant': { deviceId: Identifier; capability: string; ttlMs?: number };
-  'looma:remote.start': undefined;
-  'looma:remote.pairing-qr': undefined;
+  'looma:remote.grant': { deviceId: Identifier; capability: string; ttlMs?: number; confirm: true };
+  'looma:remote.start': { confirm: true };
+  'looma:remote.pairing-qr': { confirm: true };
   'looma:remote.stop': undefined;
   'looma:provider.list': undefined;
   'looma:provider.add': {
@@ -500,7 +537,15 @@ export interface IpcRequestMap {
     local?: boolean;
   };
   'looma:provider.remove': { providerId: Identifier };
-  'looma:provider.test': { providerId: Identifier; model: string };
+  'looma:provider.test': {
+    /** saved-provider form; omit for a draft test with baseUrl/apiKey */
+    providerId?: Identifier;
+    model: string;
+    baseUrl?: string;
+    apiKey?: string;
+    protocol?: string;
+    credentialRef?: string | null;
+  };
   'looma:model.list': { providerId?: Identifier } | undefined;
   'looma:model.add': { providerId: Identifier; model: string; label?: string };
   'looma:model.remove': { providerId: Identifier; model: string };
@@ -518,8 +563,8 @@ export interface IpcRequestMap {
     protocol?: string;
   };
   'looma:credential.status': undefined;
-  'looma:credential.set': { ref: string; secret: string };
-  'looma:credential.clear': { ref: string };
+  'looma:credential.set': { ref: string; secret: string; confirm: true };
+  'looma:credential.clear': { ref: string; confirm: true };
   'looma:agent.bind-model': { agentId: Identifier; providerId: Identifier | null; model: string | null };
   'looma:agent.bind-fallback': { agentId: Identifier; providerId: Identifier | null; model: string | null };
   'looma:agent.bindings': undefined;
@@ -564,7 +609,7 @@ export interface IpcRequestMap {
   'looma:plugin.list': undefined;
   // The manifest as text, the same way a skill document is installed: the host parses
   // it, so a malformed paste is reported as a problem with a line rather than a crash.
-  'looma:plugin.install': { document: string };
+  'looma:plugin.install': { document: string; confirm: true };
   'looma:plugin.enable': { pluginId: Identifier; enabled: boolean };
   'looma:plugin.set-sandbox': { pluginId: Identifier; sandboxed: boolean };
   'looma:plugin.remove': { pluginId: Identifier };
@@ -573,8 +618,8 @@ export interface IpcRequestMap {
   'looma:mcp.list': undefined;
   'looma:mcp.audit': undefined;
   'looma:mcp.approvals': undefined;
-  'looma:mcp.approval-decide': { id: string; decision: 'once' | 'session' | 'deny' };
-  'looma:mcp.install': { document: string };
+  'looma:mcp.approval-decide': { id: string; decision: 'once' | 'session' | 'deny'; confirm: true };
+  'looma:mcp.install': { document: string; confirm: true };
   'looma:mcp.enable': { serverId: Identifier; enabled: boolean };
   'looma:mcp.set-sandbox': { serverId: Identifier; sandboxed: boolean };
   'looma:mcp.remove': { serverId: Identifier };
@@ -582,17 +627,17 @@ export interface IpcRequestMap {
   'looma:mcp.call': { serverId: Identifier; tool: string; args?: Record<string, unknown> };
   'looma:mcp.probe': { document: string };
   'looma:catalog.list': undefined;
-  'looma:catalog.install': { id: string };
-  'looma:catalog.update': { id: string };
-  'looma:catalog.remove': { id: string };
+  'looma:catalog.install': { id: string; confirm: true };
+  'looma:catalog.update': { id: string; confirm: true };
+  'looma:catalog.remove': { id: string; confirm: true };
   'looma:catalog.plan': { id: string };
   'looma:catalog.preflight': undefined;
   'looma:runtime.status': undefined;
-  'looma:runtime.install': { version?: string };
+  'looma:runtime.install': { version?: string; confirm: true };
   'looma:runtime.remove': { version: string };
   'looma:toolchain.status': undefined;
-  'looma:toolchain.set-dirs': { dirs: string[] };
-  'looma:backup.export': undefined;
+  'looma:toolchain.set-dirs': { dirs: string[]; confirm: true };
+  'looma:backup.export': { confirm: true };
   'looma:update.status': undefined;
   /** `manual` distinguishes a button press (failures are shown) from the silent
    *  launch check (failures are swallowed). */

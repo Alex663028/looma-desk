@@ -37,6 +37,10 @@ The threat model, and the reasoning behind each of those choices, is in
 - Remote access is off until a person enables it; when on, it is TLS with a mutual
   Ed25519 handshake and per-request signatures.
 - No network listener is opened by default.
+- MCP tool annotations (`readOnlyHint` and friends) are a server's declaration
+  about itself, not a verified fact. Local policy outranks them: a write-named
+  tool waits for the person's approval even when it claims to be read-only,
+  unless the person locally trusted that tool (`trustedReadOnlyTools`).
 
 ## Scope
 

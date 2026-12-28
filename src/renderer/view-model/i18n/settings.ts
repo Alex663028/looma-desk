@@ -83,6 +83,8 @@ export const zh = {
   'update.install': '安装并重启',
   'update.installing': '安装程序已启动…',
   'update.unsignedHint': '安装包未签名，Windows SmartScreen 可能拦截：确认无误后选择「更多信息 → 仍要运行」。',
+  'update.checksumUnsigned': '未签名校验和：此版本未发布校验和签名，安装包仅与同源的 SHA256SUMS.txt 比对哈希。',
+  'update.checksumSigned': '校验和签名已验证（Ed25519），安装包哈希与已签名的 SHA256SUMS.txt 一致。',
   'update.error': '更新出错：{message}',
   'update.errorKind.dns': '域名解析失败：请检查网络连接，或确认系统代理已开启（更新会走系统代理）。',
   'update.errorKind.refused': '连接被拒绝：请检查代理软件是否在运行、系统代理设置是否正确。',
@@ -206,6 +208,9 @@ export const en: Record<keyof typeof zh, string> = {
   'update.install': 'Install and restart',
   'update.installing': 'Installer started…',
   'update.unsignedHint': 'The installer is unsigned, so Windows SmartScreen may intervene: if you trust it, choose More info → Run anyway.',
+  'update.checksumUnsigned': 'Unsigned checksums: this release publishes no checksum signature, '
+    + 'so the installer is only hash-checked against the same-origin SHA256SUMS.txt.',
+  'update.checksumSigned': 'Checksum signature verified (Ed25519); the installer hash matches the signed SHA256SUMS.txt.',
   'update.error': 'Update problem: {message}',
   'update.errorKind.dns': 'DNS lookup failed: check your network connection, or make sure the system proxy is on (updates use it).',
   'update.errorKind.refused': 'Connection refused: check that your proxy app is running and the system proxy settings are right.',

@@ -11,7 +11,7 @@ import { createServer } from 'node:http';
 import { AuditLog, hashArguments } from './audit.mjs';
 import { Scheduler, ToolError, buildTools } from './tools.mjs';
 
-export const NODE_VERSION = '0.1.0';
+export const NODE_VERSION = '0.1.1';
 export const PROTOCOL_VERSION = '2025-06-18';
 const SUPPORTED_PROTOCOLS = new Set([PROTOCOL_VERSION, '2025-03-26', '2024-11-05']);
 const MAX_BODY_BYTES = 262144;

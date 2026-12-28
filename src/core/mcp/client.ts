@@ -16,7 +16,10 @@ import { APP_VERSION } from '../../contracts/domain.ts';
 import { isSafeArgument } from '../agents/catalog.ts';
 import { childEnvironment } from '../child-env.ts';
 import { killProcessTree, processGroupSpawnOptions } from '../process-tree.ts';
-import { resolveSandboxedSpawn, SandboxUnavailableError } from '../sandbox.ts';
+import {
+  createSandboxWorkdir, resolveSandboxedSpawn, SandboxUnavailableError,
+  type SandboxWorkdir,
+} from '../sandbox.ts';
 
 export const MCP_PROTOCOL_VERSION = '2025-06-18';
 
@@ -30,18 +33,32 @@ const MAX_STDERR_BYTES = 8 * 1024;
 const MAX_RESULT_CHARS = 32 * 1024;
 const MAX_TOOL_PAGES = 10;
 const MAX_TOOL_NAME_LENGTH = 128;
+/** Redirects followed per HTTP request before the endpoint is refused. */
+const MAX_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 export type McpSpawn = typeof nodeSpawn;
 
-/** The slice of fetch the HTTP transport uses; injectable for tests. */
+/**
+ * The slice of fetch the HTTP transport uses; injectable for tests.
+ *
+ * `redirect: 'manual'` is part of the contract, not a hint: the client follows
+ * redirects itself so every hop can be checked (protocol, downgrade, credential
+ * stripping) instead of fetch silently re-sending declared headers — an
+ * Authorization token — to whatever origin the endpoint names. `body` is the
+ * response stream read under the byte ceiling; an injected fetch that omits it
+ * falls back to `text()`, which only tests do.
+ */
 export type McpFetch = (url: string, init: {
   method: string;
   headers: Record<string, string>;
   body: string;
   signal: AbortSignal;
+  redirect: 'manual';
 }) => Promise<{
   status: number;
   headers: { get(name: string): string | null };
+  body?: ReadableStream<Uint8Array> | null;
   text(): Promise<string>;
 }>;
 
@@ -50,12 +67,16 @@ export interface McpClientConfig {
   spawn?: McpSpawn;
   /** injectable for tests; defaults to the global fetch */
   fetch?: McpFetch;
+  /** HTTP session concurrency limiter; defaults to the shared process-wide one */
+  concurrency?: McpHttpConcurrencyLimiter;
   /** extra environment for tests; merged over the filtered inherited one */
   env?: Record<string, string | undefined>;
   /** stops an in-flight session (disable, remove or shutdown) */
   signal?: AbortSignal;
   /** OS rules to apply when launching; defaults to the running platform */
   platform?: NodeJS.Platform;
+  /** base for a sandboxed server's private default workdir; defaults to the OS temp dir */
+  sandboxBaseDir?: string;
 }
 
 export interface McpSpawnInvocation {
@@ -121,6 +142,149 @@ export class McpError extends Error {
   }
 }
 
+/** Default ceilings on concurrent Streamable HTTP sessions. */
+export const MCP_HTTP_CONCURRENCY = {
+  /** sessions in flight across every http server */
+  global: 8,
+  /** sessions in flight against one server */
+  perServer: 4,
+  /** sessions allowed to wait for a slot; beyond this, callers are refused */
+  maxQueue: 32,
+} as const;
+
+interface ConcurrencyWaiter {
+  serverKey: string;
+  grant: () => void;
+  settled: boolean;
+}
+
+/**
+ * Bounds how many HTTP sessions run at once, globally and per server.
+ *
+ * Every session is a short initialize/request exchange, but nothing else stops
+ * a fan-out of agent turns from opening unbounded sockets (and unbounded
+ * response buffers) against one endpoint. Callers beyond the ceilings queue
+ * FIFO up to a bounded queue; a caller that cannot queue, or whose wait
+ * outlasts its own session timeout, is refused with the classifiable `busy`
+ * code instead of hanging. Cancellation while queued settles as `cancelled`,
+ * like cancellation mid-session.
+ */
+export class McpHttpConcurrencyLimiter {
+  private active = 0;
+  private readonly perServerActive = new Map<string, number>();
+  private queue: ConcurrencyWaiter[] = [];
+  private readonly limits: { global: number; perServer: number; maxQueue: number };
+
+  constructor(limits: { global?: number; perServer?: number; maxQueue?: number } = {}) {
+    this.limits = {
+      global: limits.global ?? MCP_HTTP_CONCURRENCY.global,
+      perServer: limits.perServer ?? MCP_HTTP_CONCURRENCY.perServer,
+      maxQueue: limits.maxQueue ?? MCP_HTTP_CONCURRENCY.maxQueue,
+    };
+    for (const [name, value] of Object.entries(this.limits)) {
+      if (!Number.isInteger(value) || value < 0 || (name !== 'maxQueue' && value < 1)) {
+        throw new McpError('configuration', `MCP http concurrency limit ${name} must be a positive whole number`);
+      }
+    }
+  }
+
+  private canRun(serverKey: string): boolean {
+    return this.active < this.limits.global
+      && (this.perServerActive.get(serverKey) ?? 0) < this.limits.perServer;
+  }
+
+  private take(serverKey: string): () => void {
+    this.active += 1;
+    this.perServerActive.set(serverKey, (this.perServerActive.get(serverKey) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.active -= 1;
+      const remaining = (this.perServerActive.get(serverKey) ?? 1) - 1;
+      if (remaining <= 0) this.perServerActive.delete(serverKey);
+      else this.perServerActive.set(serverKey, remaining);
+      this.pump();
+    };
+  }
+
+  /** Grants slots to queued waiters whose ceilings now allow it, oldest first. */
+  private pump(): void {
+    for (;;) {
+      const index = this.queue.findIndex((waiter) => !waiter.settled && this.canRun(waiter.serverKey));
+      if (index < 0) return;
+      const [waiter] = this.queue.splice(index, 1);
+      waiter!.grant();
+    }
+  }
+
+  /**
+   * Waits for a session slot against `serverKey`. Resolves with the release
+   * function, which the caller must invoke when the session ends.
+   */
+  acquire(serverKey: string, signal: AbortSignal | undefined, waitMs: number): Promise<() => void> {
+    if (signal?.aborted) {
+      return Promise.reject(new McpError('cancelled', 'the MCP session was stopped'));
+    }
+    // A caller that can run now does not queue behind waiters blocked only by
+    // their own per-server ceiling; a caller that cannot run queues, bounded.
+    // (A queued waiter's own deadline bounds any starvation this allows.)
+    if (this.canRun(serverKey)) {
+      return Promise.resolve(this.take(serverKey));
+    }
+    if (this.queue.length >= this.limits.maxQueue) {
+      return Promise.reject(new McpError(
+        'busy',
+        `too many concurrent MCP http sessions (${this.limits.global} global, `
+        + `${this.limits.perServer} per server); try again shortly`,
+      ));
+    }
+    return new Promise<() => void>((resolve, reject) => {
+      const waiter: ConcurrencyWaiter = {
+        serverKey,
+        settled: false,
+        grant: () => {
+          if (waiter.settled) return;
+          waiter.settled = true;
+          cleanup();
+          resolve(this.take(serverKey));
+        },
+      };
+      const timer = setTimeout(() => {
+        if (waiter.settled) return;
+        waiter.settled = true;
+        this.queue = this.queue.filter((entry) => entry !== waiter);
+        cleanup();
+        reject(new McpError(
+          'busy',
+          `no MCP http session slot freed within ${waitMs} ms `
+          + `(${this.limits.global} global, ${this.limits.perServer} per server)`,
+        ));
+      }, waitMs);
+      timer.unref?.();
+      const onAbort = (): void => {
+        if (waiter.settled) return;
+        waiter.settled = true;
+        this.queue = this.queue.filter((entry) => entry !== waiter);
+        cleanup();
+        reject(new McpError('cancelled', 'the MCP session was stopped'));
+      };
+      const cleanup = (): void => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.queue.push(waiter);
+      // The queue may hold only waiters blocked by their per-server ceiling;
+      // this caller might still fit under both ceilings.
+      this.pump();
+    });
+  }
+}
+
+/** The limiter every HTTP session shares unless a caller injects its own. */
+const sharedHttpConcurrency = new McpHttpConcurrencyLimiter();
+
 /**
  * The environment an MCP server may see.
  *
@@ -150,7 +314,17 @@ async function withSession<T>(
   config: McpClientConfig,
   run: (session: McpSession) => Promise<T>,
 ): Promise<T> {
-  if (record.transport === 'http') return await withHttpSession(record, config, run);
+  if (record.transport === 'http') {
+    // The slot is held for the whole session and released however it ends, so
+    // a hung endpoint occupies its share of the ceiling until its timeout.
+    const limiter = config.concurrency ?? sharedHttpConcurrency;
+    const release = await limiter.acquire(record.serverId, config.signal, record.timeoutMs);
+    try {
+      return await withHttpSession(record, config, run);
+    } finally {
+      release();
+    }
+  }
   return await withStdioSession(record, config, run);
 }
 
@@ -164,36 +338,64 @@ async function withStdioSession<T>(
   const env = mcpEnvironment(process.env, { ...config.env, ...record.env });
   const comspec = Object.entries(env).find(([name]) => name.toLowerCase() === 'comspec')?.[1];
   let invocation = resolveMcpSpawn(record, config.platform, comspec);
-  const cwd = record.workdir ?? tmpdir();
+  // A sandboxed server with no declared workdir runs in a private
+  // per-instance directory, never the temp root: the sandbox grants its
+  // working directory read-write (FullControl on Windows), so defaulting to
+  // tmpdir() would grant the whole shared temp area. An unsandboxed server
+  // already runs as the user, so its historical temp cwd grants nothing.
+  let sandboxWorkdir: SandboxWorkdir | null = null;
+  let cwd = record.workdir ?? tmpdir();
   if (record.sandboxed) {
     try {
+      if (!record.workdir) {
+        sandboxWorkdir = createSandboxWorkdir(
+          `mcp-${record.serverId}`,
+          ...(config.sandboxBaseDir ? [config.sandboxBaseDir] : []),
+        );
+        cwd = sandboxWorkdir.path;
+      }
+      // Scratch files belong in the one granted directory. Redirecting the
+      // temp variables (over any manifest value) keeps a well-behaved server
+      // working without reopening the shared temp area.
+      env['TEMP'] = cwd;
+      env['TMP'] = cwd;
+      env['TMPDIR'] = cwd;
       invocation = {
         ...resolveSandboxedSpawn({
           command: invocation.command,
           args: invocation.args,
           workdir: cwd,
+          ownerId: `mcp-${record.serverId}`,
           ...(config.platform ? { platform: config.platform } : {}),
         }),
         windowsVerbatimArguments: false,
       };
     } catch (e) {
+      sandboxWorkdir?.dispose();
       if (e instanceof SandboxUnavailableError) throw new McpError('sandbox-unavailable', e.message);
       throw e;
     }
   }
-  const child = spawnImpl(invocation.command, invocation.args, {
-    cwd,
-    env,
-    shell: false,
-    windowsHide: true,
-    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-    ...processGroupSpawnOptions(config.platform),
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
+  let child;
+  try {
+    child = spawnImpl(invocation.command, invocation.args, {
+      cwd,
+      env,
+      shell: false,
+      windowsHide: true,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      ...processGroupSpawnOptions(config.platform),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  } catch (e) {
+    sandboxWorkdir?.dispose();
+    throw e;
+  }
   const stdout = child.stdout;
   const stdin = child.stdin;
   if (!stdout || !stdin) {
     killProcessTree(child, config.platform);
+    sandboxWorkdir?.dispose();
     throw new McpError('configuration', 'the MCP server process has no stdio pipes');
   }
 
@@ -220,16 +422,21 @@ async function withStdioSession<T>(
   const cleanup = (): void => {
     clearTimeout(timer);
     config.signal?.removeEventListener('abort', onAbort);
+    // The session is over and the child is being killed; its private
+    // directory goes with it (dispose retries while the process exits).
+    sandboxWorkdir?.dispose();
   };
 
   function failAll(error: McpError): void {
     if (settled) return;
     settled = true;
     terminal = error;
+    // Kill before cleanup disposes the private workdir: a still-running
+    // child locks its cwd on Windows and the removal would have to retry.
+    kill();
     cleanup();
     for (const entry of pending.values()) entry.reject(error);
     pending.clear();
-    kill();
   }
 
   const sendError = (id: unknown, code: number, message: string): void => {
@@ -375,8 +582,11 @@ async function withStdioSession<T>(
  * Same shape as the stdio session: initialize, one operation, done; no state
  * survives between calls. The endpoint may answer a POST with a plain JSON body
  * or an SSE stream carrying the response among notifications; both are read
- * under the same byte ceiling as stdio output. A session id the server assigns
- * is echoed back on every later request, as the transport requires.
+ * incrementally under the same byte ceiling as stdio output, and cut off the
+ * moment they cross it. A session id the server assigns is echoed back on
+ * every later request to the origin that assigned it, as the transport
+ * requires. Redirects are followed manually with per-hop checks (see `post`),
+ * and concurrent sessions are bounded by McpHttpConcurrencyLimiter.
  */
 async function withHttpSession<T>(
   record: McpServerManifestFields & { sandboxed?: boolean },
@@ -386,13 +596,25 @@ async function withHttpSession<T>(
   if (config.signal?.aborted) throw new McpError('cancelled', 'the MCP session was stopped');
   if (!record.url) throw new McpError('configuration', 'the MCP server has no url');
   const url = record.url;
-  const host = (() => { try { return new URL(url).host; } catch { return 'the remote MCP server'; } })();
+  let endpoint: URL;
+  try {
+    endpoint = new URL(url);
+  } catch {
+    throw new McpError('configuration', 'the MCP server url is not a valid URL');
+  }
+  if (endpoint.protocol !== 'http:' && endpoint.protocol !== 'https:') {
+    throw new McpError('configuration', 'the MCP server url must use http or https');
+  }
+  const host = endpoint.host;
   const fetchImpl: McpFetch = config.fetch ?? ((u, init) => fetch(u, init));
   const controller = new AbortController();
   let timedOut = false;
   let closed = false;
   let nextId = 1;
   let sessionId: string | null = null;
+  // The origin that assigned the session id. A session id is a credential for
+  // that origin; it is never replayed to a different one after a redirect.
+  let sessionOrigin: string | null = null;
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
@@ -411,40 +633,161 @@ async function withHttpSession<T>(
     return new McpError('unreachable', `could not reach the MCP server at ${host}: ${detail.slice(0, 200)}`);
   };
 
-  const post = async (payload: Record<string, unknown>): Promise<{ status: number; contentType: string; body: string }> => {
-    let response;
+  /** Drops a response body unread; a redirect's body is never the answer. */
+  const discardBody = async (response: Awaited<ReturnType<McpFetch>>): Promise<void> => {
     try {
-      response = await fetchImpl(url, {
-        method: 'POST',
-        headers: {
-          ...record.headers,
-          'content-type': 'application/json',
-          accept: 'application/json, text/event-stream',
-          'mcp-protocol-version': MCP_PROTOCOL_VERSION,
-          ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
-        },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-    } catch (error) {
-      throw classify(error);
-    }
-    const assigned = response.headers.get('mcp-session-id');
-    if (assigned) sessionId = assigned;
-    let body: string;
-    try {
-      body = await response.text();
-    } catch (error) {
-      throw classify(error);
-    }
-    if (Buffer.byteLength(body, 'utf8') > MAX_OUTPUT_BYTES) {
+      await response.body?.cancel();
+    } catch { /* the connection settles through the abort signal */ }
+  };
+
+  /**
+   * Reads a response body under the byte ceiling, counting as bytes arrive.
+   *
+   * The whole body is never buffered first and measured after: a hostile or
+   * broken endpoint streaming without end is cut off at the ceiling — reader
+   * cancelled, session aborted — having held at most the ceiling in memory.
+   * JSON and SSE answers share this path, so both are bounded the same way.
+   */
+  const readBodyLimited = async (response: Awaited<ReturnType<McpFetch>>): Promise<string> => {
+    const declared = Number(response.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > MAX_OUTPUT_BYTES) {
+      await discardBody(response);
+      controller.abort();
       throw new McpError('bad-response', `the MCP server wrote more than ${MAX_OUTPUT_BYTES} bytes`);
     }
-    return {
-      status: response.status,
-      contentType: (response.headers.get('content-type') ?? '').toLowerCase(),
-      body,
+    if (response.body === null) return '';
+    if (response.body === undefined) {
+      // An injected fetch without a stream (tests only); the real fetch
+      // always provides one. The ceiling still applies to what it returns.
+      let body: string;
+      try {
+        body = await response.text();
+      } catch (error) {
+        throw classify(error);
+      }
+      if (Buffer.byteLength(body, 'utf8') > MAX_OUTPUT_BYTES) {
+        controller.abort();
+        throw new McpError('bad-response', `the MCP server wrote more than ${MAX_OUTPUT_BYTES} bytes`);
+      }
+      return body;
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let total = 0;
+    let body = '';
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > MAX_OUTPUT_BYTES) {
+          await reader.cancel().catch(() => { /* already failing the session */ });
+          controller.abort();
+          throw new McpError('bad-response', `the MCP server wrote more than ${MAX_OUTPUT_BYTES} bytes`);
+        }
+        body += decoder.decode(value, { stream: true });
+      }
+    } catch (error) {
+      throw classify(error);
+    } finally {
+      reader.releaseLock();
+    }
+    return body + decoder.decode();
+  };
+
+  // Header names that must not cross to another origin on a redirect: every
+  // manifest-declared header (values are credentials), plus the well-known
+  // credential headers and the session id, whatever case they were written in.
+  const sensitiveHeaders = new Set([
+    ...Object.keys(record.headers).map((name) => name.toLowerCase()),
+    'authorization', 'proxy-authorization', 'cookie', 'mcp-session-id',
+  ]);
+
+  const post = async (payload: Record<string, unknown>): Promise<{ status: number; contentType: string; body: string }> => {
+    const body = JSON.stringify(payload);
+    let current = endpoint;
+    let headers: Record<string, string> = {
+      ...record.headers,
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      ...(sessionId && sessionOrigin === endpoint.origin
+        ? { 'mcp-session-id': sessionId }
+        : {}),
     };
+    // Redirects are followed by hand, at most MAX_REDIRECTS hops, re-POSTing
+    // the same JSON-RPC body (a browser's 301/302/303 method rewrite to GET
+    // would break an endpoint that merely moved its path). Every hop is
+    // checked before anything is sent to it: http/https only, no credentials
+    // in the URL, no https-to-http downgrade, and crossing to another origin
+    // strips every credential header — the declared token belongs to the
+    // configured endpoint, not to wherever it points. Each post starts again
+    // at the configured URL, so a redirect target never becomes the endpoint
+    // the credentials are attached to.
+    for (let hop = 0; ; hop += 1) {
+      let response: Awaited<ReturnType<McpFetch>>;
+      try {
+        response = await fetchImpl(current.toString(), {
+          method: 'POST',
+          headers,
+          body,
+          signal: controller.signal,
+          redirect: 'manual',
+        });
+      } catch (error) {
+        throw classify(error);
+      }
+      const location = response.headers.get('location');
+      if (!REDIRECT_STATUSES.has(response.status) || !location) {
+        const assigned = response.headers.get('mcp-session-id');
+        if (assigned) {
+          sessionId = assigned;
+          sessionOrigin = current.origin;
+        }
+        return {
+          status: response.status,
+          contentType: (response.headers.get('content-type') ?? '').toLowerCase(),
+          body: await readBodyLimited(response),
+        };
+      }
+      await discardBody(response);
+      if (hop >= MAX_REDIRECTS) {
+        throw new McpError(
+          'redirect-refused',
+          `the MCP server at ${host} redirected more than ${MAX_REDIRECTS} times`,
+        );
+      }
+      let next: URL;
+      try {
+        next = new URL(location, current);
+      } catch {
+        throw new McpError('redirect-refused', `the MCP server at ${host} sent an invalid redirect location`);
+      }
+      if (next.protocol !== 'http:' && next.protocol !== 'https:') {
+        throw new McpError(
+          'redirect-refused',
+          `the MCP server at ${host} redirected to a non-http(s) address, which is refused`,
+        );
+      }
+      if (next.username || next.password) {
+        throw new McpError(
+          'redirect-refused',
+          `the MCP server at ${host} redirected to an address carrying credentials, which is refused`,
+        );
+      }
+      if (current.protocol === 'https:' && next.protocol === 'http:') {
+        throw new McpError(
+          'redirect-refused',
+          `the MCP server at ${host} redirected from https to http, which is refused`,
+        );
+      }
+      if (next.origin !== current.origin) {
+        headers = Object.fromEntries(
+          Object.entries(headers).filter(([name]) => !sensitiveHeaders.has(name.toLowerCase())),
+        );
+      }
+      current = next;
+    }
   };
 
   /** Finds the JSON-RPC response for `id` in a JSON or SSE body. */

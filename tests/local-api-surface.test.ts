@@ -9,7 +9,9 @@ import { request } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { WebServer, LOCAL_API_CHANNELS, LOCAL_API_EXCLUSIONS } from '../src/host/web-server.ts';
+import {
+  WebServer, LOCAL_API_CHANNELS, LOCAL_API_EXCLUSIONS, LOCAL_API_CONFIRM_CHANNELS,
+} from '../src/host/web-server.ts';
 import { CHANNEL_CAPABILITY } from '../src/host/secure-gateway.ts';
 import { AppHost } from '../src/host/app-host.ts';
 import { IPC_CHANNELS } from '../src/contracts/ipc.ts';
@@ -242,6 +244,91 @@ test('contract: every channel has an explicit local-API and remote decision', ()
   }
 });
 
+// --- sensitive channels demand an explicit confirmation --------------------
+
+test('web: sensitive channels refuse a tokenised call without { confirm: true }', async () => {
+  // The local API covers the whole contract (the renderer is its client), so
+  // the token holder is the local user. Confirm is the guard against the
+  // accidental or replayed request firing an effect that leaves the app:
+  // opening the gateway, writing a credential, installing code, exporting
+  // everything, replacing the binary.
+  const s = await serve();
+  try {
+    const invoke = (channel: string, payload: unknown) => fetch(`${s.base}/api/invoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-looma-local-token': s.token, origin: s.base },
+      body: JSON.stringify({ channel, payload }),
+    });
+    for (const channel of LOCAL_API_CONFIRM_CHANNELS) {
+      for (const payload of [null, {}, { confirm: false }, { confirm: 'true' }]) {
+        const res = await invoke(channel, payload);
+        assert.equal(res.status, 400, `${channel} without confirm must be refused`);
+        assert.match(await res.text(), /requires explicit confirmation/);
+      }
+      // With the confirmation the gate opens: the call may still fail its own
+      // payload validation, but never with the confirmation refusal.
+      const ok = await invoke(channel, { confirm: true });
+      assert.doesNotMatch(await ok.text(), /requires explicit confirmation/,
+        `${channel} with confirm must reach its handler`);
+    }
+    // The refusal is not cosmetic: a credential write without confirm stored
+    // nothing, and the same write with confirm did.
+    const refused = await invoke(IPC_CHANNELS.credentialSet, { ref: 'probe', secret: 'sk-nope' });
+    assert.equal(refused.status, 400);
+    const status = await s.host.dispatch(IPC_CHANNELS.credentialStatus, undefined) as { refs: string[] };
+    assert.equal(status.refs.includes('probe'), false, 'an unconfirmed credential write must not land');
+    const accepted = await invoke(IPC_CHANNELS.credentialSet, { ref: 'probe', secret: 'sk-yes', confirm: true });
+    assert.equal(accepted.status, 200);
+    const after = await s.host.dispatch(IPC_CHANNELS.credentialStatus, undefined) as { refs: string[] };
+    assert.equal(after.refs.includes('probe'), true);
+  } finally { await s.close(); }
+});
+
+test('web: confirm channels are local-only and the renderer confirms each one', () => {
+  // Every confirm channel is on the local API (else the gate would guard a
+  // channel nobody can call) and off the remote gateway table (a paired
+  // phone must never reach them, confirm or not).
+  const nameByChannel = new Map(
+    Object.entries(IPC_CHANNELS).map(([name, channel]) => [channel as string, name]),
+  );
+  for (const channel of LOCAL_API_CONFIRM_CHANNELS) {
+    assert.equal(LOCAL_API_CHANNELS.has(channel), true, `${channel} must be a local API channel`);
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(CHANNEL_CAPABILITY, channel), false,
+      `${channel} must stay off the remote gateway capability table`,
+    );
+  }
+  // The renderer is the caller these gates must not break: every literal
+  // invoke of a confirm channel in its source carries confirm: true. The
+  // three catalog channels go through runCatalogAction's shared invoke,
+  // which is checked by its own literal below.
+  const root = join(import.meta.dirname, '..', 'src', 'renderer');
+  const sources: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (/\.(ts|tsx)$/.test(entry.name)) sources.push(readFileSync(path, 'utf8'));
+    }
+  };
+  walk(root);
+  const all = sources.join('\n');
+  assert.match(all, /invoke\(channel, \{ id, confirm: true \}\)/,
+    'the shared catalog action must send confirm');
+  const viaCatalogHelper = new Set(['agentCatalogInstall', 'agentCatalogUpdate', 'agentCatalogRemove']);
+  for (const channel of LOCAL_API_CONFIRM_CHANNELS) {
+    const name = nameByChannel.get(channel) as string;
+    if (viaCatalogHelper.has(name)) continue;
+    const calls = [...all.matchAll(new RegExp(`invoke\\(IPC_CHANNELS\\.${name},`, 'g'))];
+    assert.ok(calls.length > 0, `renderer never calls IPC_CHANNELS.${name}; is the gate guarding dead surface?`);
+    for (const call of calls) {
+      const window = all.slice(call.index, (call.index ?? 0) + 240);
+      assert.match(window, /confirm: true/,
+        `renderer call to IPC_CHANNELS.${name} must send { confirm: true } or the UI breaks`);
+    }
+  }
+});
+
 // --- DNS rebinding is blocked ----------------------------------------------
 
 test('web: a request whose Host is not this server is refused', async () => {
@@ -279,10 +366,13 @@ test('N1: remote-control channels stay behind the fragment token and same-origin
   try {
     const channels = [IPC_CHANNELS.remoteStart, IPC_CHANNELS.remotePairingQr, IPC_CHANNELS.remoteStop];
     for (const channel of channels) {
+      // Start and pairing-qr are confirm channels; stop is not. The payload
+      // each would really carry keeps this test about the token/origin gate.
+      const payload = LOCAL_API_CONFIRM_CHANNELS.has(channel) ? { confirm: true } : null;
       const invoke = (headers: Record<string, string>) => fetch(`${s.base}/api/invoke`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...headers },
-        body: JSON.stringify({ channel, payload: null }),
+        body: JSON.stringify({ channel, payload }),
       });
 
       const unauth = await invoke({ origin: s.base });

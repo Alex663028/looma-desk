@@ -305,7 +305,7 @@ test('plugins: removing a plugin unbinds the agents that pointed at it', () => {
 
 async function hostWithRoom(dbPath = ':memory:') {
   const h = new AppHost({ dbPath });
-  await h.dispatch(IPC_CHANNELS.pluginInstall, { document: JSON.stringify(manifest()) });
+  await h.dispatch(IPC_CHANNELS.pluginInstall, { document: JSON.stringify(manifest()), confirm: true });
   const a = await h.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'A', persona: 'a' }) as { id: string };
   const b = await h.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'B', persona: 'b' }) as { id: string };
   const group = await h.dispatch(IPC_CHANNELS.groupCreate, { title: 'Room', agentIds: [a.id, b.id] }) as { id: string };
@@ -362,10 +362,10 @@ test('plugins: a document that is not JSON is reported as that, not as a crash',
   const h = new AppHost();
   try {
     await assert.rejects(
-      () => h.dispatch(IPC_CHANNELS.pluginInstall, { document: '{ not json' }),
+      () => h.dispatch(IPC_CHANNELS.pluginInstall, { document: '{ not json', confirm: true }),
       /not valid JSON/,
     );
-    await assert.rejects(() => h.dispatch(IPC_CHANNELS.pluginInstall, { document: '   ' }), /manifest is required/);
+    await assert.rejects(() => h.dispatch(IPC_CHANNELS.pluginInstall, { document: '   ', confirm: true }), /manifest is required/);
   } finally {
     h.close();
   }

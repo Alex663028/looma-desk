@@ -49,7 +49,7 @@ function requireAgent(host: AppHost, p: Record<string, unknown>): Identifier {
 
 export const modelHandlers: HandlerTable = {
   [IPC_CHANNELS.providerList]: (host) => {
-    const h = host as AppHost;
+    const h = host;
     return {
       providers: h.registry.listProviders().map((p) => ({
         id: p.id,
@@ -66,7 +66,7 @@ export const modelHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.providerAdd]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const label = requireString(p, 'label');
     const protocol = requireString(p, 'protocol');
@@ -92,7 +92,7 @@ export const modelHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.providerRemove]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const providerId = requireText(fieldsOf(payload), 'providerId');
     // Read the ref before the row goes away: the credential outlives the provider
     // otherwise, and with a persistent store that leaves a live API key sealed on
@@ -112,7 +112,7 @@ export const modelHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.providerTest]: async (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const providerId = optionalString(p, 'providerId');
     const model = (optionalString(p, 'model') ?? '').trim();
@@ -160,7 +160,7 @@ export const modelHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.modelList]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const providerId = optionalString(fieldsOf(payload), 'providerId');
     return {
       models: h.registry.listModels(providerId).map((m) => ({
@@ -182,13 +182,13 @@ export const modelHandlers: HandlerTable = {
    * the save path a source of truth about the past.
    */
   [IPC_CHANNELS.modelRateWindows]: (host) => {
-    const h = host as AppHost;
+    const h = host;
     const at = h.clock();
     return { windows: h.rateWindows.list(at), at };
   },
 
   [IPC_CHANNELS.modelAdd]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const providerId = requireText(p, 'providerId');
     const model = requireString(p, 'model');
@@ -202,7 +202,7 @@ export const modelHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.modelRemove]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const providerId = requireText(p, 'providerId');
     const model = requireString(p, 'model');
@@ -222,7 +222,7 @@ export const modelHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.modelDiscover]: async (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const providerId = optionalString(p, 'providerId');
     // Discovering for an existing provider reuses its saved URL and key, so the
@@ -257,12 +257,12 @@ export const modelHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.credentialStatus]: (host) => {
-    const h = host as AppHost;
+    const h = host;
     return { refs: h.credentials.list(), persistent: h.credentials.persistent === true };
   },
 
   [IPC_CHANNELS.credentialSet]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const ref = requireText(p, 'ref');
     const secret = requireString(p, 'secret');
@@ -272,14 +272,14 @@ export const modelHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.credentialClear]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const ref = requireText(fieldsOf(payload), 'ref');
     h.credentials.remove(ref);
     return { ok: true, persistent: h.credentials.persistent === true };
   },
 
   [IPC_CHANNELS.agentBindModel]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const agentId = requireAgent(h, p);
     const { providerId, model } = bindingTarget(p);
@@ -305,7 +305,7 @@ export const modelHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.agentBindFallback]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const agentId = requireAgent(h, p);
     const { providerId, model } = bindingTarget(p);
@@ -329,7 +329,7 @@ export const modelHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.agentBindings]: (host) => {
-    const h = host as AppHost;
+    const h = host;
     return { bindings: Object.fromEntries(h.bindings) };
   },
 

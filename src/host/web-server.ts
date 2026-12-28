@@ -12,15 +12,23 @@
 //      stops a remote peer opening the socket; it does not stop a page on the
 //      internet from resolving its own name to 127.0.0.1 and driving the API from
 //      the victim's browser (DNS rebinding). Checking the headers closes that.
-//   3. The API surface is an explicit allow-list. `Object.values(IPC_CHANNELS)`
-//      previously exposed desktop-only channels (remote start, pairing QR) over
-//      HTTP, contradicting the promise that pairing is a desktop action.
+//   3. The API surface is written out channel by channel, but it is NOT a
+//      minimal subset: the renderer itself is a client of this API, so today
+//      the list covers the whole IPC contract (see LOCAL_API_EXCLUSIONS).
+//      The honest trust model is that the token holder has the local user's
+//      full authority over the app — the token, the loopback bind and the
+//      Host/Origin checks are the boundary, not the channel list. What the
+//      list still buys is that a new contract channel gets no HTTP exposure
+//      until someone writes it here (the partition test enforces the
+//      decision), and the most sensitive channels additionally demand an
+//      explicit `{ confirm: true }` (LOCAL_API_CONFIRM_CHANNELS) so a stray
+//      or replayed request cannot fire them.
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import type { AddressInfo } from 'node:net';
-import type { IpcChannel } from '../contracts/ipc.ts';
+import type { IpcChannel, IpcRequestMap } from '../contracts/ipc.ts';
 import { IPC_CHANNELS } from '../contracts/ipc.ts';
 import type { AppHost } from './app-host.ts';
 import { ERROR_CODES, classifyError, errorBody, errorCodeForStatus } from './error-format.ts';
@@ -41,9 +49,20 @@ const MIME: Record<string, string> = {
 /**
  * The channels this HTTP surface may dispatch, and nothing else.
  *
- * Written out rather than derived from IPC_CHANNELS on purpose: this list is the
- * security decision, so adding a channel to the API must be a deliberate edit
- * here too.
+ * Written out rather than derived from IPC_CHANNELS on purpose: adding a
+ * channel to the API must be a deliberate edit here too, and the partition
+ * test fails until every contract channel is placed here or in
+ * LOCAL_API_EXCLUSIONS with a reason.
+ *
+ * Be clear about what this list is today: it covers the entire contract,
+ * because the renderer reaches the host only through this API — excluding a
+ * channel the UI calls breaks the UI (mcpProbe in v0.7.0). So this is not a
+ * least-privilege surface and must not be described as one. Whoever holds
+ * the per-launch token can do anything the person at the keyboard can do in
+ * the app; the token's secrecy (fragment delivery, never in a document),
+ * the loopback bind and the Host/Origin checks are the actual boundary.
+ * The narrower boundary for a paired phone lives in secure-gateway.ts,
+ * whose capability table excludes the sensitive channels below entirely.
  *
  * The three remote-control channels are included but are only reachable behind the
  * token AND the `Host` allow-list in `isSameOrigin()` below. That is a real boundary
@@ -219,6 +238,56 @@ export const LOCAL_API_EXCLUSIONS: Readonly<Partial<Record<IpcChannel, string>>>
   // stays so the partition test keeps forcing a deliberate decision for each
   // new channel instead of silent inheritance.
 };
+
+/**
+ * Channels that additionally require an explicit `{ confirm: true }` in the
+ * payload when called over this HTTP surface.
+ *
+ * `confirm` is not authentication — a token holder can always send it, and
+ * the trust model above says the token holder is the local user. What it
+ * stops is the accidental or replayed request: a stray fetch, a retried
+ * script, a CSRF-shaped call that somehow carries the token but was never a
+ * deliberate press. The renderer sends it from the same click handlers that
+ * already ask the person (or are the asking), exactly as the update and
+ * catalog channels already did in their handlers.
+ *
+ * The set is the channels whose effect leaves the app's own state:
+ * opening a network listener or minting pairing material, granting a paired
+ * device a capability, writing or clearing a stored credential, installing
+ * code (plugin, MCP server, catalog agent, private runtime) or pointing the
+ * toolchain at new directories, approving a destructive tool call,
+ * exporting the whole dataset, and downloading/installing a replacement
+ * binary. `desktopWindow` is not here because only its `quit` action needs
+ * confirmation and its handler already demands it for that action.
+ *
+ * Enforced here, at the HTTP boundary, rather than in each handler: the
+ * remote gateway never dispatches these channels at all (they are absent
+ * from its capability table), so this surface is the only network path to
+ * them. A test pins both halves of that statement.
+ */
+export const LOCAL_API_CONFIRM_CHANNELS: ReadonlySet<string> = new Set<string>([
+  // Network exposure and pairing material.
+  IPC_CHANNELS.remoteStart,
+  IPC_CHANNELS.remotePairingQr,
+  IPC_CHANNELS.remoteGrant,
+  // Stored credentials.
+  IPC_CHANNELS.credentialSet,
+  IPC_CHANNELS.credentialClear,
+  // Installing code, or approving its execution.
+  IPC_CHANNELS.pluginInstall,
+  IPC_CHANNELS.mcpInstall,
+  IPC_CHANNELS.mcpApprovalDecide,
+  IPC_CHANNELS.agentCatalogInstall,
+  IPC_CHANNELS.agentCatalogUpdate,
+  IPC_CHANNELS.agentCatalogRemove,
+  IPC_CHANNELS.runtimeInstall,
+  IPC_CHANNELS.toolchainSetDirs,
+  // The whole dataset in one document.
+  IPC_CHANNELS.backupExport,
+  // Replacing this binary (also enforced in the update handler).
+  IPC_CHANNELS.updateDownload,
+  IPC_CHANNELS.updateInstall,
+]);
 
 /**
  * Content-Security-Policy for the app shell.
@@ -581,7 +650,21 @@ export class WebServer {
           this.send(res, 404, errorBody(ERROR_CODES.NOT_FOUND, 'channel is not available on the local API'));
           return;
         }
-        const result = await this.host.dispatch(channel as IpcChannel, body.payload);
+        if (LOCAL_API_CONFIRM_CHANNELS.has(channel)) {
+          const payload = body.payload;
+          const confirmed = typeof payload === 'object' && payload !== null
+            && (payload as Record<string, unknown>)['confirm'] === true;
+          if (!confirmed) {
+            this.send(res, 400, errorBody(
+              ERROR_CODES.BAD_REQUEST,
+              `channel ${channel} requires explicit confirmation`,
+            ));
+            return;
+          }
+        }
+        // Wire data is untrusted: this cast is the one place it enters the typed
+        // dispatch, and validateChannelPayload + handler field checks judge it.
+        const result = await this.host.dispatch(channel as IpcChannel, body.payload as IpcRequestMap[IpcChannel]);
         this.send(res, 200, { result });
         return;
       }

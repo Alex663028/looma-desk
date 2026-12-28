@@ -5,17 +5,17 @@
 // what only the host knows — that the agent a caller names actually exists.
 import { IPC_CHANNELS } from '../../contracts/ipc.ts';
 import type { Identifier } from '../../contracts/domain.ts';
-import { HostError, type AppHost } from '../app-host.ts';
+import { HostError } from '../app-host.ts';
 import type { HandlerTable } from './registry.ts';
 
 export const pluginsHandlers: HandlerTable = {
   [IPC_CHANNELS.pluginList]: (host) => {
-    const h = host as AppHost;
+    const h = host;
     return { plugins: h.plugins.list(), bindings: h.plugins.exportBindings() };
   },
 
   [IPC_CHANNELS.pluginInstall]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payload as { document: string };
     if (typeof p?.document !== 'string' || !p.document.trim()) {
       throw new HostError('A plugin manifest is required');
@@ -33,7 +33,7 @@ export const pluginsHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.pluginEnable]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payload as { pluginId: Identifier; enabled: boolean };
     if (typeof p?.pluginId !== 'string' || !p.pluginId) throw new HostError('A plugin id is required');
     if (typeof p.enabled !== 'boolean') throw new HostError('enabled must be true or false');
@@ -41,7 +41,7 @@ export const pluginsHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.pluginSetSandbox]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payload as { pluginId: Identifier; sandboxed: boolean };
     if (typeof p?.pluginId !== 'string' || !p.pluginId) throw new HostError('A plugin id is required');
     if (typeof p.sandboxed !== 'boolean') throw new HostError('sandboxed must be true or false');
@@ -49,14 +49,14 @@ export const pluginsHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.pluginRemove]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payload as { pluginId: Identifier };
     if (typeof p?.pluginId !== 'string' || !p.pluginId) throw new HostError('A plugin id is required');
     return h.plugins.remove(p.pluginId);
   },
 
   [IPC_CHANNELS.pluginBind]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payload as { agentId: Identifier; pluginId: Identifier | null };
     if (typeof p?.agentId !== 'string' || !p.agentId) throw new HostError('An agent id is required');
     // The binding is stored per agent id, so an agent that does not exist would be a

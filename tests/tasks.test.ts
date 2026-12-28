@@ -424,7 +424,7 @@ test('task: the local HTTP API answers malformed task input with the message, no
     const task = await host.dispatch(IPC_CHANNELS.taskCreate, { groupId: group.id, title: 'Keep' }) as { id: string };
 
     await assert.rejects(
-      host.dispatch(IPC_CHANNELS.taskCreate, { groupId: group.id, title: 42 }),
+      host.dispatch(IPC_CHANNELS.taskCreate, { groupId: group.id, title: 42 } as never),
       (error: unknown) => {
         assert.ok(error instanceof TaskError);
         assert.equal(error.safeToDisplay, true);
@@ -433,7 +433,7 @@ test('task: the local HTTP API answers malformed task input with the message, no
       },
     );
     await assert.rejects(
-      host.dispatch(IPC_CHANNELS.taskCreate, { groupId: group.id, title: 'x', dependsOn: 'nope' }),
+      host.dispatch(IPC_CHANNELS.taskCreate, { groupId: group.id, title: 'x', dependsOn: 'nope' } as never),
       (error: unknown) => {
         assert.ok(error instanceof TaskError);
         assert.match(error.message, /list of task ids/);
@@ -441,7 +441,7 @@ test('task: the local HTTP API answers malformed task input with the message, no
       },
     );
     await assert.rejects(
-      host.dispatch(IPC_CHANNELS.taskUpdate, { taskId: task.id, title: { nope: true } }),
+      host.dispatch(IPC_CHANNELS.taskUpdate, { taskId: task.id, title: { nope: true } } as never),
       (error: unknown) => {
         assert.ok(error instanceof TaskError);
         assert.match(error.message, /title must be a string/);
@@ -449,7 +449,7 @@ test('task: the local HTTP API answers malformed task input with the message, no
       },
     );
     await assert.rejects(
-      host.dispatch(IPC_CHANNELS.taskCreate, { groupId: group.id, title: 'x', ownerAgentId: 7 }),
+      host.dispatch(IPC_CHANNELS.taskCreate, { groupId: group.id, title: 'x', ownerAgentId: 7 } as never),
       (error: unknown) => {
         assert.ok(error instanceof TaskError);
         assert.match(error.message, /owner must be an agent id/);
@@ -521,7 +521,7 @@ test('task channels: update, dispatch, complete, block, unblock, list and remove
     assert.equal(dispatch.status, 'running');
     assert.equal(dispatch.agentId, a.id);
 
-    await assert.rejects(host.dispatch(IPC_CHANNELS.taskComplete, { taskId: task.id }), /dispatch id is required/);
+    await assert.rejects(host.dispatch(IPC_CHANNELS.taskComplete, { taskId: task.id } as never), /dispatch id is required/);
     const completed = await host.dispatch(IPC_CHANNELS.taskComplete, {
       taskId: task.id, dispatchId: dispatch.id, note: 'shipped',
     }) as { status: string; resultNote: string | null };

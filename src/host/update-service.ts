@@ -7,11 +7,17 @@
 // hashed while it streams in and compared with the release's `SHA256SUMS.txt`
 // before it is ever offered for installation, and installing still takes an
 // explicit confirmation from the person — the build is unsigned, so nothing here
-// runs silently. A failed automatic check is silent; a failed manual one is not.
+// runs silently. The verified installer waits in the app's own data directory,
+// never the shared temp area, and its hash is recomputed immediately before
+// it is spawned: what was verified at download time is not assumed to be what
+// is on disk at install time. A failed automatic check is silent; a failed
+// manual one is not.
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import {
+  chmodSync, createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync,
+  readFileSync, rmSync, writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import type { UpdateErrorKind, UpdatePhase, UpdateStatusView } from '../contracts/ipc.ts';
 import {
@@ -21,6 +27,7 @@ import {
   UPDATE_RELEASE_URL,
   type UpdateInfo,
 } from '../shell/update-check.ts';
+import { verifyChecksumSignature, type ChecksumTrust } from './update-signature.ts';
 
 /** Hosts a release-asset redirect may land on. Everything else is refused. */
 export const UPDATE_DOWNLOAD_HOSTS: ReadonlySet<string> = new Set([
@@ -35,6 +42,8 @@ export const MAX_UPDATE_BYTES = 512 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
 /** `SHA256SUMS.txt` lists three files; anything near this size is not it. */
 const MAX_CHECKSUM_BYTES = 1024 * 1024;
+/** A base64 Ed25519 signature is 88 characters; anything near this is not it. */
+const MAX_SIGNATURE_BYTES = 16 * 1024;
 const SETTINGS_FILE = 'update-settings.json';
 
 export type UpdateSpawn = (
@@ -50,7 +59,16 @@ export interface UpdateServiceOptions {
   settingsDir: string | null;
   fetchImpl?: typeof fetch;
   spawnImpl?: UpdateSpawn;
-  /** Where the verified installer waits; defaults to the OS temp directory. */
+  /**
+   * Directory the verified installer waits in, as `looma-update-<version>/`
+   * under it. The host points this at the app data directory
+   * (`<userData>/updates`); when omitted it derives from `settingsDir`, and
+   * with neither the download is refused rather than falling back to the
+   * shared temp area, where any sandboxed or same-user process could swap
+   * the installer between verification and install.
+   */
+  downloadDir?: string;
+  /** @deprecated Use downloadDir; kept so an older host config still compiles. */
   tmpDir?: string;
   platform?: string;
   clock?: () => number;
@@ -58,6 +76,12 @@ export interface UpdateServiceOptions {
   maxDownloadBytes?: number;
   /** Pause before the one automatic retry of a failed check; tests set 0. */
   retryDelayMs?: number;
+  /**
+   * SPKI PEM public key for `SHA256SUMS.txt.sig`; undefined uses the key
+   * pinned in update-signature.ts, null means "no key pinned". Injectable
+   * for tests and key rotation; production wiring leaves it unset.
+   */
+  checksumPublicKeyPem?: string | null;
 }
 
 function messageOf(error: unknown): string {
@@ -134,17 +158,50 @@ function isInstallerAsset(info: UpdateInfo): boolean {
   return !comparableAssetName(info.assetName).includes('-portable-');
 }
 
+/**
+ * Creates a directory only this user may use, refusing a pre-planted symlink.
+ *
+ * The update directory lives in the app data directory, whose ACL already
+ * excludes other users and AppContainer children; the mode and the symlink
+ * check keep that true on POSIX and against a same-user process planting a
+ * link where the installer is about to land.
+ */
+function ensurePrivateDir(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const info = lstatSync(dir);
+  if (!info.isDirectory() || info.isSymbolicLink()) {
+    throw new Error(`the update directory ${dir} is not a real directory`);
+  }
+  try { chmodSync(dir, 0o700); } catch { /* Windows ACLs come from the app data directory */ }
+}
+
+/** Streams a file through SHA-256; the installer can be hundreds of MB. */
+async function hashFile(path: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path)) {
+    hash.update(chunk as Buffer);
+  }
+  return hash.digest('hex');
+}
+
+function digestsEqual(a: string, b: string): boolean {
+  const left = Buffer.from(a, 'hex');
+  const right = Buffer.from(b, 'hex');
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
 export class UpdateService {
   private readonly currentVersion: string;
   private readonly arch: string;
   private readonly settingsDir: string | null;
   private readonly fetchImpl: typeof fetch;
   private readonly spawnImpl: UpdateSpawn;
-  private readonly tmpDir: string;
+  private readonly downloadDir: string | null;
   private readonly platform: string;
   private readonly clock: () => number;
   private readonly maxDownloadBytes: number;
   private readonly retryDelayMs: number;
+  private readonly checksumPublicKeyPem: string | null | undefined;
 
   private phase: UpdatePhase = 'idle';
   private autoCheck: boolean;
@@ -155,6 +212,14 @@ export class UpdateService {
   private checkedAt: number | null = null;
   /** Verified installer on disk, set only in the `ready` phase. */
   private downloadedPath: string | null = null;
+  /**
+   * The published SHA-256 the downloaded installer matched. Kept so install
+   * can recompute the hash of what is actually on disk then; a mismatch
+   * means the file changed after verification and it is deleted, not run.
+   */
+  private downloadedDigest: string | null = null;
+  /** See `checksumTrust` on UpdateStatusView. */
+  private checksumTrust: ChecksumTrust | null = null;
 
   constructor(options: UpdateServiceOptions) {
     this.currentVersion = options.currentVersion;
@@ -163,11 +228,14 @@ export class UpdateService {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.spawnImpl = options.spawnImpl
       ?? ((command, args, spawnOptions) => spawn(command, args, spawnOptions));
-    this.tmpDir = options.tmpDir ?? tmpdir();
+    this.downloadDir = options.downloadDir
+      ?? options.tmpDir
+      ?? (this.settingsDir ? join(this.settingsDir, 'updates') : null);
     this.platform = options.platform ?? process.platform;
     this.clock = options.clock ?? Date.now;
     this.maxDownloadBytes = options.maxDownloadBytes ?? MAX_UPDATE_BYTES;
     this.retryDelayMs = options.retryDelayMs ?? 1_500;
+    this.checksumPublicKeyPem = options.checksumPublicKeyPem;
     this.autoCheck = this.readAutoCheck();
   }
 
@@ -185,6 +253,7 @@ export class UpdateService {
         }
         : null,
       progress: this.progress ? { ...this.progress } : null,
+      checksumTrust: this.checksumTrust,
       error: this.error,
       errorKind: this.errorKind,
       releasePageUrl: UPDATE_RELEASE_URL,
@@ -249,6 +318,11 @@ export class UpdateService {
       this.latest = info;
       this.progress = null;
       this.downloadedPath = null;
+      this.downloadedDigest = null;
+      // An unsigned release is known at check time and said out loud in the
+      // interface before anything downloads. A signed one only earns
+      // 'signed' once the signature actually verifies, during download.
+      this.checksumTrust = info && !info.checksumsSignatureUrl ? 'unsigned' : null;
       this.phase = info ? 'available' : 'up-to-date';
     } catch (e) {
       if (manual) {
@@ -300,7 +374,10 @@ export class UpdateService {
    * Only runs from `available` (or a retryable `error` with a known release) and
    * only for a real installer asset with a checksum file beside it: without the
    * hash there is nothing trustworthy to install, so the download does not start.
-   * Every failure lands in the status with the partial file removed.
+   * The checksum file is authenticated first — its detached signature, when
+   * the release publishes one, must verify before any installer byte moves
+   * (update-signature.ts) — then the installer is hashed against it. Every
+   * failure lands in the status with the partial file removed.
    */
   async download(): Promise<UpdateStatusView> {
     if (this.busy || this.phase === 'ready') return this.status();
@@ -317,29 +394,51 @@ export class UpdateService {
     if (!info.checksumsUrl || !isTrustedAssetUrl(info.checksumsUrl)) {
       return this.fail(`release ${info.version} publishes no SHA256SUMS.txt to verify against`);
     }
-    this.phase = 'downloading';
+    if (!this.downloadDir) {
+      return this.fail(
+        'no application data directory is available to hold the update installer; '
+        + 'refusing to download it into the shared temp directory',
+      );
+    }
+    if (info.checksumsSignatureUrl && !isTrustedAssetUrl(info.checksumsSignatureUrl)) {
+      return this.fail('the update checksum signature URL is not a trusted GitHub release URL');
+    }
+    this.phase = 'verifying';
     this.error = null;
     this.errorKind = null;
+    this.downloadedPath = null;
+    this.downloadedDigest = null;
     this.progress = { downloaded: 0, total: info.assetSize ?? 0 };
-    const dir = join(this.tmpDir, `looma-update-${info.version}`);
+    const dir = join(this.downloadDir, `looma-update-${info.version}`);
     const filePath = join(dir, info.assetName.replace(/[^A-Za-z0-9._-]/g, '-'));
     try {
-      mkdirSync(dir, { recursive: true });
-      const digest = await this.streamToFile(info, filePath);
-      this.phase = 'verifying';
-      const expected = await this.expectedDigest(info);
+      // Authenticate the checksum file before downloading the installer it
+      // vouches for: a signature that does not verify refuses the download,
+      // not just the install.
+      const { expected, trust } = await this.verifiedChecksums(info);
+      this.checksumTrust = trust;
       if (expected === null) {
         throw new Error(`SHA256SUMS.txt has no entry for ${info.assetName}`);
       }
+      this.phase = 'downloading';
+      ensurePrivateDir(this.downloadDir);
+      ensurePrivateDir(dir);
+      // A pre-planted file or symlink at the target is removed, never
+      // written through: streaming must create the file it then verifies.
+      rmSync(filePath, { force: true });
+      const digest = await this.streamToFile(info, filePath);
+      this.phase = 'verifying';
       if (expected !== digest) {
         throw new Error('the downloaded installer does not match its published SHA-256 checksum');
       }
       this.downloadedPath = filePath;
+      this.downloadedDigest = expected;
       this.phase = 'ready';
       return this.status();
     } catch (e) {
       rmSync(filePath, { force: true });
       this.downloadedPath = null;
+      this.downloadedDigest = null;
       return this.fail(describeUpdateError(e), classifyUpdateError(e));
     }
   }
@@ -361,7 +460,7 @@ export class UpdateService {
     if (this.phase === 'checking' || this.phase === 'downloading' || this.phase === 'verifying') {
       return { ...this.status(), ok: false };
     }
-    if (!this.downloadedPath
+    if (!this.downloadedPath || !this.downloadedDigest
       || (this.phase !== 'ready' && this.phase !== 'error' && this.phase !== 'installing')) {
       this.fail('no verified update is ready to install');
       return { ...this.status(), ok: false };
@@ -369,8 +468,32 @@ export class UpdateService {
     this.phase = 'installing';
     this.error = null;
     this.errorKind = null;
+    // Recompute the hash of what is on disk now, immediately before spawning
+    // it. Verification at download time proves nothing about a file that has
+    // sat on disk since — anything that could write to it in between (a
+    // sandboxed child granted the temp area, another same-user process)
+    // must not get its bytes executed as the update. A mismatch deletes the
+    // file so a retry starts from a fresh download, never from the tampered
+    // bytes.
+    const installerPath = this.downloadedPath;
+    let actual: string | null = null;
     try {
-      const child = this.spawnImpl(this.downloadedPath, [], { detached: true, stdio: 'ignore' });
+      actual = await hashFile(installerPath);
+    } catch {
+      actual = null;
+    }
+    if (actual === null || !digestsEqual(actual, this.downloadedDigest)) {
+      rmSync(installerPath, { force: true });
+      this.downloadedPath = null;
+      this.downloadedDigest = null;
+      this.fail(
+        'the downloaded installer changed after it was verified and has been deleted; '
+        + 'download the update again',
+      );
+      return { ...this.status(), ok: false };
+    }
+    try {
+      const child = this.spawnImpl(installerPath, [], { detached: true, stdio: 'ignore' });
       child.unref();
       return { ...this.status(), ok: true };
     } catch (e) {
@@ -437,7 +560,9 @@ export class UpdateService {
     const total = info.assetSize ?? (Number.isFinite(declared) && declared > 0 ? declared : 0);
     this.progress = { downloaded: 0, total };
     const hash = createHash('sha256');
-    const sink = createWriteStream(filePath);
+    // Owner-only where the platform honours modes; on Windows the app data
+    // directory's ACL is the boundary.
+    const sink = createWriteStream(filePath, { mode: 0o700 });
     let downloaded = 0;
     try {
       const reader = response.body.getReader();
@@ -465,13 +590,37 @@ export class UpdateService {
     return hash.digest('hex');
   }
 
-  /** The published digest for the installer, or null when the file omits it. */
-  private async expectedDigest(info: UpdateInfo): Promise<string | null> {
+  /**
+   * The published digest for the installer, with the checksum file
+   * authenticated first.
+   *
+   * When the release publishes `SHA256SUMS.txt.sig`, the signature must
+   * verify against the pinned key or this throws and nothing downloads
+   * (update-signature.ts). Without one, the trust is `'unsigned'` and the
+   * hash comparison is the same-origin check it always was — reported as
+   * such in the status, never dressed up as signed.
+   */
+  private async verifiedChecksums(
+    info: UpdateInfo,
+  ): Promise<{ expected: string | null; trust: ChecksumTrust }> {
     const response = await this.fetchReleaseAsset(info.checksumsUrl ?? '');
     const text = await response.text();
     if (text.length > MAX_CHECKSUM_BYTES) {
       throw new Error('SHA256SUMS.txt is implausibly large');
     }
+    let signatureText: string | null = null;
+    if (info.checksumsSignatureUrl) {
+      const signatureResponse = await this.fetchReleaseAsset(info.checksumsSignatureUrl);
+      signatureText = await signatureResponse.text();
+      if (signatureText.length > MAX_SIGNATURE_BYTES) {
+        throw new Error('SHA256SUMS.txt.sig is implausibly large');
+      }
+    }
+    const trust = verifyChecksumSignature({
+      checksumsText: text,
+      signatureText,
+      publicKeyPem: this.checksumPublicKeyPem,
+    });
     const wanted = comparableAssetName(info.assetName ?? '');
     for (const line of text.split(/\r?\n/)) {
       const match = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line.trim());
@@ -479,8 +628,10 @@ export class UpdateService {
       const name = (match[2] ?? '').trim().replace(/^\.\//, '');
       // GitHub serves `Looma.Desk-…` while the sums list `Looma Desk-…`; the
       // comparable form treats spaces, dots and underscores as one separator.
-      if (comparableAssetName(name) === wanted) return (match[1] ?? '').toLowerCase();
+      if (comparableAssetName(name) === wanted) {
+        return { expected: (match[1] ?? '').toLowerCase(), trust };
+      }
     }
-    return null;
+    return { expected: null, trust };
   }
 }

@@ -150,7 +150,7 @@ const report = { mode, provider: { label, baseUrl, protocol: 'openai-chat', mode
 const checks = {};
 try {
   // 1. The key goes into the in-memory store; the provider config carries only a ref.
-  await invoke(IPC_CHANNELS.credentialSet, { ref: 'live', secret: apiKey });
+  await invoke(IPC_CHANNELS.credentialSet, { ref: 'live', secret: apiKey, confirm: true });
   const prov = await invoke(IPC_CHANNELS.providerAdd, {
     label,
     protocol: 'openai-chat',

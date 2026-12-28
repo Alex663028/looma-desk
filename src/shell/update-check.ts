@@ -36,6 +36,13 @@ export interface UpdateInfo {
   assetSize: number | null;
   /** Trusted URL of the release's `SHA256SUMS.txt`, or null when it has none. */
   checksumsUrl: string | null;
+  /**
+   * Trusted URL of the release's `SHA256SUMS.txt.sig` (detached Ed25519
+   * signature over the checksum file), or null when the release is unsigned.
+   * Presence is a promise the update service enforces: a published signature
+   * that does not verify refuses the download (see update-signature.ts).
+   */
+  checksumsSignatureUrl: string | null;
   /** ISO timestamp the release was published, or null when the feed omitted it. */
   publishedAt: string | null;
 }
@@ -214,6 +221,9 @@ export async function checkForUpdate(options: CheckUpdateOptions): Promise<Updat
     const checksums = assets.find(
       (candidate) => comparableAssetName(candidate.name) === comparableAssetName('SHA256SUMS.txt'),
     );
+    const checksumsSignature = assets.find(
+      (candidate) => comparableAssetName(candidate.name) === comparableAssetName('SHA256SUMS.txt.sig'),
+    );
     const publishedAt = typeof release['published_at'] === 'string' && release['published_at'].trim()
       ? release['published_at']
       : null;
@@ -224,6 +234,7 @@ export async function checkForUpdate(options: CheckUpdateOptions): Promise<Updat
       notes: summariseNotes(release['body']),
       assetSize: asset?.size ?? null,
       checksumsUrl: checksums ? checksums.browser_download_url : null,
+      checksumsSignatureUrl: checksumsSignature ? checksumsSignature.browser_download_url : null,
       publishedAt,
     };
   } finally {

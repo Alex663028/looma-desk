@@ -86,6 +86,15 @@ export function UpdateCard({
         </div>
       )}
       {phase === 'verifying' && <p className="hint">{t('update.verifying')}</p>}
+      {/* The checksum file's own authentication, stated before the download
+          press when it is the weaker same-origin kind, and after
+          verification when the signature checked out. */}
+      {latest && update?.checksumTrust === 'unsigned' && phase !== 'up-to-date' && (
+        <p className="hint hint--attention">{t('update.checksumUnsigned')}</p>
+      )}
+      {update?.checksumTrust === 'signed' && (phase === 'ready' || phase === 'installing') && (
+        <p className="hint">{t('update.checksumSigned')}</p>
+      )}
       {phase === 'ready' && <p className="hint">{t('update.ready')}</p>}
       {phase === 'installing' && <p className="hint">{t('update.installing')}</p>}
       {(phase === 'ready' || phase === 'installing') && (

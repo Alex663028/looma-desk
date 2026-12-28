@@ -93,6 +93,8 @@ function handle(request) {
             text: JSON.stringify({
               secret: process.env.LOOMA_TEST_SECRET ?? null,
               allowed: process.env.LOOMA_STUB_ALLOWED ?? null,
+              cwd: process.cwd(),
+              tmpdir: process.env.TMPDIR ?? process.env.TEMP ?? null,
               hasPath: typeof process.env.PATH === 'string' || typeof process.env.Path === 'string',
             }),
           }],

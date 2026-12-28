@@ -22,7 +22,10 @@ import { verifyCommandPin } from '../command-pin.ts';
 import { childEnvironment } from '../child-env.ts';
 import { killProcessTree, processGroupSpawnOptions } from '../process-tree.ts';
 import { resolveMcpSpawn } from '../mcp/client.ts';
-import { resolveSandboxedSpawn, SandboxUnavailableError } from '../sandbox.ts';
+import {
+  createSandboxWorkdir, resolveSandboxedSpawn, SandboxUnavailableError,
+  type SandboxWorkdir,
+} from '../sandbox.ts';
 import { estimateAgentInputTokens } from '../adapters/agent-request.ts';
 import { estimateTokens } from '../util.ts';
 import { PLUGIN_PROTOCOL_VERSION } from './manifest.ts';
@@ -40,6 +43,8 @@ export interface PluginAdapterConfig {
   spawn?: PluginSpawn;
   /** extra environment for tests; merged over the filtered inherited one */
   env?: Record<string, string | undefined>;
+  /** base for a sandboxed plugin's private default workdir; defaults to the OS temp dir */
+  sandboxBaseDir?: string;
 }
 
 /**
@@ -90,6 +95,7 @@ export class PluginAgentAdapter implements AgentAdapter {
   readonly record: PluginRecord;
   private readonly spawnImpl: PluginSpawn;
   private readonly extraEnv: Record<string, string | undefined>;
+  private readonly sandboxBaseDir: string | undefined;
   /**
    * One entry per in-flight turn, callable to settle it as cancelled.
    *
@@ -103,6 +109,7 @@ export class PluginAgentAdapter implements AgentAdapter {
     this.id = `plugin:${config.record.pluginId}`;
     this.spawnImpl = config.spawn ?? nodeSpawn;
     this.extraEnv = config.env ?? {};
+    this.sandboxBaseDir = config.sandboxBaseDir;
   }
 
   capabilities(): string[] {
@@ -156,27 +163,58 @@ export class PluginAgentAdapter implements AgentAdapter {
     } catch (e) {
       throw new PluginError('configuration', e instanceof Error ? e.message : String(e));
     }
-    const cwd = request.worktreePath ?? this.record.workdir ?? tmpdir();
+    // A sandboxed plugin with neither a worktree nor a declared workdir runs
+    // in a private per-instance directory, never the temp root: the sandbox
+    // grants its working directory read-write (FullControl on Windows), so
+    // defaulting to tmpdir() would grant the whole shared temp area. An
+    // unsandboxed plugin already runs as the user, so its historical temp
+    // cwd grants nothing.
+    let sandboxWorkdir: SandboxWorkdir | null = null;
+    let cwd = request.worktreePath ?? this.record.workdir ?? tmpdir();
+    const env = pluginEnvironment(process.env, this.extraEnv);
     if (this.record.sandboxed) {
       try {
+        if (!request.worktreePath && !this.record.workdir) {
+          sandboxWorkdir = createSandboxWorkdir(
+            `plugin-${this.record.pluginId}`,
+            ...(this.sandboxBaseDir ? [this.sandboxBaseDir] : []),
+          );
+          cwd = sandboxWorkdir.path;
+        }
+        // Scratch files belong in the one granted directory; redirecting the
+        // temp variables keeps a well-behaved plugin working without
+        // reopening the shared temp area.
+        env['TEMP'] = cwd;
+        env['TMP'] = cwd;
+        env['TMPDIR'] = cwd;
         invocation = {
-          ...resolveSandboxedSpawn({ command: invocation.command, args: invocation.args, workdir: cwd }),
+          ...resolveSandboxedSpawn({
+            command: invocation.command, args: invocation.args, workdir: cwd,
+            ownerId: `plugin-${this.record.pluginId}`,
+          }),
           windowsVerbatimArguments: false,
         };
       } catch (e) {
+        sandboxWorkdir?.dispose();
         if (e instanceof SandboxUnavailableError) throw new PluginError('sandbox-unavailable', e.message);
         throw e;
       }
     }
-    const child = this.spawnImpl(invocation.command, invocation.args, {
-      cwd,
-      env: pluginEnvironment(process.env, this.extraEnv),
-      shell: false,
-      windowsHide: true,
-      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-      ...processGroupSpawnOptions(),
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    let child;
+    try {
+      child = this.spawnImpl(invocation.command, invocation.args, {
+        cwd,
+        env,
+        shell: false,
+        windowsHide: true,
+        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+        ...processGroupSpawnOptions(),
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (e) {
+      sandboxWorkdir?.dispose();
+      throw e;
+    }
 
     let settled = false;
     let stdoutBytes = 0;
@@ -186,6 +224,9 @@ export class PluginAgentAdapter implements AgentAdapter {
     return await new Promise<AgentReply>((resolve, reject) => {
       const cleanup = (): void => {
         clearTimeout(timer);
+        // The turn is over and the child is being killed; its private
+        // directory goes with it (dispose retries while the process exits).
+        sandboxWorkdir?.dispose();
         token?.controller.signal.removeEventListener('abort', onAbort);
         const set = this.inflight.get(request.agentId);
         set?.delete(settleCancelled);
@@ -201,18 +242,21 @@ export class PluginAgentAdapter implements AgentAdapter {
       const fail = (error: PluginError): void => {
         if (settled) return;
         settled = true;
-        cleanup();
+        // Kill before cleanup disposes the private workdir: a still-running
+        // child locks its cwd on Windows and the removal would have to retry.
         kill();
+        cleanup();
         reject(error);
       };
 
       const succeed = (reply: AgentReply): void => {
         if (settled) return;
         settled = true;
-        cleanup();
         // The answer is in hand; the process has nothing left to contribute. Waiting for
         // an exit that may never come would hold the turn open for the whole timeout.
+        // Kill first so cleanup can remove the private workdir (see fail).
         kill();
+        cleanup();
         resolve(reply);
       };
 

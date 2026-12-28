@@ -5,17 +5,17 @@ import {
 } from '../../core/agents/catalog.ts';
 import { canProceed as preflightCanProceed, summarize as summarizePreflight } from '../../core/agents/preflight.ts';
 import { t } from '../../core/i18n.ts';
-import { HostError, type AppHost } from '../app-host.ts';
+import { HostError } from '../app-host.ts';
 import { fieldsOf, optionalBoolean, optionalString, requireText, stringArray } from './fields.ts';
 import type { HandlerTable } from './registry.ts';
 
 export const agentsHandlers: HandlerTable = {
   // --- agent status ----------------------------------------------------------
-  [IPC_CHANNELS.agentStatus]: (host) => (host as AppHost).agentStatuses(),
+  [IPC_CHANNELS.agentStatus]: (host) => host.agentStatuses(),
 
   // --- catalog ---------------------------------------------------------------
   [IPC_CHANNELS.agentCatalogList]: async (host) => {
-    const h = host as AppHost;
+    const h = host;
     const statuses = await h.agentInstaller.status();
     return {
       entries: statuses.map((entry) => ({
@@ -39,7 +39,7 @@ export const agentsHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.agentCatalogPlan]: async (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const id = requireText(fieldsOf(payload), 'id');
     const pkg = h.agentInstaller.catalog.find((p) => p.id === id);
     if (!pkg) throw new HostError(`Unknown package: ${id}`);
@@ -56,7 +56,7 @@ export const agentsHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.agentCatalogPreflight]: async (host) => {
-    const h = host as AppHost;
+    const h = host;
     const checks = await h.agentInstaller.checkEnvironment();
     return {
       checks: checks.map((c) => ({ ...c })),
@@ -66,7 +66,7 @@ export const agentsHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.agentCatalogInstall]: async (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const id = requireText(p, 'id');
     const confirm = optionalBoolean(p, 'confirm');
@@ -85,7 +85,7 @@ export const agentsHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.agentCatalogUpdate]: async (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const id = requireText(p, 'id');
     const confirm = optionalBoolean(p, 'confirm');
@@ -98,7 +98,7 @@ export const agentsHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.agentCatalogRemove]: async (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const id = requireText(p, 'id');
     const confirm = optionalBoolean(p, 'confirm');
@@ -112,7 +112,7 @@ export const agentsHandlers: HandlerTable = {
 
   // --- private runtime -------------------------------------------------------
   [IPC_CHANNELS.runtimeStatus]: async (host) => {
-    const h = host as AppHost;
+    const h = host;
     if (!h.runtimeManager) {
       return {
         kind: 'none',
@@ -128,7 +128,7 @@ export const agentsHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.runtimeInstall]: async (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     if (!h.runtimeManager) {
       return { ok: false, detail: t('runtime.unsupportedPlatform'), version: null, path: null };
     }
@@ -144,7 +144,7 @@ export const agentsHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.runtimeRemove]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     if (!h.runtimeManager) return { ok: false, detail: t('runtime.unsupportedPlatform') };
     const version = requireText(fieldsOf(payload), 'version');
     const result = h.runtimeManager.remove(version);
@@ -155,10 +155,10 @@ export const agentsHandlers: HandlerTable = {
   },
 
   // --- toolchain location ----------------------------------------------------
-  [IPC_CHANNELS.toolchainStatus]: (host) => (host as AppHost).toolchainReport(),
+  [IPC_CHANNELS.toolchainStatus]: (host) => host.toolchainReport(),
 
   [IPC_CHANNELS.toolchainSetDirs]: async (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const dirs = stringArray(fieldsOf(payload), 'dirs');
     const next = [...new Set(dirs.map((dir) => dir.trim()).filter((dir) => dir.length > 0))];
     h.toolchainDirs = next;
@@ -172,5 +172,5 @@ export const agentsHandlers: HandlerTable = {
   },
 
   // --- backup / export -------------------------------------------------------
-  [IPC_CHANNELS.backupExport]: (host) => (host as AppHost).exportBackup(),
+  [IPC_CHANNELS.backupExport]: (host) => host.exportBackup(),
 };

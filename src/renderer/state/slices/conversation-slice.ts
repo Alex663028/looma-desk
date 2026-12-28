@@ -237,7 +237,7 @@ export const conversationActions = {
 
   async exportData(this: AppStore): Promise<ExportView> {
     try {
-      const r = await this.invoke(IPC_CHANNELS.backupExport, undefined) as {
+      const r = await this.invoke(IPC_CHANNELS.backupExport, { confirm: true }) as {
         ok: boolean; reason: string | null; document: string | null;
         filename: string; path: string | null;
         counts: Record<string, number>; redactions: string[];

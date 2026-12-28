@@ -40,6 +40,17 @@ single-agent inference to interchangeable adapters.
 > host, gateways and renderer view-models. The 2026-12-17 pass adds MCP tool servers,
 > a task board and expanded memory management.
 
+> **0.7.6** is a security-fix release from the 2026-12-28 audit: sandboxed
+> MCP servers/plugins without an explicit workdir now get a private
+> per-instance directory instead of the whole temp folder, the updater keeps
+> the installer in the app data directory and re-verifies its SHA-256
+> immediately before install, the MCP HTTP client follows redirects manually
+> (stripping credentials cross-origin), streams bodies under a hard ceiling
+> and caps concurrency, write-named tools need approval even when a server
+> claims they are read-only, looma-node rejects symlink components in file
+> paths, sensitive local-API channels require explicit confirmation, and
+> signed SHA256SUMS files are verified against a pinned key when published.
+>
 > **0.7.5** replaces the native File/Edit/View/Window menu bar with an app menu
 > behind a menu button at the top of the left sidebar: new conversation, new
 > agent, settings, refresh, reload, zoom, full screen, DevTools, minimize, close,
@@ -99,11 +110,11 @@ trust. The Windows installer is still unsigned (SmartScreen guidance below).
 
 ## Try it in 30 seconds
 
-1. Download `Looma.Desk-0.7.5-x64.exe` from
+1. Download `Looma.Desk-0.7.6-x64.exe` from
    [Releases](https://github.com/Alex663028/looma-desk/releases) (Windows x64,
    per-user install, no admin needed; zip and portable builds are there too).
 2. The build is unsigned, so SmartScreen will warn. Verify first, then run:
-   `Get-FileHash ".\Looma.Desk-0.7.5-x64.exe" -Algorithm SHA256` and compare
+   `Get-FileHash ".\Looma.Desk-0.7.6-x64.exe" -Algorithm SHA256` and compare
    with `SHA256SUMS.txt` from the same Release; if it matches, choose
    **More info → Run anyway**.
 3. Open **Models**, add a provider (presets include OpenAI, Anthropic, DeepSeek,
@@ -118,18 +129,18 @@ No Node.js, pnpm or other runtime is needed: the Windows x64 installer bundles t
 Electron runtime (Chromium + Node 24), the host, the renderer and the built-in SQLite
 engine.
 
-1. Download `Looma Desk-0.7.5-x64.exe` (the NSIS installer) from the GitHub Release
-   for the version you want, or use `Looma Desk-0.7.5-x64.zip` / the
+1. Download `Looma Desk-0.7.6-x64.exe` (the NSIS installer) from the GitHub Release
+   for the version you want, or use `Looma Desk-0.7.6-x64.zip` / the
    `-portable.exe` when you prefer no installation.
 2. Double-click the installer. It installs for the current user without admin
    elevation, creates Desktop and Start-menu shortcuts and launches Looma Desk.
 3. The build is unsigned, so Windows SmartScreen may show "Windows protected your PC";
    check the SHA-256 against `SHA256SUMS.txt` from the same Release, then choose
    **More info → Run anyway**. GitHub replaces spaces in release attachment names
-   with dots, so the downloaded installer is named `Looma.Desk-0.7.5-x64.exe` while
-   `SHA256SUMS.txt` lists the same bytes as `Looma Desk-0.7.5-x64.exe`; hash the file
+   with dots, so the downloaded installer is named `Looma.Desk-0.7.6-x64.exe` while
+   `SHA256SUMS.txt` lists the same bytes as `Looma Desk-0.7.6-x64.exe`; hash the file
    you actually downloaded:
-   `Get-FileHash ".\Looma.Desk-0.7.5-x64.exe" -Algorithm SHA256`.
+   `Get-FileHash ".\Looma.Desk-0.7.6-x64.exe" -Algorithm SHA256`.
 4. On first launch open **Models** to add an API provider/key; the app itself starts
    offline and stores its data in `%APPDATA%\Looma Desk\`.
 
@@ -475,7 +486,7 @@ Two GitHub Actions workflows do this automatically:
 To cut a release:
 
 ```bash
-git tag v0.7.5 && git push origin v0.7.5
+git tag v0.7.6 && git push origin v0.7.6
 ```
 
 Both release and packaging jobs run on `windows-latest`, not Linux: the test suite
@@ -564,7 +575,7 @@ persistence layer or the remote surface.
   and audit hardening, and the hidden-renderer gate. 343 files are scanned by the
   compliance gate (348 by the quality gate). The quality gate now ignores comment
   prose when looking for explicit `any`, a test keeps every contract channel in
-  exactly one of the local API allow-list or its explicit exclusions, and unchanged
+  the local API channel table (the full contract; sensitive channels additionally require explicit confirmation), and unchanged
   live-stream polls no longer notify subscribers.
 - The source gate runs the full behaviour suite and includes the quality gate, golden
   journey and new suites (the suite has grown past 1000 cases; run `pnpm test` for the

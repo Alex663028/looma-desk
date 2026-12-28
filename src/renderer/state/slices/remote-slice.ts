@@ -26,7 +26,7 @@ export const remoteActions = {
   async startRemote(this: AppStore): Promise<void> {
     this.set({ remoteError: null });
     try {
-      const r = await this.invoke(IPC_CHANNELS.remoteStart, undefined) as { ok: boolean; reason?: string };
+      const r = await this.invoke(IPC_CHANNELS.remoteStart, { confirm: true }) as { ok: boolean; reason?: string };
       if (!r.ok) {
         this.set({ remoteError: r.reason ?? t('remote.startFailed') });
         return;
@@ -40,7 +40,7 @@ export const remoteActions = {
 
   async showPairing(this: AppStore): Promise<void> {
     try {
-      const qr = await this.invoke(IPC_CHANNELS.remotePairingQr, undefined) as
+      const qr = await this.invoke(IPC_CHANNELS.remotePairingQr, { confirm: true }) as
         { svg: string | null; code: string | null; url?: string; fingerprint?: string };
       this.set({ pairing: qr });
     } catch (e) {
@@ -74,7 +74,7 @@ export const remoteActions = {
     this.set({ notice: null, remoteError: null });
     try {
       const r = await this.invoke(IPC_CHANNELS.remoteGrant, {
-        deviceId, capability: 'group.send', ttlMs,
+        deviceId, capability: 'group.send', ttlMs, confirm: true,
       }) as { granted: boolean; reason: string };
       if (!r.granted) {
         this.set({ remoteError: r.reason });

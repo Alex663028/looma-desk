@@ -32,14 +32,14 @@ function requireTask(host: AppHost, taskId: unknown) {
 
 export const tasksHandlers: HandlerTable = {
   [IPC_CHANNELS.taskList]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payloadOf(payload);
     const groupId = typeof p['groupId'] === 'string' ? p['groupId'] : undefined;
     return h.tasks.list(groupId);
   },
 
   [IPC_CHANNELS.taskCreate]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payloadOf(payload);
     const groupId = typeof p['groupId'] === 'string' ? p['groupId'].trim() : '';
     if (!groupId) throw new TaskError('A task belongs to a group');
@@ -64,7 +64,7 @@ export const tasksHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.taskUpdate]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payloadOf(payload);
     const taskId = p['taskId'];
     requireTask(h, taskId);
@@ -86,7 +86,7 @@ export const tasksHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.taskRemove]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payloadOf(payload);
     const taskId = p['taskId'];
     requireTask(h, taskId);
@@ -94,7 +94,7 @@ export const tasksHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.taskDispatch]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payloadOf(payload);
     const taskId = p['taskId'];
     const agentId = p['agentId'];
@@ -111,7 +111,7 @@ export const tasksHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.taskRun]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payloadOf(payload);
     const taskId = p['taskId'];
     requireTask(h, taskId);
@@ -119,7 +119,7 @@ export const tasksHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.taskComplete]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payloadOf(payload);
     const taskId = p['taskId'];
     requireTask(h, taskId);
@@ -132,7 +132,7 @@ export const tasksHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.taskBlock]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payloadOf(payload);
     const taskId = p['taskId'];
     requireTask(h, taskId);
@@ -140,7 +140,7 @@ export const tasksHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.taskUnblock]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payloadOf(payload);
     const taskId = p['taskId'];
     requireTask(h, taskId);
@@ -148,7 +148,7 @@ export const tasksHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.taskDispatches]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payloadOf(payload);
     const taskId = p['taskId'];
     requireTask(h, taskId);

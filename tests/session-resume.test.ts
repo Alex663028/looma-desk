@@ -181,7 +181,7 @@ test('status: the host keeps the last line per agent across a restart', async ()
   const group = await host.dispatch(IPC_CHANNELS.groupCreate, { title: 'Room', agentIds: [a.id, b.id] }) as { id: string };
   try {
     await host.dispatch(IPC_CHANNELS.groupRunRound, { groupId: group.id, eventId: 'e1', body: 'go' });
-    const live = await host.dispatch(IPC_CHANNELS.agentStatus, null) as { agentId: string; state: string }[];
+    const live = await host.dispatch(IPC_CHANNELS.agentStatus, null as never) as { agentId: string; state: string }[];
     assert.equal(live.length, 2);
     assert.ok(live.every((line) => line.state === 'completed'));
     host.close();
@@ -189,7 +189,7 @@ test('status: the host keeps the last line per agent across a restart', async ()
     const reopened = new AppHost({ dbPath, adapter: new RecordingAdapter(false) });
     try {
       reopened.restore();
-      const restored = await reopened.dispatch(IPC_CHANNELS.agentStatus, null) as { agentId: string }[];
+      const restored = await reopened.dispatch(IPC_CHANNELS.agentStatus, null as never) as { agentId: string }[];
       assert.deepEqual(restored.map((l) => l.agentId).sort(), [a.id, b.id].sort());
     } finally { reopened.close(); }
   } finally {

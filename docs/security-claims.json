@@ -267,6 +267,7 @@
       "section": "Plugins and MCP servers",
       "sources": [
         "src/host/host-tools.ts",
+        "src/core/mcp/client.ts",
         "src/core/mcp/tool-approvals.ts",
         "src/core/command-pin.ts",
         "src/host/mcp-env-secrets.ts",
@@ -298,6 +299,22 @@
         {
           "file": "tests/tool-approvals.test.ts",
           "pattern": "approvals: forgetting a server drops its session approvals"
+        },
+        {
+          "file": "tests/tool-approvals.test.ts",
+          "pattern": "approvals: a write-named tool waits even when it claims read-only"
+        },
+        {
+          "file": "tests/mcp-http.test.ts",
+          "pattern": "mcp http: a cross-origin redirect strips credential headers, same-origin keeps them"
+        },
+        {
+          "file": "tests/mcp-http.test.ts",
+          "pattern": "mcp http: an oversized streamed body is cut off at the ceiling, not buffered whole"
+        },
+        {
+          "file": "tests/mcp-http.test.ts",
+          "pattern": "mcp http: concurrent sessions are bounded per server and globally, excess is busy"
         }
       ]
     }

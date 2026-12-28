@@ -28,6 +28,8 @@ export const MCP_LIMITS = {
   maxHeaderEntries: 16,
   maxHeaderNameLength: 128,
   maxHeaderValueLength: 4_096,
+  maxTrustedReadOnlyTools: 64,
+  maxToolNameLength: 128,
 } as const;
 
 export class McpManifestError extends Error {
@@ -218,7 +220,7 @@ export function parseMcpManifest(raw: unknown): McpServerManifestFields {
     } else if (isUnsafeWorkdir(workdirRaw)) {
       // A workdir at or above home would be bound back into the sandbox
       // read-write, silently cancelling the isolation the toggle promises.
-      problems.push('workdir must not be the home directory, an ancestor of it, or a filesystem root');
+      problems.push('workdir must not be the home or temp directory, an ancestor of either, or a filesystem root');
     } else {
       workdir = workdirRaw;
     }
@@ -303,6 +305,37 @@ export function parseMcpManifest(raw: unknown): McpServerManifestFields {
     }
   }
 
+  // Local trust, declared by the person installing the server — never by the
+  // server itself. Naming a tool here waives only the write-named-tool
+  // approval escalation (tool-approvals); a tool that declares itself
+  // destructive, or declares nothing, still waits for the person.
+  const trustedRaw = raw['trustedReadOnlyTools'];
+  const trustedReadOnlyTools: string[] = [];
+  if (trustedRaw !== undefined) {
+    if (!Array.isArray(trustedRaw)) {
+      problems.push('trustedReadOnlyTools must be an array of tool names');
+    } else if (trustedRaw.length > MCP_LIMITS.maxTrustedReadOnlyTools) {
+      problems.push(`trustedReadOnlyTools may hold at most ${MCP_LIMITS.maxTrustedReadOnlyTools} entries`);
+    } else {
+      for (const [index, entry] of trustedRaw.entries()) {
+        if (typeof entry !== 'string' || !entry.trim()) {
+          problems.push(`trustedReadOnlyTools[${index}] is not a tool name`);
+          continue;
+        }
+        const toolName = entry.trim();
+        if (toolName.length > MCP_LIMITS.maxToolNameLength) {
+          problems.push(`trustedReadOnlyTools[${index}] is longer than ${MCP_LIMITS.maxToolNameLength} characters`);
+          continue;
+        }
+        if (hasControlCharacters(toolName)) {
+          problems.push(`trustedReadOnlyTools[${index}] contains a control character`);
+          continue;
+        }
+        if (!trustedReadOnlyTools.includes(toolName)) trustedReadOnlyTools.push(toolName);
+      }
+    }
+  }
+
   const timeoutMs = integerIn(raw['timeoutMs'], MCP_LIMITS.minTimeoutMs, MCP_LIMITS.maxTimeoutMs);
   if (raw['timeoutMs'] !== undefined && timeoutMs === null) {
     problems.push(`timeoutMs must be a whole number of milliseconds between ${MCP_LIMITS.minTimeoutMs} and ${MCP_LIMITS.maxTimeoutMs}`);
@@ -320,6 +353,7 @@ export function parseMcpManifest(raw: unknown): McpServerManifestFields {
     env,
     url,
     headers,
+    trustedReadOnlyTools,
     timeoutMs: timeoutMs ?? MCP_LIMITS.defaultTimeoutMs,
   };
 }

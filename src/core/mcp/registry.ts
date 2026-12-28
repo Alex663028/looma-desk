@@ -53,6 +53,7 @@ export function mcpServerView(record: McpServerRecord): McpServerView {
     envKeys: Object.keys(record.env).sort(),
     url: record.url,
     headerKeys: Object.keys(record.headers).sort(),
+    trustedReadOnlyTools: [...(record.trustedReadOnlyTools ?? [])],
     commandSha256: record.commandPin?.sha256 ?? null,
     sandboxed: record.sandboxed,
     timeoutMs: record.timeoutMs,
@@ -68,6 +69,7 @@ function cloneRecord(record: McpServerRecord): McpServerRecord {
     args: [...record.args],
     env: { ...record.env },
     headers: { ...record.headers },
+    trustedReadOnlyTools: [...(record.trustedReadOnlyTools ?? [])],
   };
 }
 

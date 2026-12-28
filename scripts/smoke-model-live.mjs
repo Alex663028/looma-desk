@@ -55,7 +55,7 @@ async function invoke(channel, payload) {
 const report = {};
 try {
   // 1. store a key (memory only) and register a provider pointing at the fake
-  await invoke(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-live-test' });
+  await invoke(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-live-test', confirm: true });
   const prov = await invoke(IPC_CHANNELS.providerAdd, {
     label: 'Live Fake',
     protocol: 'openai-chat',

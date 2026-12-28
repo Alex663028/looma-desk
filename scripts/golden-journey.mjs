@@ -195,7 +195,7 @@ export async function runGoldenJourney(options = {}) {
     // 4. One artifact: exporting a backup writes a verifiable JSON archive that
     //    reflects the journey and documents redactions.
     stage = 'artifact';
-    const backup = await invoke(IPC_CHANNELS.backupExport, undefined);
+    const backup = await invoke(IPC_CHANNELS.backupExport, { confirm: true });
     let archive = null;
     try { archive = backup && typeof backup.document === 'string' ? JSON.parse(backup.document) : null; } catch { archive = null; }
     const onDisk = backup && typeof backup.path === 'string' && existsSync(backup.path)

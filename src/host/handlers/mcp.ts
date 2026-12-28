@@ -7,7 +7,6 @@ import { IPC_CHANNELS } from '../../contracts/ipc.ts';
 import type { Identifier } from '../../contracts/domain.ts';
 import { McpError, mcpServerView } from '../../core/mcp/registry.ts';
 import { probeMcpEndpoint } from '../../core/mcp/probe.ts';
-import type { AppHost } from '../app-host.ts';
 import type { HandlerTable } from './registry.ts';
 
 function requireServerId(value: unknown): Identifier {
@@ -16,14 +15,14 @@ function requireServerId(value: unknown): Identifier {
 }
 
 export const mcpHandlers: HandlerTable = {
-  [IPC_CHANNELS.mcpList]: (host) => (host as AppHost).mcp.listViews(),
+  [IPC_CHANNELS.mcpList]: (host) => host.mcp.listViews(),
 
-  [IPC_CHANNELS.mcpAudit]: (host) => (host as AppHost).toolAudit.list(100),
+  [IPC_CHANNELS.mcpAudit]: (host) => host.toolAudit.list(100),
 
-  [IPC_CHANNELS.mcpApprovals]: (host) => (host as AppHost).toolApprovals.list(),
+  [IPC_CHANNELS.mcpApprovals]: (host) => host.toolApprovals.list(),
 
   [IPC_CHANNELS.mcpApprovalDecide]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payload as { id?: unknown; decision?: unknown };
     if (typeof p?.id !== 'string' || !p.id) throw new McpError('configuration', 'An approval id is required');
     if (p.decision !== 'once' && p.decision !== 'session' && p.decision !== 'deny') {
@@ -33,7 +32,7 @@ export const mcpHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.mcpInstall]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payload as { document?: unknown };
     if (typeof p?.document !== 'string' || !p.document.trim()) {
       throw new McpError('configuration', 'An MCP server configuration is required');
@@ -49,7 +48,7 @@ export const mcpHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.mcpEnable]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payload as { serverId?: unknown; enabled?: unknown };
     const serverId = requireServerId(p?.serverId);
     if (typeof p.enabled !== 'boolean') throw new McpError('configuration', 'enabled must be true or false');
@@ -57,7 +56,7 @@ export const mcpHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.mcpSetSandbox]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payload as { serverId?: unknown; sandboxed?: unknown };
     const serverId = requireServerId(p?.serverId);
     if (typeof p.sandboxed !== 'boolean') throw new McpError('configuration', 'sandboxed must be true or false');
@@ -65,7 +64,7 @@ export const mcpHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.mcpRemove]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payload as { serverId?: unknown };
     return h.mcp.remove(requireServerId(p?.serverId));
   },
@@ -88,13 +87,13 @@ export const mcpHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.mcpTools]: async (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payload as { serverId?: unknown };
     return await h.mcp.tools(requireServerId(p?.serverId));
   },
 
   [IPC_CHANNELS.mcpCall]: async (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = payload as { serverId?: unknown; tool?: unknown; args?: unknown };
     const serverId = requireServerId(p?.serverId);
     if (typeof p?.tool !== 'string' || !p.tool.trim()) {

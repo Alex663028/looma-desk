@@ -14,7 +14,7 @@ import { extname, join, normalize } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { createHash } from 'node:crypto';
 import type { AuditCapability, AuditRecord, RemoteCapability, Identifier } from '../contracts/domain.ts';
-import { IPC_CHANNELS, type IpcChannel } from '../contracts/ipc.ts';
+import { IPC_CHANNELS, type IpcChannel, type IpcRequestMap } from '../contracts/ipc.ts';
 import type { AppHost } from './app-host.ts';
 import { ERROR_CODES, classifyError, errorBody } from './error-format.ts';
 import type { RemoteAccess } from '../core/remote/remote-access.ts';
@@ -515,7 +515,9 @@ export class SecureGateway {
 
         session.lastUsedAt = this.clock();
         try {
-          const result = await this.host.dispatch(channel as IpcChannel, body.payload);
+          // Same untrusted-wire cast as the local API: runtime validation in
+          // dispatch/handle is the actual gate, not this assertion.
+          const result = await this.host.dispatch(channel as IpcChannel, body.payload as IpcRequestMap[IpcChannel]);
           this.send(res, 200, { result, auditId: gate.audit.id });
         } catch (e) {
           // Authorization succeeded, but the action did not. Do not leave an

@@ -1,7 +1,6 @@
 // Group conversation: creating groups, submitting turns, running rounds, budgets.
 import { IPC_CHANNELS } from '../../contracts/ipc.ts';
 import type { ContextWindow, GroupBudget, TurnPolicy } from '../../contracts/domain.ts';
-import type { AppHost } from '../app-host.ts';
 import {
   fieldsOf, optionalNullableNumber, optionalNumber, optionalObject, optionalString, optionalStringArray,
   requireString, requireText, stringArray,
@@ -9,7 +8,7 @@ import {
 import type { HandlerTable } from './registry.ts';
 
 export const conversationHandlers: HandlerTable = {
-  [IPC_CHANNELS.groupList]: (host) => [...(host as AppHost).engine.groups.values()],
+  [IPC_CHANNELS.groupList]: (host) => [...host.engine.groups.values()],
 
   [IPC_CHANNELS.groupCreate]: (host, payload) => {
     const p = fieldsOf(payload);
@@ -20,7 +19,7 @@ export const conversationHandlers: HandlerTable = {
     const budget = optionalObject(p, 'budget');
     const contextWindow = optionalString(p, 'contextWindow');
     const recentLimit = optionalNumber(p, 'recentLimit');
-    return (host as AppHost).engine.createGroup({
+    return host.engine.createGroup({
       title: requireText(p, 'title'),
       agentIds: stringArray(p, 'agentIds'),
       ...(turnPolicy !== undefined ? { turnPolicy: turnPolicy as Partial<TurnPolicy> } : {}),
@@ -31,7 +30,7 @@ export const conversationHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.groupUpdate]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const title = optionalString(p, 'title');
     const turnPolicy = optionalObject(p, 'turnPolicy');
@@ -47,13 +46,13 @@ export const conversationHandlers: HandlerTable = {
 
   [IPC_CHANNELS.groupHistory]: (host, payload) => {
     const p = fieldsOf(payload);
-    return (host as AppHost).engine.history(requireText(p, 'groupId'));
+    return host.engine.history(requireText(p, 'groupId'));
   },
 
   [IPC_CHANNELS.groupSubmit]: (host, payload) => {
     const p = fieldsOf(payload);
     const mentions = optionalStringArray(p, 'mentions');
-    return (host as AppHost).engine.submit(requireText(p, 'groupId'), {
+    return host.engine.submit(requireText(p, 'groupId'), {
       eventId: requireText(p, 'eventId'),
       author: { kind: 'human' },
       body: requireString(p, 'body'),
@@ -62,7 +61,7 @@ export const conversationHandlers: HandlerTable = {
   },
 
   [IPC_CHANNELS.groupRunRound]: async (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const mentions = optionalStringArray(p, 'mentions');
     const r = await h.engine.runRound(requireText(p, 'groupId'), {
@@ -83,17 +82,17 @@ export const conversationHandlers: HandlerTable = {
 
   [IPC_CHANNELS.groupStream]: (host, payload) => {
     const p = fieldsOf(payload);
-    return (host as AppHost).engine.liveFor(requireText(p, 'groupId'));
+    return host.engine.liveFor(requireText(p, 'groupId'));
   },
 
   [IPC_CHANNELS.groupStop]: (host, payload) => {
     const p = fieldsOf(payload);
-    (host as AppHost).engine.stop(requireText(p, 'groupId'));
+    host.engine.stop(requireText(p, 'groupId'));
     return { stopped: true };
   },
 
   [IPC_CHANNELS.groupUpdateBudget]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const maxTokens = optionalNullableNumber(p, 'maxTokens');
     const maxCost = optionalNullableNumber(p, 'maxCost');

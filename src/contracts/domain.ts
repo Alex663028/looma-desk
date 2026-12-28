@@ -9,7 +9,7 @@ export type Milliseconds = number;
  * reads it from package.json through Electron instead; a test keeps the two in step so
  * a release cannot ship two different answers to "which version is this?".
  */
-export const APP_VERSION = '0.7.5';
+export const APP_VERSION = '0.7.6';
 
 export type AgentState =
   | 'idle'
@@ -622,6 +622,12 @@ export interface McpServerManifestFields {
   url: string | null;
   /** extra request headers (http); values are credentials, like env values */
   headers: Record<string, string>;
+  /**
+   * Tool names the person locally trusts as read-only. A write-named tool
+   * (`delete_file`, `send_email`) that claims readOnlyHint still waits for
+   * approval unless named here; the server cannot grant itself this trust.
+   */
+  trustedReadOnlyTools: string[];
   timeoutMs: number;
 }
 
@@ -654,6 +660,8 @@ export interface McpServerView {
   url: string | null;
   /** header names only, never values, exactly like envKeys */
   headerKeys: string[];
+  /** locally trusted read-only tool names; not a secret, shown as declared */
+  trustedReadOnlyTools: string[];
   /** SHA-256 of the approved executable, so the pane can show what was pinned. */
   commandSha256: string | null;
   sandboxed: boolean;

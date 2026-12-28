@@ -51,7 +51,24 @@ anything outside the contract, including prototype keys such as `toString`.
 unknown channel, a future `deprecatedSince`, a `removedIn` that is not later than
 `deprecatedSince`, or a replacement that is not registered.
 
-## 4. Tests
+## 4. How the contract is enforced
+
+The maps are load-bearing types, not documentation. `HandlerTable` in
+`src/host/handlers/registry.ts` is a mapped type over
+`IpcRequestMap`/`IpcResponseMap`, so a handler whose payload or return shape
+drifts from this contract fails typecheck where the table is defined, and
+`AppHost.dispatch<K>` takes `IpcRequestMap[K]` and returns
+`IpcResponseMap[K]`. A channel missing from either map, or a handler keyed by
+a non-channel, is a compile error.
+
+That covers callers the typechecker can see. Bytes off the wire are still
+untrusted: the HTTP surfaces cast once at their edge, then
+`validateChannelPayload` checks the envelope and each handler re-checks its
+fields (`src/host/handlers/fields.ts`) before acting, answering `400` with
+the field name. Tests that deliberately send malformed payloads write them
+`as never` so the intent is explicit at the call site.
+
+## 5. Tests
 
 `tests/ipc-contract.test.ts` enforces the invariants: one descriptor per channel,
 no duplicate channel strings, frozen registry/descriptors, validation errors for

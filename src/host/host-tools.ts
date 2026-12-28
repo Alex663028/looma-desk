@@ -10,7 +10,7 @@
 // server (`serverId/*`), or `*` for every tool on every server. Denied wins over
 // allowed, so `*` plus a denied `serverId/*` means "everything except that one".
 import type { Identifier, McpToolAnnotations } from '../contracts/domain.ts';
-import { toolNeedsApproval } from '../core/mcp/tool-approvals.ts';
+import { toolNameLooksWrite, toolNeedsApproval } from '../core/mcp/tool-approvals.ts';
 import type { AgentRoster } from '../core/roster/agent-roster.ts';
 import type { McpRegistry } from '../core/mcp/registry.ts';
 import type { ChatToolCall, ChatToolDefinition } from '../core/models/types.ts';
@@ -20,6 +20,8 @@ export interface McpToolRoute {
   serverId: Identifier;
   tool: string;
   annotations?: McpToolAnnotations | null;
+  /** the person named this tool in the server's local trustedReadOnlyTools */
+  trustedReadOnly?: boolean;
 }
 
 export interface ToolExposureContext {
@@ -130,7 +132,12 @@ export async function toolsForAgent(
       const exposed = exposedToolName(ctx.routes, server.serverId, tool.name);
       if (toolSelectorsMatch(denied, server.serverId, tool.name, exposed)) continue;
       if (!toolSelectorsMatch(allowed, server.serverId, tool.name, exposed)) continue;
-      ctx.routes.set(exposed, { serverId: server.serverId, tool: tool.name, annotations: tool.annotations });
+      ctx.routes.set(exposed, {
+        serverId: server.serverId,
+        tool: tool.name,
+        annotations: tool.annotations,
+        trustedReadOnly: (server.trustedReadOnlyTools ?? []).includes(tool.name),
+      });
       tools.push({
         name: exposed,
         description: (tool.description || `${tool.name} on ${server.name}`).slice(0, 1024),
@@ -195,15 +202,18 @@ export async function callAgentTool(
     args = parsed as Record<string, unknown>;
   }
   // A grant lets the agent use the server; a destructive individual call still
-  // waits for the person. No approval channel means refusal, not a wave-through.
-  if (toolNeedsApproval(route.annotations)) {
+  // waits for the person. Annotations are the server's own declaration, so a
+  // write-named tool waits even when it claims read-only, unless the person
+  // trusted it locally (trustedReadOnlyTools). No approval channel means
+  // refusal, not a wave-through.
+  if (toolNeedsApproval(route.tool, route.annotations, route.trustedReadOnly === true)) {
     const approved = ctx.approveToolCall
       ? await ctx.approveToolCall({
         agentId,
         serverId: route.serverId,
         tool: route.tool,
         args,
-        destructive: route.annotations?.destructive !== false,
+        destructive: route.annotations?.destructive !== false || toolNameLooksWrite(route.tool),
         openWorld: route.annotations?.openWorld === true,
       }, signal)
       : false;

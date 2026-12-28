@@ -96,6 +96,7 @@ test('update: a newer release returns the installer url', async () => {
     notes: 'Faster rounds and a quieter tray.',
     assetSize: 123_456,
     checksumsUrl: `${DOWNLOAD_BASE}/SHA256SUMS.txt`,
+    checksumsSignatureUrl: null,
     publishedAt: '2026-12-20T00:00:00Z',
   });
 });

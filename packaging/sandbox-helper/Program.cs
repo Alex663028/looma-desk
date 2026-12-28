@@ -7,7 +7,16 @@
 // API; the boundary being enforced is the filesystem, matching the Linux and
 // macOS sandboxes.
 //
-// Usage: sandbox-helper.exe --workdir <dir> [--read <file> ...] -- <command> [args...]
+// The grant is deliberately narrow, and this helper enforces that itself
+// rather than trusting the caller: the workdir must not be the temp
+// directory, the user profile, an ancestor of either, or a drive root
+// (granting any of those would hand the child every other program's
+// temporary files or the whole profile), and the rights granted are Modify,
+// not FullControl, so the child cannot rewrite ACLs. The AppContainer
+// profile is per owner (--profile), so a grant made for one server or plugin
+// does not become a grant for every sandboxed child.
+//
+// Usage: sandbox-helper.exe --workdir <dir> [--profile <name>] [--read <file> ...] -- <command> [args...]
 //
 // The child's stdio is this process's stdio, so the host's pipes pass through.
 // The child is placed in a job object with KILL_ON_JOB_CLOSE: when the host
@@ -218,24 +227,97 @@ internal static class Program
         }
     }
 
+    private static string NormaliseDir(string path)
+    {
+        string full = Path.GetFullPath(path);
+        string root = Path.GetPathRoot(full);
+        if (full.Length > root.Length)
+            full = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return full;
+    }
+
+    private static bool IsSameOrAncestor(string candidate, string path)
+    {
+        if (string.Equals(candidate, path, StringComparison.OrdinalIgnoreCase)) return true;
+        return path.StartsWith(candidate + Path.DirectorySeparatorChar,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    // A workdir that would defeat the sandbox if granted: a drive root, the
+    // temp directory or the user profile, or an ancestor of either. The host
+    // already refuses these and gives a child with no declared workdir a
+    // private subdirectory of temp; refusing again here means a caller bug
+    // cannot silently re-open the shared temp area.
+    //
+    // Path.GetTempPath() cannot be the only temp check: the host redirects
+    // TEMP/TMP into the child's workdir, so the environment this helper
+    // inherits names the workdir itself as "temp" and comparing against it
+    // would refuse every legitimate spawn. The known temp locations are
+    // therefore derived from the profile and Windows directories, which the
+    // environment does not move; the environment temp is only consulted when
+    // it names somewhere other than the workdir (a custom TEMP the host has
+    // not redirected).
+    private static bool IsBroadWorkdir(string workdir)
+    {
+        string work = NormaliseDir(workdir);
+        if (string.Equals(work, Path.GetPathRoot(work), StringComparison.OrdinalIgnoreCase))
+            return true;
+        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrEmpty(profile) && IsSameOrAncestor(work, NormaliseDir(profile)))
+            return true;
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrEmpty(localAppData)
+            && IsSameOrAncestor(work, NormaliseDir(Path.Combine(localAppData, "Temp"))))
+            return true;
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (!string.IsNullOrEmpty(windows)
+            && IsSameOrAncestor(work, NormaliseDir(Path.Combine(windows, "Temp"))))
+            return true;
+        string envTemp = NormaliseDir(Path.GetTempPath());
+        if (!string.Equals(envTemp, work, StringComparison.OrdinalIgnoreCase)
+            && IsSameOrAncestor(work, envTemp))
+            return true;
+        return false;
+    }
+
+    private static bool IsValidProfileName(string name)
+    {
+        if (string.IsNullOrEmpty(name) || name.Length > 64) return false;
+        foreach (char c in name)
+        {
+            bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
     private static int Main(string[] args)
     {
         string workdir = null;
+        string profileName = "LoomaDesk.SandboxedChild";
         var readable = new List<string>();
         int separator = -1;
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == "--") { separator = i; break; }
             if (args[i] == "--workdir" && i + 1 < args.Length) workdir = args[++i];
+            else if (args[i] == "--profile" && i + 1 < args.Length) profileName = args[++i];
             else if (args[i] == "--read" && i + 1 < args.Length) readable.Add(args[++i]);
             else return Fail("unknown argument: " + args[i]);
         }
         if (workdir == null || separator < 0 || separator + 1 >= args.Length)
-            return Fail("usage: sandbox-helper --workdir <dir> [--read <file> ...] -- <command> [args...]");
+            return Fail("usage: sandbox-helper --workdir <dir> [--profile <name>] [--read <file> ...] -- <command> [args...]");
         if (!Directory.Exists(workdir)) return Fail("workdir does not exist: " + workdir);
+        if (IsBroadWorkdir(workdir))
+            return Fail("workdir is the temp directory, the user profile, or above one of them; "
+                + "refusing to grant it to a sandboxed child: " + workdir);
+        if (!IsValidProfileName(profileName))
+            return Fail("invalid sandbox profile name: " + profileName);
 
-        // One stable profile per installation; capabilities are per-process.
-        const string profileName = "LoomaDesk.SandboxedChild";
+        // One stable profile per owner (server or plugin); capabilities are
+        // per-process. A single shared profile would share one SID, and with
+        // it every ACL grant ever made for any sandboxed child.
         IntPtr containerSid;
         int hr = CreateAppContainerProfile(
             profileName, "Looma Desk sandboxed child",
@@ -251,7 +333,9 @@ internal static class Program
         var sid = new SecurityIdentifier(containerSid);
         try
         {
-            Grant(workdir, sid, FileSystemRights.FullControl, true);
+            // Modify, not FullControl: the child may use its directory but may
+            // not rewrite its ACL or take ownership of it.
+            Grant(workdir, sid, FileSystemRights.Modify | FileSystemRights.Synchronize, true);
             foreach (string file in readable)
             {
                 if (File.Exists(file)) Grant(file, sid, FileSystemRights.ReadAndExecute, false);
@@ -305,6 +389,14 @@ internal static class Program
                 new IntPtr(Marshal.SizeOf(typeof(SECURITY_CAPABILITIES))),
                 IntPtr.Zero, IntPtr.Zero))
             return Fail("UpdateProcThreadAttribute failed: " + new Win32Exception().Message);
+
+        // The child's scratch space is its granted directory, whatever the
+        // inherited environment said: CreateProcess below inherits this
+        // process's environment, so point the temp variables at the workdir
+        // here as well as in the host.
+        Environment.SetEnvironmentVariable("TEMP", workdir);
+        Environment.SetEnvironmentVariable("TMP", workdir);
+        Environment.SetEnvironmentVariable("TMPDIR", workdir);
 
         var commandLine = new StringBuilder();
         for (int i = separator + 1; i < args.Length; i++)

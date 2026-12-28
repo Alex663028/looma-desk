@@ -152,8 +152,8 @@ test('export: two exports in a row both land and report their own name', async (
   const host = new AppHost({ dbPath: join(dir, 'state.sqlite'), clock: () => 1_700_000_000_000 });
   try {
     await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'A', persona: 'a' });
-    const a = await host.dispatch(IPC_CHANNELS.backupExport, undefined) as { filename: string; path: string | null };
-    const b = await host.dispatch(IPC_CHANNELS.backupExport, undefined) as { filename: string; path: string | null };
+    const a = await host.dispatch(IPC_CHANNELS.backupExport, { confirm: true }) as { filename: string; path: string | null };
+    const b = await host.dispatch(IPC_CHANNELS.backupExport, { confirm: true }) as { filename: string; path: string | null };
     assert.ok(a.path && b.path);
     assert.notEqual(a.path, b.path, 'the first backup must still exist');
     const base = backupFilename(1_700_000_000_000);
@@ -178,7 +178,7 @@ test('export: the host writes a real file and reports its path', async () => {
     }) as { id: string };
     await host.dispatch(IPC_CHANNELS.groupRunRound, { groupId: group.id, eventId: 'e1', body: 'Ship it' });
 
-    const result = await host.dispatch(IPC_CHANNELS.backupExport, undefined) as {
+    const result = await host.dispatch(IPC_CHANNELS.backupExport, { confirm: true }) as {
       ok: boolean; path: string | null; document: string | null; counts: Record<string, number>;
     };
 
@@ -202,7 +202,7 @@ test('export: with an empty workspace the host refuses instead of writing an emp
   const dir = mkdtempSync(join(tmpdir(), 'looma-backup-empty-'));
   const host = new AppHost({ dbPath: join(dir, 'state.sqlite') });
   try {
-    const result = await host.dispatch(IPC_CHANNELS.backupExport, undefined) as {
+    const result = await host.dispatch(IPC_CHANNELS.backupExport, { confirm: true }) as {
       ok: boolean; reason: string | null; document: string | null; path: string | null;
     };
     assert.equal(result.ok, false);
@@ -219,7 +219,7 @@ test('export: with an empty workspace the host refuses instead of writing an emp
 test('export: with an in-memory database the archive is returned without a path', async () => {
   const host = new AppHost();
   await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'Solo', persona: 'alone' });
-  const result = await host.dispatch(IPC_CHANNELS.backupExport, undefined) as {
+  const result = await host.dispatch(IPC_CHANNELS.backupExport, { confirm: true }) as {
     ok: boolean; path: string | null; document: string | null;
   };
   assert.equal(result.ok, true);
@@ -233,12 +233,12 @@ test('export: a stored API key never appears in the archive', async () => {
   const host = new AppHost({ dbPath: join(dir, 'state.sqlite') });
   try {
     await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'A', persona: 'a' });
-    await host.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-very-secret-value' });
+    await host.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-very-secret-value', confirm: true });
     await host.dispatch(IPC_CHANNELS.providerAdd, {
       label: 'Gateway', protocol: 'openai-chat', baseUrl: 'https://api.example.test/v1', credentialRef: 'default',
     });
 
-    const result = await host.dispatch(IPC_CHANNELS.backupExport, undefined) as { document: string | null };
+    const result = await host.dispatch(IPC_CHANNELS.backupExport, { confirm: true }) as { document: string | null };
     const text = result.document ?? '';
     assert.ok(text.length > 0);
     assert.equal(text.includes('sk-very-secret-value'), false);

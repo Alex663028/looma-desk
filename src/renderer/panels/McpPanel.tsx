@@ -75,6 +75,7 @@ export function McpPanel({
   const [httpName, setHttpName] = React.useState('');
   const [httpUrl, setHttpUrl] = React.useState('');
   const [httpHeaders, setHttpHeaders] = React.useState('');
+  const [httpTrusted, setHttpTrusted] = React.useState('');
   const [installError, setInstallError] = React.useState<string | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
   const [callServerId, setCallServerId] = React.useState('');
@@ -117,12 +118,14 @@ export function McpPanel({
         setInstallError(t('mcp.httpHeadersInvalid'));
         return;
       }
+      const trustedReadOnlyTools = httpTrusted.split(',').map((name) => name.trim()).filter(Boolean);
       value = JSON.stringify({
         id: httpId.trim(),
         ...(httpName.trim() ? { name: httpName.trim() } : {}),
         transport: 'http',
         url: httpUrl.trim(),
         ...(Object.keys(headers).length > 0 ? { headers } : {}),
+        ...(trustedReadOnlyTools.length > 0 ? { trustedReadOnlyTools } : {}),
       });
     }
     if (!value) return;
@@ -136,6 +139,7 @@ export function McpPanel({
         setHttpName('');
         setHttpUrl('');
         setHttpHeaders('');
+        setHttpTrusted('');
       }
     } finally {
       setSubmitting(false);
@@ -222,6 +226,15 @@ export function McpPanel({
                   spellCheck={false}
                 />
               </Field>
+              <Field label={t('mcp.trustedReadOnly')} hint={t('mcp.trustedReadOnlyHint')}>
+                <input
+                  className="input mono"
+                  value={httpTrusted}
+                  onChange={(e) => setHttpTrusted(e.target.value)}
+                  placeholder="get_post, run_status"
+                  spellCheck={false}
+                />
+              </Field>
             </>
           )}
           {installError && <p className="hint hint--danger" role="alert">{installError}</p>}
@@ -264,6 +277,9 @@ export function McpPanel({
                         {t('mcp.timeout', { n: server.timeoutMs })}
                         {envKeys.length > 0 ? ` · ${t('mcp.envCount', { n: envKeys.length })}` : ''}
                         {server.headerKeys.length > 0 ? ` · ${t('mcp.headerCount', { n: server.headerKeys.length })}` : ''}
+                        {(server.trustedReadOnlyTools?.length ?? 0) > 0
+                          ? ` · ${t('mcp.trustedCount', { n: server.trustedReadOnlyTools.length })}`
+                          : ''}
                         {server.commandSha256 ? ` · sha256:${server.commandSha256.slice(0, 12)}…` : ''}
                       </span>
                       {server.transport === 'http' ? (

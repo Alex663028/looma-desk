@@ -11,7 +11,7 @@ import type {
 import { APP_VERSION } from '../contracts/domain.ts';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import type { IpcChannel, ToolchainStatus } from '../contracts/ipc.ts';
+import type { IpcChannel, IpcRequestMap, IpcResponseMap, ToolchainStatus } from '../contracts/ipc.ts';
 import { IPC_CHANNELS } from '../contracts/ipc.ts';
 import { PersistenceError } from './persistence-error.ts';
 import { AgentRoster } from '../core/roster/agent-roster.ts';
@@ -342,6 +342,9 @@ export class AppHost {
       currentVersion: this.appVersion,
       arch: process.arch,
       settingsDir: this.dbPath === ':memory:' ? null : dirname(this.dbPath),
+      // The verified installer waits in the app data directory, not the
+      // shared temp area a sandboxed child could once be granted wholesale.
+      downloadDir: this.dbPath === ':memory:' ? undefined : join(dirname(this.dbPath), 'updates'),
       // Update traffic prefers Chromium's stack (system proxy) when the
       // shell provides it; see src/shell/update-fetch.ts.
       fetchImpl: config.updateFetchImpl ?? this.fetchImpl,
@@ -635,7 +638,15 @@ export class AppHost {
 
   // ---- typed dispatch ----------------------------------------------------
 
-  async dispatch<K extends IpcChannel>(channel: K, payload: unknown): Promise<unknown> {
+  /**
+   * The one business boundary, typed by the contract maps: the payload a
+   * caller must send and the value it gets back are `IpcRequestMap[K]` /
+   * `IpcResponseMap[K]` for the channel it named. Callers holding untrusted
+   * wire data (the HTTP surfaces) cast once at their edge; the runtime
+   * envelope and field validation inside `handle()` is what actually
+   * protects the handlers, and it runs regardless of what the types claim.
+   */
+  async dispatch<K extends IpcChannel>(channel: K, payload: IpcRequestMap[K]): Promise<IpcResponseMap[K]> {
     const result = await this.handle(channel, payload);
     // Durability: never rely on a graceful shutdown to keep committed work.
     if (CHANNELS_REQUIRING_SAVE.has(channel)) {
@@ -664,11 +675,13 @@ export class AppHost {
    * means editing the same function that also holds the group engine. Routing is a
    * table lookup; an unknown channel fails loudly rather than returning undefined.
    */
-  async handle<K extends IpcChannel>(channel: K, payload: unknown): Promise<unknown> {
+  async handle<K extends IpcChannel>(channel: K, payload: IpcRequestMap[K]): Promise<IpcResponseMap[K]> {
     const handler = channelHandlers().get(channel);
     if (!handler) throw new HostError(`Unhandled channel: ${String(channel)}`);
     // Envelope validation runs before the handler can cast a malformed payload.
+    // It takes the payload as unknown on purpose: the static type is the
+    // declared shape, this check is about the bytes that actually arrived.
     validateChannelPayload(channel, payload);
-    return handler(this, payload);
+    return handler(this, payload) as Promise<IpcResponseMap[K]>;
   }
 }

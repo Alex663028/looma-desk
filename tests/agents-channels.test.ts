@@ -62,9 +62,9 @@ test('agents channels: preflight, plan, install, update and remove pass through 
     await assert.rejects(h.dispatch(IPC_CHANNELS.agentCatalogPlan, { id: 'ghost' }), HostError);
 
     // Confirmation is required before anything is installed, updated or removed.
-    await assert.rejects(h.dispatch(IPC_CHANNELS.agentCatalogInstall, { id: 'test' }), HostError);
-    await assert.rejects(h.dispatch(IPC_CHANNELS.agentCatalogUpdate, { id: 'test' }), HostError);
-    await assert.rejects(h.dispatch(IPC_CHANNELS.agentCatalogRemove, { id: 'test' }), HostError);
+    await assert.rejects(h.dispatch(IPC_CHANNELS.agentCatalogInstall, { id: 'test' } as never), HostError);
+    await assert.rejects(h.dispatch(IPC_CHANNELS.agentCatalogUpdate, { id: 'test' } as never), HostError);
+    await assert.rejects(h.dispatch(IPC_CHANNELS.agentCatalogRemove, { id: 'test' } as never), HostError);
 
     const installed = await h.dispatch(IPC_CHANNELS.agentCatalogInstall, { id: 'test', confirm: true }) as { ok: boolean };
     assert.equal(installed.ok, true);
@@ -92,7 +92,7 @@ test('agents channels: without a runtime manager the runtime channels answer uns
     assert.equal(status.latestLts, null);
     assert.ok(status.detail.length > 0);
 
-    const install = await h.dispatch(IPC_CHANNELS.runtimeInstall, { version: 'v24.0.0' }) as { ok: boolean };
+    const install = await h.dispatch(IPC_CHANNELS.runtimeInstall, { version: 'v24.0.0', confirm: true }) as { ok: boolean };
     assert.equal(install.ok, false);
     const remove = await h.dispatch(IPC_CHANNELS.runtimeRemove, { version: 'v24.0.0' }) as { ok: boolean };
     assert.equal(remove.ok, false);
@@ -133,7 +133,7 @@ test('agents channels: runtime status, install and remove use the manager and re
     assert.equal(reported.latestLts, 'v24.11.0');
     assert.deepEqual(calls, ['latestLts'], 'an absent runtime asks which LTS to offer');
 
-    const installed = await h.dispatch(IPC_CHANNELS.runtimeInstall, { version: 'v24.11.0' }) as {
+    const installed = await h.dispatch(IPC_CHANNELS.runtimeInstall, { version: 'v24.11.0', confirm: true }) as {
       ok: boolean; version: string | null;
     };
     assert.equal(installed.ok, true);
@@ -158,7 +158,7 @@ test('agents channels: runtime status, install and remove use the manager and re
     assert.deepEqual(calls, []);
 
     await assert.rejects(
-      h.dispatch(IPC_CHANNELS.runtimeRemove, {}),
+      h.dispatch(IPC_CHANNELS.runtimeRemove, {} as never),
       (error: unknown) => error instanceof Error && /"version" must be a non-empty string/.test(error.message),
     );
   } finally {

@@ -2,7 +2,6 @@
 import type { AppInfo } from '../../contracts/ipc.ts';
 import { IPC_CHANNELS, IPC_CONTRACT_VERSION } from '../../contracts/ipc.ts';
 import type { Agent, AgentState, ToolSet } from '../../contracts/domain.ts';
-import type { AppHost } from '../app-host.ts';
 import { ChannelPayloadError } from '../channel-policy.ts';
 import {
   fieldsOf, optionalBoolean, optionalNullableNumber, optionalNullableString, optionalObject,
@@ -103,7 +102,7 @@ function rosterDocument(raw: string): Agent[] {
 
 export const appHandlers: HandlerTable = {
   [IPC_CHANNELS.appInfo]: (host) => {
-    const h = host as AppHost;
+    const h = host;
     return {
       name: h.appName,
       version: h.appVersion,
@@ -113,13 +112,13 @@ export const appHandlers: HandlerTable = {
     } satisfies AppInfo;
   },
 
-  [IPC_CHANNELS.agentList]: (host) => (host as AppHost).roster.list(),
+  [IPC_CHANNELS.agentList]: (host) => host.roster.list(),
 
-  [IPC_CHANNELS.agentActivity]: (host) => ({ active: (host as AppHost).activeAgentIds() }),
+  [IPC_CHANNELS.agentActivity]: (host) => ({ active: host.activeAgentIds() }),
 
   [IPC_CHANNELS.agentCreate]: (host, payload) => {
     const p = fieldsOf(payload);
-    return (host as AppHost).roster.create({
+    return host.roster.create({
       displayName: requireText(p, 'displayName'),
       persona: optionalString(p, 'persona') ?? '',
       model: DEFAULT_MODEL,
@@ -128,21 +127,21 @@ export const appHandlers: HandlerTable = {
 
   [IPC_CHANNELS.agentUpdate]: (host, payload) => {
     const p = fieldsOf(payload);
-    return (host as AppHost).roster.update(requireText(p, 'agentId'), agentPatch(p));
+    return host.roster.update(requireText(p, 'agentId'), agentPatch(p));
   },
 
   [IPC_CHANNELS.agentDuplicate]: (host, payload) => {
     const p = fieldsOf(payload);
-    return (host as AppHost).roster.duplicate(requireText(p, 'agentId'));
+    return host.roster.duplicate(requireText(p, 'agentId'));
   },
 
   [IPC_CHANNELS.agentArchive]: (host, payload) => {
     const p = fieldsOf(payload);
-    return (host as AppHost).roster.archive(requireText(p, 'agentId'));
+    return host.roster.archive(requireText(p, 'agentId'));
   },
 
   [IPC_CHANNELS.agentRemove]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const agentId = requireText(p, 'agentId');
     h.roster.require(agentId);
@@ -164,12 +163,12 @@ export const appHandlers: HandlerTable = {
   [IPC_CHANNELS.agentExport]: (host) => ({
     kind: 'looma-desk-roster' as const,
     version: 1 as const,
-    exportedAt: (host as AppHost).clock(),
-    agents: (host as AppHost).roster.list(true),
+    exportedAt: host.clock(),
+    agents: host.roster.list(true),
   }),
 
   [IPC_CHANNELS.agentImport]: (host, payload) => {
-    const h = host as AppHost;
+    const h = host;
     const p = fieldsOf(payload);
     const agents = rosterDocument(requireString(p, 'document'));
     const replace = optionalBoolean(p, 'replace') === true;
@@ -193,6 +192,6 @@ export const appHandlers: HandlerTable = {
     const p = fieldsOf(payload);
     const agentId = requireText(p, 'agentId');
     const to = requireString(p, 'to');
-    return (host as AppHost).roster.transition(agentId, to as Agent['state']);
+    return host.roster.transition(agentId, to as Agent['state']);
   },
 };

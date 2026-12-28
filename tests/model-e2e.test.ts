@@ -48,7 +48,7 @@ test('e2e: a bound agent answers with the real model, and cost is recorded', asy
   const host = new AppHost({ dbPath: path });
 
   // 1. store the key (memory only)
-  await host.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-test-key' });
+  await host.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-test-key', confirm: true });
 
   // 2. register the provider pointing at the fake endpoint
   const added = await host.dispatch(IPC_CHANNELS.providerAdd, {
@@ -126,7 +126,7 @@ test('e2e: provider config and bindings survive a restart, keys do not', async (
   const { path, cleanup } = tempDb();
 
   const h1 = new AppHost({ dbPath: path });
-  await h1.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-test-key' });
+  await h1.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-test-key', confirm: true });
   const p = await h1.dispatch(IPC_CHANNELS.providerAdd, {
     label: 'Fake', protocol: 'openai-chat', baseUrl: fake.url, credentialRef: 'default', local: true,
   }) as { providerId: string };
@@ -190,8 +190,8 @@ test('e2e: a rejected primary model is served by the configured fallback', async
 
   const { path, cleanup } = tempDb();
   const host = new AppHost({ dbPath: path });
-  await host.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-test-key' });
-  await host.dispatch(IPC_CHANNELS.credentialSet, { ref: 'backup-key', secret: 'sk-backup-key' });
+  await host.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-test-key', confirm: true });
+  await host.dispatch(IPC_CHANNELS.credentialSet, { ref: 'backup-key', secret: 'sk-backup-key', confirm: true });
   const p1 = await host.dispatch(IPC_CHANNELS.providerAdd, {
     label: 'Primary', protocol: 'openai-chat', baseUrl: `http://127.0.0.1:${primaryAddr.port}/v1`,
     credentialRef: 'default', local: true,
@@ -257,7 +257,7 @@ test('e2e: an invalid key surfaces as an auth failure the UI can explain', async
 
   const { path, cleanup } = tempDb();
   const host = new AppHost({ dbPath: path });
-  await host.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-wrong' });
+  await host.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-wrong', confirm: true });
   const p = await host.dispatch(IPC_CHANNELS.providerAdd, {
     label: 'Strict', protocol: 'openai-chat', baseUrl: `http://127.0.0.1:${addr.port}/v1`,
     credentialRef: 'default', local: true,

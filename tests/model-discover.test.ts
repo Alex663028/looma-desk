@@ -299,7 +299,7 @@ test('discover over the host: a saved provider reuses its stored key', async () 
   });
   const host = new AppHost({ dbPath: ':memory:' });
   try {
-    await host.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-saved' });
+    await host.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-saved', confirm: true });
     const added = await host.dispatch(IPC_CHANNELS.providerAdd, {
       label: 'Saved', protocol: 'openai-chat', baseUrl: server.url, credentialRef: 'default', local: true,
     }) as { providerId: string };

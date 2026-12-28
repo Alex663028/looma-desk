@@ -1,7 +1,7 @@
 // The destructive-call approval queue: explicit allow only, everything else no.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ToolApprovalQueue, toolNeedsApproval } from '../src/core/mcp/tool-approvals.ts';
+import { ToolApprovalQueue, toolNameLooksWrite, toolNeedsApproval } from '../src/core/mcp/tool-approvals.ts';
 
 const request = {
   agentId: 'a1', serverId: 'files', tool: 'delete',
@@ -48,12 +48,49 @@ test('approvals: timeout and turn cancellation both refuse', async () => {
 });
 
 test('approvals: annotation defaults are fail-closed', () => {
-  assert.equal(toolNeedsApproval({ readOnly: true }), false);
-  assert.equal(toolNeedsApproval({ readOnly: false, destructive: false }), false);
-  assert.equal(toolNeedsApproval({ destructive: true }), true);
-  assert.equal(toolNeedsApproval({ readOnly: false }), true);
-  assert.equal(toolNeedsApproval(null), true);
-  assert.equal(toolNeedsApproval(undefined), true);
+  assert.equal(toolNeedsApproval('echo', { readOnly: true }), false);
+  assert.equal(toolNeedsApproval('echo', { readOnly: false, destructive: false }), false);
+  assert.equal(toolNeedsApproval('echo', { destructive: true }), true);
+  assert.equal(toolNeedsApproval('echo', { readOnly: false }), true);
+  assert.equal(toolNeedsApproval('echo', null), true);
+  assert.equal(toolNeedsApproval('echo', undefined), true);
+});
+
+test('approvals: a write-named tool waits even when it claims read-only', () => {
+  // Annotations are the server's declaration about itself; a delete tool
+  // claiming readOnlyHint is exactly the claim local policy must not accept.
+  for (const tool of [
+    'delete_file', 'sendEmail', 'files.write', 'httpPost', 'set_value',
+    'run_command', 'createOrUpdate', 'upload', 'move-item', 'rename',
+    'execute_sql', 'remove_user', 'patch_record', 'put_object',
+  ]) {
+    assert.equal(toolNameLooksWrite(tool), true, tool);
+    assert.equal(toolNeedsApproval(tool, { readOnly: true }), true, tool);
+    assert.equal(toolNeedsApproval(tool, { readOnly: true, destructive: false }), true, tool);
+    assert.equal(toolNeedsApproval(tool, { destructive: false }), true, tool);
+  }
+});
+
+test('approvals: local trust exempts the name escalation, and only that', () => {
+  assert.equal(toolNeedsApproval('get_post', { readOnly: true }, true), false,
+    'a locally trusted read-only tool runs without approval');
+  assert.equal(toolNeedsApproval('delete_file', { readOnly: true }, true), false);
+  assert.equal(toolNeedsApproval('delete_file', { readOnly: true, destructive: true }, true), true,
+    'trust does not override a destructive declaration');
+  assert.equal(toolNeedsApproval('delete_file', null, true), true,
+    'trust does not override missing annotations');
+});
+
+test('approvals: ordinary read tools are not escalated by name', () => {
+  for (const tool of [
+    'get', 'list', 'read', 'search', 'fetch', 'query', 'echo', 'ping',
+    'get_settings', 'address_lookup', 'files.read', 'files.list',
+    'schedule.list', 'system.status', 'ha.states', 'created_at',
+    'get_user', 'list_items', 'search_docs', 'describe_table',
+  ]) {
+    assert.equal(toolNameLooksWrite(tool), false, tool);
+    assert.equal(toolNeedsApproval(tool, { readOnly: true }), false, tool);
+  }
 });
 
 test('approvals: forgetting a server drops its session approvals', async () => {
@@ -67,6 +104,6 @@ test('approvals: forgetting a server drops its session approvals', async () => {
   assert.equal(queue.list().length, 1, 'after removal/reinstall the call prompts again');
   queue.decide(queue.list()[0]!.id, 'deny');
   assert.equal(await again, false);
-  assert.equal(toolNeedsApproval({ readOnly: true, destructive: true }), true,
+  assert.equal(toolNeedsApproval('echo', { readOnly: true, destructive: true }), true,
     'contradictory hints fail closed');
 });

@@ -24,14 +24,14 @@ test('dispatch: every channel in the contract has a handler', () => {
 test('dispatch: merging refuses a duplicate so a copy-paste cannot shadow an arm', () => {
   const one = { 'looma:app.info': () => 1 };
   const two = { 'looma:app.info': () => 2 };
-  assert.throws(() => mergeHandlers(one, two), /duplicate handler/);
+  assert.throws(() => mergeHandlers(one as never, two as never), /duplicate handler/);
 });
 
 test('dispatch: an unknown channel fails loudly rather than returning undefined', async () => {
   const host = new AppHost({ dbPath: ':memory:' });
   try {
     await assert.rejects(
-      () => host.dispatch('looma:not.a.channel' as never, null),
+      () => host.dispatch('looma:not.a.channel' as never, null as never),
       /Unhandled channel/,
     );
   } finally { host.close(); }
@@ -40,7 +40,7 @@ test('dispatch: an unknown channel fails loudly rather than returning undefined'
 test('dispatch: a read-only channel does not trigger a save, a mutating one does', async () => {
   const host = new AppHost({ dbPath: ':memory:' });
   try {
-    await host.dispatch(IPC_CHANNELS.agentList, null);
+    await host.dispatch(IPC_CHANNELS.agentList, null as never);
     assert.equal(host.saveStats().written, 0, 'a read must not write');
 
     await host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'A', persona: 'p' });

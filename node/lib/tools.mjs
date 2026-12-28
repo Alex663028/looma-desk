@@ -8,9 +8,13 @@
 // whitelisted commands without a shell, and the HA token never leaves
 // this process.
 import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, statfsSync, writeFileSync } from 'node:fs';
+import {
+  closeSync, constants, existsSync, lstatSync, mkdirSync, openSync,
+  readFileSync, readdirSync, realpathSync, statSync, statfsSync,
+  writeFileSync, writeSync,
+} from 'node:fs';
 import { cpus, freemem, hostname, loadavg, platform, arch, release, totalmem, uptime } from 'node:os';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { cronMatches, parseCron } from './cron.mjs';
 
 export class ToolError extends Error {
@@ -69,9 +73,20 @@ function filesRoot(config) {
 
 /**
  * Resolves a caller-supplied relative path inside the files root, refusing
- * absolute paths, `..` traversal and symlink escapes. For a path that does
- * not exist yet (write), the parent directory must resolve inside the root
- * and the final component must not be an existing symlink.
+ * `..` traversal and every symlink below the root.
+ *
+ * The walk is component by component with `lstat`, never `existsSync` /
+ * `realpath` on the whole path: both follow links, so a *dangling* symlink
+ * (its target does not exist yet) reads as "does not exist" and the old
+ * parent-directory check waved it through — `files.write` then created the
+ * link's target outside the root. `lstat` sees the link itself whether or
+ * not its target exists, so any symlink component, intermediate or final,
+ * dangling or live, pointing inside or outside, is refused. The root itself
+ * may be reached through a symlink (it is `realpath`-resolved once, in
+ * `filesRoot`); nothing below it may be one.
+ *
+ * A final component that does not exist is allowed (that is how `files.write`
+ * creates a file); a missing intermediate component is not.
  */
 function resolveInsideRoot(config, requested) {
   if (typeof requested !== 'string' || !requested) throw new ToolError('path is required');
@@ -81,20 +96,39 @@ function resolveInsideRoot(config, requested) {
   if (candidate !== root && !candidate.startsWith(root + sep)) {
     throw new ToolError('path escapes the files root');
   }
-  if (existsSync(candidate)) {
-    const real = realpathSync(candidate);
-    if (real !== root && !real.startsWith(root + sep)) {
+  if (candidate === root) return root;
+  const components = relative(root, candidate).split(sep).filter((part) => part && part !== '.');
+  let current = root;
+  for (let index = 0; index < components.length; index += 1) {
+    current = join(current, components[index]);
+    let stats;
+    try {
+      stats = lstatSync(current);
+    } catch (error) {
+      if (error?.code === 'ENOENT' && index === components.length - 1) {
+        // The leaf does not exist yet; every component above it was checked.
+        return candidate;
+      }
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+        throw new ToolError('parent directory does not exist');
+      }
+      throw error;
+    }
+    if (stats.isSymbolicLink()) {
       throw new ToolError('path escapes the files root through a symlink');
     }
-    return real;
+    if (index < components.length - 1 && !stats.isDirectory()) {
+      throw new ToolError('parent directory does not exist');
+    }
   }
-  const parent = dirname(candidate);
-  if (!existsSync(parent)) throw new ToolError('parent directory does not exist');
-  const realParent = realpathSync(parent);
-  if (realParent !== root && !realParent.startsWith(root + sep)) {
+  // Defence in depth: with no symlink component the real path is the
+  // candidate, but if the filesystem disagrees (bind mount, junction the
+  // lstat walk did not see as a link) the root boundary still decides.
+  const real = realpathSync(candidate);
+  if (real !== root && !real.startsWith(root + sep)) {
     throw new ToolError('path escapes the files root through a symlink');
   }
-  return join(realParent, basename(candidate));
+  return candidate;
 }
 
 function filesList(config, args) {
@@ -129,10 +163,25 @@ function filesWrite(config, args) {
     throw new ToolError(`content is over the ${config.files.maxWriteBytes} byte write limit`);
   }
   const target = resolveInsideRoot(config, requested);
-  if (existsSync(target) && lstatSync(target).isSymbolicLink()) {
-    throw new ToolError('refusing to write through a symlink');
+  // `resolveInsideRoot` refused every symlink component, dangling ones
+  // included. `O_NOFOLLOW` (where the platform has it) closes the remaining
+  // race: a link swapped in between the check and the open makes the open
+  // fail instead of writing through it. Windows has no `O_NOFOLLOW`; there
+  // the lstat walk above is the guard.
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC
+    | (constants.O_NOFOLLOW ?? 0);
+  let fd;
+  try {
+    fd = openSync(target, flags, 0o666);
+  } catch (error) {
+    if (error?.code === 'ELOOP') throw new ToolError('refusing to write through a symlink');
+    throw error;
   }
-  writeFileSync(target, content, 'utf8');
+  try {
+    writeSync(fd, content, null, 'utf8');
+  } finally {
+    closeSync(fd);
+  }
   return textResult({ path: requested, bytesWritten: Buffer.byteLength(content, 'utf8') });
 }
 

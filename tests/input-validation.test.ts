@@ -184,11 +184,11 @@ test('triggers: the handler rejects a mistyped field with a displayable payload 
       groupId: g.id, prompt: 'ping', kind: 'interval', intervalMs: 60_000,
     }) as { trigger: { id: string; enabled: boolean } };
     await assert.rejects(
-      () => h.dispatch(IPC_CHANNELS.triggerUpdate, { triggerId: created.trigger.id, enabled: 'no' }),
+      () => h.dispatch(IPC_CHANNELS.triggerUpdate, { triggerId: created.trigger.id, enabled: 'no' } as never),
       (e: unknown) => e instanceof ChannelPayloadError && /"enabled" must be true or false/.test(e.message),
     );
     await assert.rejects(
-      () => h.dispatch(IPC_CHANNELS.triggerCreate, { groupId: g.id, prompt: 5, kind: 'interval', intervalMs: 60_000 }),
+      () => h.dispatch(IPC_CHANNELS.triggerCreate, { groupId: g.id, prompt: 5, kind: 'interval', intervalMs: 60_000 } as never),
       (e: unknown) => e instanceof ChannelPayloadError && /"prompt"/.test(e.message),
     );
     assert.equal(h.triggers.get(created.trigger.id)?.enabled, true);
@@ -291,42 +291,42 @@ test('host: malformed fields on mutating channels are rejected with ChannelPaylo
     const isPayload = (field: string) => (e: unknown): boolean =>
       e instanceof ChannelPayloadError && e.message.includes(`"${field}"`);
 
-    await assert.rejects(() => h.dispatch(IPC_CHANNELS.agentCreate, { persona: 'p' }), isPayload('displayName'));
-    await assert.rejects(() => h.dispatch(IPC_CHANNELS.groupCreate, { agentIds: [a!.id, 'x'] }), isPayload('title'));
+    await assert.rejects(() => h.dispatch(IPC_CHANNELS.agentCreate, { persona: 'p' } as never), isPayload('displayName'));
+    await assert.rejects(() => h.dispatch(IPC_CHANNELS.groupCreate, { agentIds: [a!.id, 'x'] } as never), isPayload('title'));
     await assert.rejects(
-      () => h.dispatch(IPC_CHANNELS.groupCreate, { title: 'g', agentIds: 'a1,a2' }),
+      () => h.dispatch(IPC_CHANNELS.groupCreate, { title: 'g', agentIds: 'a1,a2' } as never),
       isPayload('agentIds'),
     );
     await assert.rejects(
-      () => h.dispatch(IPC_CHANNELS.groupCreate, { title: 'g', agentIds: [a!.id, 'x'], turnPolicy: 'host' }),
+      () => h.dispatch(IPC_CHANNELS.groupCreate, { title: 'g', agentIds: [a!.id, 'x'], turnPolicy: 'host' } as never),
       isPayload('turnPolicy'),
     );
     await assert.rejects(
-      () => h.dispatch(IPC_CHANNELS.providerAdd, { label: 5, protocol: 'openai-chat', baseUrl: 'https://api.example.com/v1' }),
+      () => h.dispatch(IPC_CHANNELS.providerAdd, { label: 5, protocol: 'openai-chat', baseUrl: 'https://api.example.com/v1' } as never),
       isPayload('label'),
     );
     await assert.rejects(
-      () => h.dispatch(IPC_CHANNELS.modelAdd, { providerId: provider.providerId }),
+      () => h.dispatch(IPC_CHANNELS.modelAdd, { providerId: provider.providerId } as never),
       isPayload('model'),
     );
-    await assert.rejects(() => h.dispatch(IPC_CHANNELS.credentialSet, { ref: 'k' }), isPayload('secret'));
-    await assert.rejects(() => h.dispatch(IPC_CHANNELS.credentialSet, { secret: 's' }), isPayload('ref'));
+    await assert.rejects(() => h.dispatch(IPC_CHANNELS.credentialSet, { ref: 'k' } as never), isPayload('secret'));
+    await assert.rejects(() => h.dispatch(IPC_CHANNELS.credentialSet, { secret: 's' } as never), isPayload('ref'));
     await assert.rejects(
-      () => h.dispatch(IPC_CHANNELS.credentialSet, { ref: 'k', secret: 9 }),
+      () => h.dispatch(IPC_CHANNELS.credentialSet, { ref: 'k', secret: 9 } as never),
       isPayload('secret'),
     );
-    await assert.rejects(() => h.dispatch(IPC_CHANNELS.toolchainSetDirs, { dirs: 'C:/node' }), isPayload('dirs'));
-    await assert.rejects(() => h.dispatch(IPC_CHANNELS.toolchainSetDirs, { dirs: [1, 2] }), isPayload('dirs'));
+    await assert.rejects(() => h.dispatch(IPC_CHANNELS.toolchainSetDirs, { dirs: 'C:/node' } as never), isPayload('dirs'));
+    await assert.rejects(() => h.dispatch(IPC_CHANNELS.toolchainSetDirs, { dirs: [1, 2] } as never), isPayload('dirs'));
     await assert.rejects(
-      () => h.dispatch(IPC_CHANNELS.worktreeCreate, { agentId: a!.id, repoPath: 'C:/x', baseRef: 5 }),
+      () => h.dispatch(IPC_CHANNELS.worktreeCreate, { agentId: a!.id, repoPath: 'C:/x', baseRef: 5 } as never),
       isPayload('baseRef'),
     );
     await assert.rejects(
-      () => h.dispatch(IPC_CHANNELS.skillInstall, { document: 5, source: 'x' }),
+      () => h.dispatch(IPC_CHANNELS.skillInstall, { document: 5, source: 'x' } as never),
       isPayload('document'),
     );
     await assert.rejects(
-      () => h.dispatch(IPC_CHANNELS.remotePair, { code: 5, label: 'x' }),
+      () => h.dispatch(IPC_CHANNELS.remotePair, { code: 5, label: 'x' } as never),
       isPayload('code'),
     );
     assert.equal(h.credentials.list().length, 0, 'no partial credential write');
@@ -339,15 +339,15 @@ test('host: groupSubmit and groupRunRound refuse a missing body or event id', as
     const [a, b] = await createAgents(h, ['A', 'B']);
     const g = await h.dispatch(IPC_CHANNELS.groupCreate, { title: 'Room', agentIds: [a!.id, b!.id] }) as Group;
     await assert.rejects(
-      () => h.dispatch(IPC_CHANNELS.groupSubmit, { groupId: g.id, eventId: 'e1' }),
+      () => h.dispatch(IPC_CHANNELS.groupSubmit, { groupId: g.id, eventId: 'e1' } as never),
       (e: unknown) => e instanceof ChannelPayloadError && /"body"/.test(e.message),
     );
     await assert.rejects(
-      () => h.dispatch(IPC_CHANNELS.groupSubmit, { groupId: g.id, body: 'hello' }),
+      () => h.dispatch(IPC_CHANNELS.groupSubmit, { groupId: g.id, body: 'hello' } as never),
       (e: unknown) => e instanceof ChannelPayloadError && /"eventId"/.test(e.message),
     );
     await assert.rejects(
-      () => h.dispatch(IPC_CHANNELS.groupRunRound, { groupId: g.id, eventId: 'e2' }),
+      () => h.dispatch(IPC_CHANNELS.groupRunRound, { groupId: g.id, eventId: 'e2' } as never),
       (e: unknown) => e instanceof ChannelPayloadError && /"body"/.test(e.message),
     );
     assert.equal(h.engine.history(g.id).length, 0, 'no half-formed message was stored');
@@ -367,7 +367,7 @@ test('host: model binding refuses an unknown agent or a half-specified target', 
     );
     const [a] = await createAgents(h, ['A']);
     await assert.rejects(
-      () => h.dispatch(IPC_CHANNELS.agentBindModel, { agentId: a!.id, providerId: provider.providerId }),
+      () => h.dispatch(IPC_CHANNELS.agentBindModel, { agentId: a!.id, providerId: provider.providerId } as never),
       (e: unknown) => e instanceof ChannelPayloadError && /"providerId" and "model"/.test(e.message),
     );
     assert.equal(h.bindings.size, 0);

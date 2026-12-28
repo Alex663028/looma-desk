@@ -30,7 +30,7 @@ test('M2: dispatch implements the typed IPC contract', async () => {
   const list = await h.dispatch(IPC_CHANNELS.agentList, undefined) as unknown[];
   assert.equal(list.length, 1);
   await assert.rejects(
-    () => h.dispatch('not-a-channel' as never, {}),
+    () => h.dispatch('not-a-channel' as never, {} as never),
     HostError,
   );
   h.close();
@@ -280,13 +280,13 @@ test('host: setting toolchain dirs re-probes the manager and clears the saved li
     dbPath: tempDb(),
     agentInstaller: new AgentInstaller({ runner, platform: process.platform }),
   });
-  await h.dispatch(IPC_CHANNELS.toolchainSetDirs, { dirs: [] });
+  await h.dispatch(IPC_CHANNELS.toolchainSetDirs, { dirs: [], confirm: true });
   const cleared = await h.dispatch(IPC_CHANNELS.toolchainStatus, undefined) as { dirs: string[]; managerId: string | null };
   assert.deepEqual(cleared.dirs, [], 'an empty list clears the remembered directories');
   // One probe inside the first set-dirs, which repopulates the cache that the
   // status read then reuses. The second set-dirs must probe again.
   assert.equal(calls.filter((c) => c === 'npm --version').length, 1, 'the first set-dirs re-probes after the cache was dropped');
-  await h.dispatch(IPC_CHANNELS.toolchainSetDirs, { dirs: ['D:\\'] });
+  await h.dispatch(IPC_CHANNELS.toolchainSetDirs, { dirs: ['D:\\'], confirm: true });
   const remembered = await h.dispatch(IPC_CHANNELS.toolchainStatus, undefined) as { dirs: string[] };
   assert.deepEqual(remembered.dirs, ['D:\\'], 'a saved list is kept');
   h.close();
@@ -309,8 +309,8 @@ test('host: both toolchain channels return the same ToolchainStatus shape', asyn
     dbPath: tempDb(),
     agentInstaller: new AgentInstaller({ runner, platform: process.platform }),
   });
-  const status = await h.dispatch(IPC_CHANNELS.toolchainStatus, undefined) as Record<string, unknown>;
-  const afterSet = await h.dispatch(IPC_CHANNELS.toolchainSetDirs, { dirs: ['D:\\'] }) as Record<string, unknown>;
+  const status = await h.dispatch(IPC_CHANNELS.toolchainStatus, undefined) as unknown as Record<string, unknown>;
+  const afterSet = await h.dispatch(IPC_CHANNELS.toolchainSetDirs, { dirs: ['D:\\'], confirm: true }) as unknown as Record<string, unknown>;
 
   const expected = ['dirs', 'node', 'nodeVersion', 'managerId', 'managerLabel', 'npm', 'npmVersion', 'reason'];
   for (const key of expected) {

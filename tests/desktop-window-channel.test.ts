@@ -28,7 +28,7 @@ function hostWithWindow(): { host: AppHost; recorded: Recorded } {
 }
 
 const dispatch = (host: AppHost, payload: unknown) =>
-  host.dispatch(IPC_CHANNELS.desktopWindow, payload) as Promise<{ ok: boolean; reason: string }>;
+  host.dispatch(IPC_CHANNELS.desktopWindow, payload as never) as Promise<{ ok: boolean; reason: string }>;
 
 test('desktop window: every action reaches the window controller unchanged', async () => {
   const { host, recorded } = hostWithWindow();

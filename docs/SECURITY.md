@@ -57,15 +57,33 @@ A mismatch is answered `403` before the token is even examined.
 
 ### Surface
 
-The API dispatches an **explicit allow-list** (`LOCAL_API_CHANNELS` in
-`src/host/web-server.ts`), not every channel in the contract. The list is written out
-rather than derived on purpose: it is the security decision, so widening the surface
-has to be a deliberate edit. A channel that is not listed answers `404`, with a
-message that does not distinguish "unknown" from "not exposed here".
+The API dispatches the channels written out in `LOCAL_API_CHANNELS`
+(`src/host/web-server.ts`). That list is **not** a minimal subset: the renderer
+itself is a client of this API, so today it covers the whole IPC contract —
+excluding a channel the UI calls breaks the UI, as excluding the add-node
+wizard's probe did in v0.7.0. The list is still written out rather than
+derived, and a partition test forces every new contract channel into it or
+into `LOCAL_API_EXCLUSIONS` with a reason, so widening the surface is always
+a deliberate edit. A channel that is not listed answers `404`, with a message
+that does not distinguish "unknown" from "not exposed here".
 
-This is what keeps the remote-control channels (start the TLS gateway, mint a pairing
-code) from being reachable by anything that can merely send a local request: they sit
-behind a token that is now genuinely secret, plus the origin check.
+The trust model follows from that, and it is stated plainly: **whoever holds
+the per-launch token has the local user's full authority over the app** —
+every channel, including starting the TLS gateway, minting a pairing code,
+writing credentials, installing code and exporting the whole dataset. The
+boundary is the token's secrecy (fragment delivery, never in a document),
+the loopback bind, and the Host/Origin checks — not the channel list. The
+narrower, least-privilege surface is the remote gateway's capability table
+(`src/host/secure-gateway.ts`), which excludes those sensitive channels
+entirely for a paired phone.
+
+One extra guard sits on the sensitive channels (`LOCAL_API_CONFIRM_CHANNELS`:
+remote start/pairing/grant, credential set/clear, plugin/MCP/catalog/runtime
+install, MCP approval decisions, toolchain directories, whole-dataset
+export, update download/install): over this HTTP surface they additionally
+require an explicit `{ confirm: true }` in the payload. That is not
+authentication — a token holder can always send it — it stops the accidental
+or replayed request from firing an effect that leaves the app's own state.
 
 This raises the bar from "anything on this machine" to "anything that can read this
 process's memory or observe the window's URL". It is not a defence against a process
@@ -316,6 +334,13 @@ repository's GitHub Releases: discovery, the installer and `SHA256SUMS.txt` are
 fetched from trusted release URLs, redirects are followed by hand and refused
 unless every hop stays on https and a GitHub asset host, and the downloaded
 installer must match its published SHA-256 before it can be installed. The
+checksum file itself can be authenticated offline: when a release publishes
+`SHA256SUMS.txt.sig`, its detached Ed25519 signature must verify against the
+public key pinned in the app (`src/host/update-signature.ts`) before the
+installer downloads, and a signature that does not verify — or that a build
+with no pinned key yet cannot check — refuses the update. Without a signature
+asset the check is same-origin hash only, and the update card labels it
+未签名校验和 ("unsigned checksums") rather than implying more. The
 installer is unsigned, so installing takes the person's explicit confirmation
 (including any SmartScreen prompt) and is never silent; the update channels are
 local-API only and absent from the remote gateway capability table.
@@ -342,7 +367,16 @@ that fact, each verified by the mapped tests:
   not declared read-only (the MCP annotation defaults), prompts with the exact
   arguments before running. Deny, timeout and turn cancellation refuse;
   "approve for this session" is memory-only and is dropped when the server is
-  removed, disabled or reinstalled.
+  removed, disabled or reinstalled. Annotations are the server's declaration
+  about itself, not a fact the client verified, so local policy outranks them:
+  a write-named tool (`delete_file`, `send_email`, `files.write`) prompts even
+  when it claims `readOnlyHint`, because that claim is exactly what a lying or
+  compromised server would make. The only exemption is local — the person
+  naming the tool in the server's `trustedReadOnlyTools` — and it waives only
+  the name escalation, never a destructive or missing declaration. The name
+  check is a word-boundary heuristic, not a proof: a write tool with an opaque
+  name still relies on its annotations, and a read tool named `get_post`
+  prompts until trusted locally.
 - **Approved binaries are hash-pinned.** Install records the executable's
   SHA-256; a changed binary is refused at spawn until removed and reinstalled.
   The pin covers the executable, not script files an interpreter loads.
@@ -369,7 +403,15 @@ that fact, each verified by the mapped tests:
   tool argument, and declared header values (an `Authorization` token) are
   credentials — sealed like env values, never returned to the renderer, and
   refused in the URL itself. There is no local process, so the OS sandbox and
-  the binary hash pin do not apply and the interface says so. Connect only
+  the binary hash pin do not apply and the interface says so. The HTTP client
+  follows redirects itself (at most five hops) rather than letting fetch do
+  it: every hop must stay http/https, carry no URL credentials, and never
+  downgrade https to http, and crossing to another origin strips the declared
+  credential headers and the session id, which belong to the configured
+  endpoint only. Response bodies (JSON and SSE alike) are read incrementally
+  under a byte ceiling and cut off the moment they cross it, and concurrent
+  HTTP sessions are bounded globally and per server, with excess callers
+  queued briefly and then refused as `busy`. Connect only
   networks you trust (a LAN, Tailscale); never expose an unauthenticated MCP
   endpoint to the public internet, and prefer `https` off the local network.
 

@@ -176,7 +176,7 @@ test('credentials: the host persists keys to disk when given a path and a codec'
   const credentialsPath = join(dir, 'credentials.json');
 
   const h1 = new AppHost({ dbPath: join(dir, 'state.sqlite'), credentialsPath, secretsCodec: deriveCodec(randomBytes(32)) });
-  const set = await h1.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-persisted' }) as { persistent: boolean };
+  const set = await h1.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-persisted', confirm: true }) as { persistent: boolean };
   assert.equal(set.persistent, true);
   h1.close();
 
@@ -199,7 +199,7 @@ test('credentials: a key survives a restart when the same codec is used', async 
   const key = randomBytes(32);
 
   const h1 = new AppHost({ dbPath: join(dir, 'state.sqlite'), credentialsPath, secretsCodec: deriveCodec(key) });
-  await h1.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-round-trip' });
+  await h1.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-round-trip', confirm: true });
   h1.close();
 
   const h2 = new AppHost({ dbPath: join(dir, 'state.sqlite'), credentialsPath, secretsCodec: deriveCodec(key) });
@@ -215,7 +215,7 @@ test('credentials: a key survives a restart when the same codec is used', async 
 test('credentials: without a path the host stays memory-only', async () => {
   const { dir, cleanup } = tempDir();
   const h = new AppHost({ dbPath: join(dir, 'state.sqlite') });
-  const set = await h.dispatch(IPC_CHANNELS.credentialSet, { ref: 'k', secret: 'sk-mem' }) as { persistent: boolean };
+  const set = await h.dispatch(IPC_CHANNELS.credentialSet, { ref: 'k', secret: 'sk-mem', confirm: true }) as { persistent: boolean };
   assert.equal(set.persistent, false);
   assert.equal(h.credentials.get('k'), 'sk-mem', 'still usable in this session');
   h.close();
@@ -226,7 +226,7 @@ test('credentials: a plaintext codec is an explicit choice, and the file still p
   const { dir, cleanup } = tempDir();
   const credentialsPath = join(dir, 'credentials.json');
   const h = new AppHost({ dbPath: join(dir, 'state.sqlite'), credentialsPath, secretsCodec: plaintextCodec });
-  await h.dispatch(IPC_CHANNELS.credentialSet, { ref: 'dev', secret: 'sk-dev' });
+  await h.dispatch(IPC_CHANNELS.credentialSet, { ref: 'dev', secret: 'sk-dev', confirm: true });
   h.close();
   const parsed = JSON.parse(readFileSync(credentialsPath, 'utf8')) as CredentialsFile;
   assert.deepEqual(parsed, { version: 1, entries: { dev: 'sk-dev' } });
@@ -240,7 +240,7 @@ test('credentials: removing the last provider using a key releases it from disk'
   const credentialsPath = join(dir, 'credentials.json');
   const h = new AppHost({ dbPath: join(dir, 'state.sqlite'), credentialsPath, secretsCodec: plaintextCodec });
 
-  await h.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-orphan' });
+  await h.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-orphan', confirm: true });
   const added = await h.dispatch(IPC_CHANNELS.providerAdd, {
     label: 'OpenAI', protocol: 'openai-chat', baseUrl: 'https://api.openai.com/v1', credentialRef: 'default',
   }) as { providerId: string };
@@ -264,7 +264,7 @@ test('credentials: one secret cannot be attached to two providers', async () => 
   const { dir, cleanup } = tempDir();
   const credentialsPath = join(dir, 'credentials.json');
   const h = new AppHost({ dbPath: join(dir, 'state.sqlite'), credentialsPath, secretsCodec: plaintextCodec });
-  await h.dispatch(IPC_CHANNELS.credentialSet, { ref: 'key-a', secret: 'sk-a' });
+  await h.dispatch(IPC_CHANNELS.credentialSet, { ref: 'key-a', secret: 'sk-a', confirm: true });
   await h.dispatch(IPC_CHANNELS.providerAdd, {
     label: 'A', protocol: 'openai-chat', baseUrl: 'https://a.example.com/v1', credentialRef: 'key-a',
   });
@@ -284,7 +284,7 @@ test('credentials: ambiguous legacy shared refs are detached on restore', async 
   const dbPath = join(dir, 'state.sqlite');
   const credentialsPath = join(dir, 'credentials.json');
   const first = new AppHost({ dbPath, credentialsPath, secretsCodec: plaintextCodec });
-  await first.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-ambiguous' });
+  await first.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-ambiguous', confirm: true });
   const a = await first.dispatch(IPC_CHANNELS.providerAdd, {
     label: 'A', protocol: 'openai-chat', baseUrl: 'https://a.example.com/v1', credentialRef: 'default',
   }) as { providerId: string };

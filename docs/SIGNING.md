@@ -166,7 +166,7 @@ the signature names the Foundation, and every release needs a human approval.
 ## Verifying a Windows signature
 
 ```powershell
-Get-AuthenticodeSignature "release\Looma Desk-0.5.5-x64.exe" |
+Get-AuthenticodeSignature "release\Looma Desk-<version>-x64.exe" |
   Format-List Status, StatusMessage, SignerCertificate
 ```
 
@@ -193,12 +193,84 @@ Meanwhile, **publish the hash regardless**. Every release from
 check bytes independently of any signature:
 
 ```powershell
-Get-FileHash "Looma Desk-0.5.5-x64.exe" -Algorithm SHA256
+Get-FileHash "Looma Desk-<version>-x64.exe" -Algorithm SHA256
 ```
 
-On GitHub the attachment is served as `Looma.Desk-0.5.5-x64.exe` (GitHub replaces
-spaces with dots), so hash the downloaded dotted name; `SHA256SUMS.txt` keeps the
-local name but lists the same bytes.
+On GitHub the attachment is served with dots instead of spaces
+(`Looma.Desk-<version>-x64.exe`), so hash the downloaded dotted name;
+`SHA256SUMS.txt` keeps the local name but lists the same bytes.
+
+## Signing `SHA256SUMS.txt` (offline Ed25519)
+
+`SHA256SUMS.txt` ships beside the installer it describes, so by itself it only
+proves a download matches whatever the release page said — whoever can replace
+the installer on a release can replace the sums too. The in-client updater
+therefore supports a detached Ed25519 signature over the exact bytes of
+`SHA256SUMS.txt`, published as `SHA256SUMS.txt.sig` (base64, one line) and
+verified against a public key pinned in the app
+(`UPDATE_CHECKSUM_PUBLIC_KEY_PEM` in `src/host/update-signature.ts`) **before**
+any installer byte is downloaded:
+
+- A release that publishes `SHA256SUMS.txt.sig` **must** verify. A bad or
+  malformed signature — or a signature a build cannot check because no public
+  key is pinned in it yet — refuses the download. There is no silent downgrade
+  from signed to unsigned.
+- A release with no signature file keeps hash-only verification, and the
+  update card says so: 未签名校验和 / "Unsigned checksums".
+
+This is independent of Authenticode signing above: it needs no certificate,
+no CA and no CI secret, because the key is held offline by the maintainer.
+It proves the checksum file came from the key holder; it does not make
+SmartScreen go away.
+
+### One-time setup: generate the key pair and pin the public key
+
+Generate the pair somewhere **outside** this repository (a private key must
+never be committed, and `scripts/sign-checksums.mjs` refuses to read one from
+inside the tree):
+
+```bash
+mkdir -p ~/looma-signing && cd ~/looma-signing
+openssl genpkey -algorithm ed25519 -out looma-checksum-private.pem
+openssl pkey -in looma-checksum-private.pem -pubout -out looma-checksum-public.pem
+chmod 600 looma-checksum-private.pem   # keep an offline backup; losing it means rotating (below)
+cat looma-checksum-public.pem
+```
+
+Paste the public key PEM into `UPDATE_CHECKSUM_PUBLIC_KEY_PEM` in
+`src/host/update-signature.ts` (replacing `null`) and ship that in a release
+**before** the first signed release: a build without the pinned key refuses a
+signed release rather than trusting it unverified, so the order matters.
+Users on the last unsigned-checksum build update once on hash alone, and
+every build after that enforces the signature.
+
+### Per release: sign and publish
+
+After `SHA256SUMS.txt` is final (after any Authenticode signing, since that
+changes the installer bytes and therefore the sums):
+
+```bash
+node scripts/sign-checksums.mjs --key ~/looma-signing/looma-checksum-private.pem
+# or: LOOMA_CHECKSUM_PRIVATE_KEY=~/looma-signing/looma-checksum-private.pem node scripts/sign-checksums.mjs
+node scripts/sign-checksums.mjs --verify --pubkey ~/looma-signing/looma-checksum-public.pem
+```
+
+Upload `release/SHA256SUMS.txt.sig` as a release asset beside
+`SHA256SUMS.txt`. That is the whole release-process change; no workflow
+secret is involved because signing happens offline. If signing ever moves
+into CI, the private key becomes a repository secret and this section's
+threat model changes — decide that deliberately, not by convenience.
+
+### Rotation and compromise
+
+To rotate: generate a new pair, pin the new public key, ship one release
+signed with the **old** key (so installed builds accept it), then sign
+subsequent releases with the new key. If the private key leaks, anyone
+holding it can sign a malicious checksum file for every installed build that
+pins the matching public key; rotate immediately and treat the pinned key as
+burned — there is no revocation channel to already-installed builds beyond
+shipping them an update they will accept, which is why the offline backup
+and the `chmod 600` matter.
 
 ## Build the installer from an ASCII-only path
 
@@ -274,7 +346,7 @@ AppImage and deb do not require a signature to run. If you want one, sign the
 AppImage and publish the detached signature next to it:
 
 ```bash
-gpg --detach-sign --armor "release/Looma Desk-0.5.5-x86_64.AppImage"
+gpg --detach-sign --armor "release/Looma Desk-<version>-x86_64.AppImage"
 ```
 
 ## Recommended practices
@@ -290,11 +362,47 @@ gpg --detach-sign --armor "release/Looma Desk-0.5.5-x86_64.AppImage"
 6. **Rotate on compromise.** If a key leaks, revoke it with the provider before
    publishing anything else.
 
+## Release checklist — signature status is a checked item, not an assumption
+
+Every release, before announcing it:
+
+1. `pnpm run verify` green on the tagged commit (includes the coverage
+   thresholds and the looma-node packaging dry run).
+2. Release workflow green; the five assets (NSIS, zip, portable,
+   `SHA256SUMS.txt`, `sbom.cdx.json`) attached to the GitHub Release.
+3. **Signature status checked and stated honestly.** Read the workflow's
+   `Verify code signature` step output (`node scripts/verify-signature.mjs
+   --github-output --require-when-configured`) and confirm the release notes
+   match reality:
+   - If a signing route is configured (`SIGNPATH_ORGANIZATION_ID` variable or
+     `WIN_CSC_LINK`/`WIN_CSC_KEY_PASSWORD` secrets), both executables must
+     report `Valid` — the step fails the release otherwise. Spot-check one
+     downloaded asset with `Get-AuthenticodeSignature` and confirm the signer
+     is the expected publisher.
+   - If no route is configured, the step records `unsigned` and the release
+     notes must say the build is unsigned and point at `SHA256SUMS.txt`.
+     Never describe an unsigned build as signed, and never drop the
+     `SHA256SUMS.txt` asset because a signature exists.
+4. Download one asset from the published release and check its SHA-256
+   against the attached `SHA256SUMS.txt` (hash the dotted GitHub name).
+5. In-client update path: from the previous version, check → download →
+   verify → install reaches the new version, or the failure is recorded in
+   `VERIFICATION.md` as unverified rather than assumed working.
+
 ## What this project does today
+
+As of 0.7.5 (2026-12-27): **every published release is unsigned.** The
+SignPath material is prepared in-repo (`.signpath/artifact-configuration.xml`,
+workflow steps gated on `SIGNPATH_ORGANIZATION_ID`, README code-signing
+policy) but the SignPath Foundation application has not been submitted or
+approved, and no `WIN_CSC_LINK`/`WIN_CSC_KEY_PASSWORD` secrets are configured,
+so the signing steps skip and the workflow records `unsigned`. Turning
+signing on is the application + variable/secret setup in Route 1 above; no
+code change is needed.
 
 | Platform | State |
 |---|---|
-| Windows | NSIS, zip and portable all build; **unsigned**. Signing hooks documented above, none active |
+| Windows | NSIS, zip and portable all build and publish; **unsigned** (all releases through 0.7.5). SignPath route prepared, not active |
 | macOS | DMG target configured; signing and notarisation require your Apple credentials |
 | Linux | AppImage target configured; no signature |
 

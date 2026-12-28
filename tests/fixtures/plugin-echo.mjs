@@ -64,6 +64,8 @@ process.stdin.on('end', () => {
         body: JSON.stringify({
           secret: process.env.LOOMA_TEST_SECRET ?? null,
           api: process.env.LOOMA_PLUGIN_PROTOCOL ?? null,
+          cwd: process.cwd(),
+          tmpdir: process.env.TMPDIR ?? process.env.TEMP ?? null,
           hasPath: typeof process.env.PATH === 'string' || typeof process.env.Path === 'string',
         }),
       });
