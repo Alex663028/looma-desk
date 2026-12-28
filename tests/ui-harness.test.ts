@@ -335,3 +335,14 @@ test('chat style: user bubbles right, agent full-width, welcome cards, round sen
   assert.match(list, /groups\.searchPlaceholder/);
   assert.match(list, /conv-rows__head/);
 });
+
+// --- conversation width: inspector must not squeeze the chat (2026-12-28) ---
+test('conversation pane: inspector closed by default, wide content column', async () => {
+  const { readFileSync } = await import('node:fs');
+  const app = readFileSync(new URL('../src/renderer/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /useState\(false\);/);
+  assert.match(app, /setInspectorOpen\(next !== 'conversations'\)/);
+  const css = readFileSync(new URL('../src/renderer/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.card--conversation \.timeline \{\s+width: 100%; max-width: 1040px;/);
+  assert.match(css, /\.panel__detail--conversation \.composer \{\s+flex-shrink: 0; width: 100%; max-width: 1040px;/);
+});

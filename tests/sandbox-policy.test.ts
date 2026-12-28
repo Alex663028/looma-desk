@@ -38,6 +38,17 @@ test('sandbox policy: enabled by default', () => {
   assert.equal(policy.notice, null);
 });
 
+test('sandbox policy: Windows defaults to no-sandbox, force-on still wins', () => {
+  const win = resolveSandboxPolicy({ platform: 'win32' });
+  assert.equal(win.enabled, false);
+  assert.equal(win.source, 'platform-default');
+  assert.match(win.notice ?? '', /LOOMA_RENDERER_SANDBOX=1/);
+  assert.equal(resolveSandboxPolicy({ platform: 'win32', rendererSandbox: '1' }).enabled, true);
+  assert.equal(resolveSandboxPolicy({ platform: 'win32', legacySandbox: '1' }).enabled, true);
+  assert.equal(resolveSandboxPolicy({ platform: 'linux' }).enabled, true);
+  assert.equal(resolveSandboxPolicy({ platform: 'darwin' }).enabled, true);
+});
+
 test('sandbox policy: explicit opt-out is the only environment mechanism', () => {
   const policy = resolveSandboxPolicy({ rendererSandbox: '0', legacySandbox: '1' });
   assert.equal(policy.enabled, false);

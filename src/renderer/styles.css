@@ -778,10 +778,10 @@ button.statusbar__item {
 }
 .card--conversation .timeline-wrap,
 .card--conversation .timeline {
-  width: 100%; max-width: 860px; margin-inline: auto;
+  width: 100%; max-width: 1040px; margin-inline: auto;
 }
 .panel__detail--conversation .composer {
-  flex-shrink: 0; width: 100%; max-width: 860px; margin-inline: auto;
+  flex-shrink: 0; width: 100%; max-width: 1040px; margin-inline: auto;
 }
 @media (max-width: 1080px) {
   .panel--conversation { grid-template-rows: minmax(0, 38%) minmax(0, 1fr); }

@@ -76,7 +76,10 @@ export function App(): React.ReactElement {
   const menuButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const [toasts, setToasts] = React.useState<Toast[]>([]);
   const [railCollapsed, setRailCollapsed] = React.useState(false);
-  const [inspectorOpen, setInspectorOpen] = React.useState(true);
+  // Conversations get the full width (like ZCode / Muse): the inspector starts
+  // closed there and open on other panes. Switching panes resets it; the
+  // toggle still works within a pane.
+  const [inspectorOpen, setInspectorOpen] = React.useState(false);
   const [theme, setTheme] = React.useState<ThemePreference>(() =>
     readStoredPreference(browserStorage()),
   );
@@ -175,6 +178,7 @@ export function App(): React.ReactElement {
     if (loads === null) return;
     paneRef.current = next;
     setPane(next);
+    setInspectorOpen(next !== 'conversations');
     setOpenPanes((open) => (open.includes(next) ? open : [...open, next]));
     for (const load of loads) {
       if (load === 'runtime') void store.loadRuntime();

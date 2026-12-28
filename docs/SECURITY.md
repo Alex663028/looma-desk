@@ -243,8 +243,12 @@ rejection. Two properties are deliberate:
 
 ## Renderer sandbox
 
-The renderer runs Chromium's sandbox **on by default**, and only steps off it when
-there is a reason to:
+The renderer runs Chromium's sandbox **on by default except on Windows**. On
+Windows it defaults off (`--no-sandbox`): real machines there exit before any
+window or log appears when the sandbox cannot initialise, so the crash-signature
+fallback below never fires and the desktop shortcut does nothing (observed
+2026-12-28). `LOOMA_RENDERER_SANDBOX=1` forces it on. Elsewhere it only steps
+off when there is a reason to:
 
 - **Why not always off:** a machine where the sandbox cannot initialise costs one
   failed launch, not every launch. The old default (always `--no-sandbox`,

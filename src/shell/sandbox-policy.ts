@@ -1,7 +1,11 @@
 // Pure renderer-sandbox policy. Kept separate from Electron so the security
 // decisions can be tested without launching Chromium.
 //
-// The sandbox is on by default. The application-level opt-out is
+// The sandbox is on by default except on Windows, where Chromium's sandbox
+// fails to initialise on real machines often enough (process exits before any
+// window or log, so the crash-signature fallback never fires) that the desktop
+// shortcut simply does nothing. Windows therefore defaults to --no-sandbox;
+// LOOMA_RENDERER_SANDBOX=1 forces it on there. The application-level opt-out is
 // LOOMA_RENDERER_SANDBOX=0; LOOMA_RENDERER_SANDBOX=1 and the legacy
 // LOOMA_SANDBOX=1 explicitly force it on. A dedicated marker left by a proven
 // startup sandbox failure turns it off on later launches, with a visible notice.
@@ -31,6 +35,7 @@ export type SandboxPolicySource =
   | 'forced-off'
   | 'forced-on'
   | 'legacy-force-on'
+  | 'platform-default'
   | 'marker';
 
 export interface SandboxPolicy {
@@ -59,6 +64,8 @@ export interface SandboxPolicyInput {
   markerText?: string | null;
   /** Injected for tests; defaults to the real clock. */
   clock?: () => number;
+  /** Injected for tests; defaults to the host platform. */
+  platform?: string;
 }
 
 /**
@@ -128,6 +135,18 @@ export function resolveSandboxPolicy(input: SandboxPolicyInput): SandboxPolicy {
   }
   if (input.legacySandbox === '1') {
     return { enabled: true, source: 'legacy-force-on', reason: null, notice: null, stampMarker: false };
+  }
+
+  if ((input.platform ?? process.platform) === 'win32') {
+    return {
+      enabled: false,
+      source: 'platform-default',
+      reason: 'Windows default: Chromium sandbox startup failures leave no window',
+      notice: 'The renderer sandbox is off by default on Windows because Chromium '
+        + 'sandbox startup failures there exit before any window appears. Set '
+        + 'LOOMA_RENDERER_SANDBOX=1 to force it on.',
+      stampMarker: false,
+    };
   }
 
   const markerReason = sandboxMarkerReason(input.markerText);
@@ -265,6 +284,7 @@ export interface StartupSandboxInput {
    */
   stamp: (reason: string) => boolean;
   clock?: () => number;
+  platform?: string;
 }
 
 export interface StartupSandboxDecision {
@@ -300,6 +320,7 @@ export function resolveStartupSandbox(input: StartupSandboxInput): StartupSandbo
   const resolved = resolveSandboxPolicy({
     markerText: input.markerText,
     clock: input.clock ?? Date.now,
+    platform: input.platform,
   });
 
   // A marker from an older build has no date. Honouring it once is right; honouring it

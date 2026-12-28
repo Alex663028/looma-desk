@@ -22,7 +22,9 @@ by elimination:
 | a 10-line minimal Electron app | exit `0x80000003` (not our code) |
 | notepad.exe / mspaint.exe | start normally (the desktop is fine) |
 
-**What the app does about it:** the sandbox is on by default, and only the observed
+**What the app does about it:** on Windows the renderer sandbox is off by
+default (force it with `LOOMA_RENDERER_SANDBOX=1`); elsewhere it is on by
+default, and only the observed
 pre-paint `STATUS_BREAKPOINT` signature retires it — once, with a marker written to
 the data folder, so later launches stay unsandboxed until the marker is removed or
 `LOOMA_RENDERER_SANDBOX=1` forces it back on. A generic crash never triggers the
