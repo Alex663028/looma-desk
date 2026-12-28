@@ -11,27 +11,33 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { verifyLoomaNode } from '../scripts/verify-looma-node.mjs';
+import { COVERAGE_ARGS } from '../scripts/run-coverage.mjs';
 
 const root = join(import.meta.dirname, '..');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
   scripts: Record<string, string>;
 };
 
-function coverageFlags(script: string): string[] {
-  return [...script.matchAll(/--test-coverage-[a-z]+(?:=[^\s"]+)?/g)].map((m) => m[0]).sort();
-}
-
 test('verify enforces the same coverage thresholds as test:coverage', () => {
-  const declared = coverageFlags(pkg.scripts['test:coverage']);
-  assert.ok(declared.includes('--test-coverage-lines=85'), 'line threshold declared');
-  assert.ok(declared.includes('--test-coverage-branches=75'), 'branch threshold declared');
-  assert.ok(declared.includes('--test-coverage-functions=80'), 'function threshold declared');
-  assert.deepEqual(
-    coverageFlags(pkg.scripts.verify),
-    declared,
-    'verify runs the suite once, with the declared thresholds — no second run, no drift',
-  );
-  assert.match(pkg.scripts.verify, /--experimental-test-coverage/);
+  // Thresholds live in scripts/run-coverage.mjs (the wrapper that also
+  // absorbs the empty-coverage-file race); every entry point must route
+  // through it so the gate cannot drift between scripts.
+  assert.ok(COVERAGE_ARGS.includes('--test-coverage-lines=85'), 'line threshold declared');
+  assert.ok(COVERAGE_ARGS.includes('--test-coverage-branches=75'), 'branch threshold declared');
+  assert.ok(COVERAGE_ARGS.includes('--test-coverage-functions=80'), 'function threshold declared');
+  assert.ok(COVERAGE_ARGS.includes('--experimental-test-coverage'));
+  for (const name of ['test:coverage', 'verify:coverage', 'verify']) {
+    assert.match(
+      pkg.scripts[name],
+      /scripts\/run-coverage\.mjs/,
+      `${name} runs the suite through the coverage wrapper`,
+    );
+    assert.doesNotMatch(
+      pkg.scripts[name],
+      /--experimental-test-coverage/,
+      `${name} does not inline coverage flags around the wrapper`,
+    );
+  }
 });
 
 test('verify includes the looma-node packaging dry run', () => {

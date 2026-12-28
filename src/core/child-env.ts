@@ -27,10 +27,30 @@ const LAUNCH_HIJACKING = new Set([
   'PATH', 'COMSPEC', 'NODE_OPTIONS', 'LD_PRELOAD', 'LD_LIBRARY_PATH',
   'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'PYTHONSTARTUP', 'PYTHONPATH',
   'RUBYOPT', 'PERL5OPT', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS',
+  // Directs V8 coverage output to a chosen directory; a manifest has no
+  // business writing into the host's coverage collection (see below).
+  'NODE_V8_COVERAGE',
 ]);
 
 export function isLaunchHijackingName(name: string): boolean {
   return LAUNCH_HIJACKING.has(name.toUpperCase());
+}
+
+/**
+ * Remove NODE_V8_COVERAGE (any case spelling) from an environment about to
+ * be handed to an external child. When the host itself runs under Node's
+ * test-coverage collection, that variable points at the runner's coverage
+ * directory; a child that inherits it writes its own coverage file there,
+ * and a child killed mid-write — the normal end of an MCP/plugin session,
+ * hardest on Windows — leaves an empty file that fails the whole coverage
+ * run despite every test passing (Release #16). External children are not
+ * part of this codebase's coverage, so they never need the variable.
+ */
+export function stripCoverageEnv<T extends Record<string, string | undefined>>(env: T): T {
+  for (const name of Object.keys(env)) {
+    if (name.toUpperCase() === 'NODE_V8_COVERAGE') delete env[name];
+  }
+  return env;
 }
 
 /** Inherited environment minus secret-shaped names, with explicit entries applied. */
@@ -48,5 +68,6 @@ export function childEnvironment(
     if (value === undefined) delete env[name];
     else env[name] = value;
   }
-  return env;
+  // Even an explicit entry does not pass: see stripCoverageEnv.
+  return stripCoverageEnv(env);
 }

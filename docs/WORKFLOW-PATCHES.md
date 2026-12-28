@@ -39,13 +39,22 @@ with:
 
 Notes:
 
-- `test:coverage` runs the same suite once with
-  `--experimental-test-coverage` and the 85/75/80 thresholds declared in
-  `package.json`; measured locally at 94.95% lines / 84.49% branches /
-  91.68% functions (Linux, src excluding renderer), so the margin is wide.
-  The Windows runner executes the Windows-only cases Linux skips, which
-  moves the numbers slightly; if the first run lands under a threshold,
-  that is a real signal to record, not a reason to lower the bar silently.
+- `test:coverage` runs the same suite once through
+  `scripts/run-coverage.mjs`, which passes `--experimental-test-coverage`
+  and the 85/75/80 thresholds (declared in that script, pinned by
+  `tests/verify-chain.test.ts`); measured locally at 94.95% lines / 84.49%
+  branches / 91.68% functions (Linux, src excluding renderer), so the
+  margin is wide. The Windows runner executes the Windows-only cases Linux
+  skips, which moves the numbers slightly; if the first run lands under a
+  threshold, that is a real signal to record, not a reason to lower the bar
+  silently.
+- The wrapper also absorbs a known Node/Windows race (Release #16): a
+  grandchild the suite kills can leave an empty `NODE_V8_COVERAGE` file and
+  Node fails the run with every test passing. Product code strips that
+  variable from external-child environments, and the wrapper retries once
+  only on that exact signature (zero failures + empty-coverage complaint);
+  threshold misses and real failures never retry. This is not a silent
+  skip — the retry is announced in the log and a second failure propagates.
 - The cross-platform job intentionally does not run the suite; leave it as
   is.
 - After applying, the comment at the top of `ci.yml` ("mirrors

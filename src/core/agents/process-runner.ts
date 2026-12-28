@@ -6,6 +6,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { resolveCommand } from './binary-locator.ts';
 import { isSafeArgument } from './catalog.ts';
+import { stripCoverageEnv } from '../child-env.ts';
 import { t } from '../i18n.ts';
 
 export interface CommandResult {
@@ -116,7 +117,9 @@ export class ProcessRunner implements CommandRunner {
       for (const key of matches) delete merged[key];
       if (value !== undefined) merged[name] = value;
     }
-    const childEnv = normalizePathKey(merged, env ? envValue(env, 'PATH') : undefined);
+    const childEnv = stripCoverageEnv(
+      normalizePathKey(merged, env ? envValue(env, 'PATH') : undefined),
+    );
     const executable = this.resolve(command, childEnv);
     // Windows cannot spawn a .cmd/.bat shim directly: execFile of one fails with
     // EINVAL. It goes through cmd.exe instead, which is what typing the name in a
