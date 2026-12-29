@@ -89,10 +89,13 @@ portable:
   artifactName: ${productName}-${version}-portable.${ext}
 
 nsis:
-  # One-click install: double-click the installer, it installs for the current user
-  # without admin elevation and launches the app. perMachine must stay false and no
-  # install-directory page is offered when oneClick is on.
-  oneClick: true
+  # Assisted install: the wizard offers an install-directory page so the user can
+  # choose which drive the app lives on. perMachine stays false (per-user, no admin
+  # elevation); the directory page defaults to the previous install location on
+  # upgrade (NSIS reads it from the registry), and user data lives in %APPDATA%
+  # regardless of install directory, so moving drives never moves/loses data.
+  oneClick: false
+  allowToChangeInstallationDirectory: true
   perMachine: false
   # No differential update blockmap: the app does not use electron-updater, and the
   # stray *.blockmap file is not part of SHA256SUMS.txt or the GitHub Release.

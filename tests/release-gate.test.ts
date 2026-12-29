@@ -155,7 +155,7 @@ test('release scripts: preflight accepts a clean tagged checkout and rejects dri
 test('release scripts: distributable absence is optional locally and required in a release', () => {
   const { dir, cleanup } = sandbox();
   try {
-    copyScripts(dir, ['verify-desktop-bundle.mjs', 'zip-entries.mjs']);
+    copyScripts(dir, ['verify-desktop-bundle.mjs', 'zip-entries.mjs', 'verify-fuses.mjs']);
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ version }));
     const script = join(dir, 'scripts', 'verify-desktop-bundle.mjs');
     let result = spawnSync(process.execPath, [script], { encoding: 'utf8' });
@@ -222,7 +222,7 @@ test('release scripts: checksum writer and verifier agree, reject stale versions
 test('release scripts: corrupt asar and contaminated zip cannot pass the bundle gate', () => {
   const { dir, cleanup } = sandbox();
   try {
-    copyScripts(dir, ['verify-desktop-bundle.mjs', 'zip-entries.mjs']);
+    copyScripts(dir, ['verify-desktop-bundle.mjs', 'zip-entries.mjs', 'verify-fuses.mjs']);
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ version }));
     const main = join(dir, 'dist', 'electron');
     const renderer = join(dir, 'dist', 'renderer');

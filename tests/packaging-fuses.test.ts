@@ -23,3 +23,23 @@ test('children never inherit ELECTRON_RUN_AS_NODE, even explicitly', () => {
   assert.equal(env['ELECTRON_RUN_AS_NODE'], undefined);
   assert.equal(isLaunchHijackingName('electron_run_as_node'), true);
 });
+
+test('installer offers an install-directory page (choose drive)', () => {
+  const yml = readFileSync(join(root, 'electron-builder.yml'), 'utf8');
+  assert.match(yml, /^\s+oneClick: false$/m);
+  assert.match(yml, /^\s+allowToChangeInstallationDirectory: true$/m);
+  assert.match(yml, /^\s+deleteAppDataOnUninstall: false$/m);
+});
+
+test('fuse wire parser reads shipped bytes, not config intent', async () => {
+  const { readFuseWire, FUSE_SENTINEL } = await import('../scripts/verify-fuses.mjs');
+  const buf = Buffer.concat([
+    Buffer.from('MZ....'), Buffer.from(FUSE_SENTINEL),
+    Buffer.from([1, 8]), Buffer.from('00000011'),
+  ]);
+  const parsed = readFuseWire(buf);
+  assert.ok(parsed);
+  assert.equal(parsed.wire.RunAsNode, '0');
+  assert.equal(parsed.wire.EnableNodeOptionsEnvironmentVariable, '0');
+  assert.equal(readFuseWire(Buffer.from('no sentinel')), null);
+});

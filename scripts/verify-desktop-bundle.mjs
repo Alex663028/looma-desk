@@ -8,6 +8,7 @@ import { readFileSync, existsSync, statSync, mkdirSync, readdirSync } from 'node
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { checkFuses } from './verify-fuses.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const require_ = createRequire(join(root, 'package.json'));
@@ -92,6 +93,13 @@ if (!existsSync(packagedDir) && !requirePackagedTree) {
   check('app.asar exists', existsSync(asar),
     existsSync(asar) ? `${Math.round(statSync(asar).size / 1024)} KB` : '');
   check('renderer shipped beside the asar', existsSync(packagedRenderer));
+  // Evidence, not intent: read the fuse wire out of the shipped exe. A build
+  // where RunAsNode stayed on would exit silently on machines with
+  // ELECTRON_RUN_AS_NODE set, however correct electron-builder.yml looks.
+  if (existsSync(exe)) {
+    const fuses = checkFuses(exe);
+    check('packaged exe fuses disable RunAsNode/NODE_OPTIONS/inspect', fuses.ok, fuses.detail);
+  }
 
   // A run performed inside win-unpacked leaves the Chromium profile and the startup
   // log behind, and electron-builder zips the directory as it finds it. The published

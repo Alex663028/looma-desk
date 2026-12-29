@@ -35,6 +35,16 @@ const result = await build({
   logLevel: 'warning',
   // Keep `pg`-style optional requires from failing the build.
   logOverride: { 'unsupported-dynamic-import': 'silent' },
+  // First bytes of the bundle: leave a launch trace in %TEMP% before any import
+  // runs, so "double-click did nothing" is distinguishable from "main never
+  // ran". Presence flags only, never values.
+  banner: { js: [
+    "try{var fs=require('node:fs'),os=require('node:os'),path=require('node:path');",
+    "fs.appendFileSync(path.join(os.tmpdir(),'looma-desk-launch.log'),",
+    "new Date().toISOString()+' main bundle entered argv='+process.argv.slice(1).join(' ')",
+    "+' ELECTRON_RUN_AS_NODE='+(process.env.ELECTRON_RUN_AS_NODE?'set':'unset')",
+    "+' NODE_EXTRA_CA_CERTS='+(process.env.NODE_EXTRA_CA_CERTS?'set':'unset')+'\\n')}catch(e){}",
+  ].join('') },
 });
 
 if (result.errors.length > 0) {
