@@ -886,3 +886,63 @@ button.statusbar__item {
 }
 .conv-row { border-bottom: 0; border-radius: var(--radius-lg); padding: var(--space-3); }
 .conv-row.row--active { box-shadow: none; }
+
+/* ==== 0.8 shell: one sidebar like ZCode / DSH / WorkBuddy ==================
+   A single 264px sidebar carries brand, labelled nav, the contextual list
+   (conversations with create+search, or the pane's items) and the foot
+   toggles. No icon rail + context column + in-pane list triple stack.
+   Selection is a neutral wash; the accent is reserved for icons and dots. */
+.app { grid-template-columns: var(--rail-width) minmax(0, 1fr); }
+.app--rail { grid-template-columns: var(--rail-width-collapsed) minmax(0, 1fr); }
+.app--inspector { grid-template-columns: var(--rail-width) minmax(0, 1fr) var(--inspector-width); }
+.app--rail.app--inspector { grid-template-columns: var(--rail-width-collapsed) minmax(0, 1fr) var(--inspector-width); }
+@media (max-width: 1080px) {
+  .app--inspector { grid-template-columns: var(--rail-width) minmax(0, 1fr); }
+}
+.rail {
+  align-items: stretch; gap: var(--space-1);
+  padding: var(--space-3) var(--space-3) var(--space-2);
+  background: var(--bg-inset); min-height: 0;
+}
+.rail__brand { justify-content: flex-start; padding: var(--space-1) var(--space-2) var(--space-3); min-height: 0; }
+.rail__name, .rail__group, .rail__label, .rail__count { display: revert; }
+.rail__group { padding: var(--space-4) var(--space-3) var(--space-1); }
+.rail__nav { flex-shrink: 0; }
+.rail__item { justify-content: flex-start; padding: var(--space-1) var(--space-3); border-radius: var(--radius-md); }
+.rail__item--on { background: var(--bg-active); box-shadow: none; }
+.rail__item--on::before { display: none; }
+.rail__alert { position: static; margin-left: auto; }
+.app--rail .rail { align-items: center; padding-left: var(--space-1); padding-right: var(--space-1); }
+.app--rail .rail__name, .app--rail .rail__group, .app--rail .rail__label, .app--rail .rail__count { display: none; }
+.app--rail .rail__item { justify-content: center; padding-left: 0; padding-right: 0; }
+.app--rail .rail__alert { position: absolute; top: 2px; right: 2px; margin-left: 0; }
+.rail__context {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+  margin-top: var(--space-4); border-top: var(--hairline) solid var(--border-weak);
+}
+.rail__context .sidebar__head { min-height: 0; padding: var(--space-3) var(--space-3) var(--space-1); border-bottom: 0; }
+.rail__context .sidebar__list { padding: var(--space-1) 0; }
+.rail__convlist { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-1) 0; }
+.rail__convlist .card { background: transparent; border: 0; box-shadow: none; border-radius: 0; }
+.rail__convlist .card__head { display: none; }
+.rail__convlist .card__body { padding: var(--space-1) 0; }
+.rail__foot { margin-top: 0; padding-top: var(--space-2); border-top: var(--hairline) solid var(--border-weak); }
+.rail__toggles { display: flex; gap: var(--space-2); padding: var(--space-1) var(--space-2); flex-wrap: wrap; }
+.sidebar__item { border-radius: var(--radius-md); }
+.sidebar__item--on { background: var(--bg-active); }
+.conv-row { border-radius: var(--radius-md); }
+.conv-row.row--active { background: var(--bg-active); }
+
+/* header: slim pill tabs, quiet meta */
+.main__head { background: var(--bg-canvas); padding: var(--space-2) var(--space-5); }
+.tabbar { align-items: center; }
+.tab { border: 0; border-radius: var(--radius-full); }
+.tab--on { background: var(--bg-active); border-color: transparent; box-shadow: none; }
+.tab__main { padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4); font-size: var(--text-sm); }
+.main__body { padding: var(--space-6); }
+.card { border-radius: var(--radius-lg); box-shadow: none; border-color: var(--border-weak); }
+.statusbar { height: 24px; background: var(--bg-inset); border-top-color: var(--border-weak); }
+
+/* conversation detail is the whole pane now that the list lives in the sidebar */
+.panel--conversation-solo { grid-template-columns: minmax(0, 1fr); }
+.panel--conversation-solo .panel__detail--conversation { padding: var(--space-4) var(--space-6) var(--space-5); }

@@ -7,6 +7,7 @@ import { resolveInvoker } from './bridge/http-invoker.ts';
 import { RosterPanel } from './panels/RosterPanel.tsx';
 import { AgentsStorePanel } from './panels/AgentsStorePanel.tsx';
 import { GroupPanel } from './panels/GroupPanel.tsx';
+import { GroupListCard } from './panels/group/GroupListCard.tsx';
 import { SkillsPanel } from './panels/SkillsPanel.tsx';
 import { MemoryPanel } from './panels/MemoryPanel.tsx';
 import { McpPanel } from './panels/McpPanel.tsx';
@@ -512,6 +513,47 @@ export function App(): React.ReactElement {
             </React.Fragment>
           ))}
         </nav>
+        {!railCollapsed && (
+          <div className="rail__context" aria-label={currentLabel}>
+            <div className="sidebar__head">
+              <span className="sidebar__title">{currentLabel}</span>
+              <span className="sidebar__count mono">{sidebarItems.length}</span>
+            </div>
+            {pane === 'conversations' ? (
+              <div className="rail__convlist">
+                <GroupListCard
+                  agents={state.agents}
+                  groups={state.groups}
+                  messagesByGroup={state.messagesByGroup}
+                  usageByGroup={state.usageByGroup}
+                  hardStops={state.hardStops}
+                  selectedGroupId={state.selectedGroupId}
+                  now={now}
+                  busy={state.roundBusy || state.busy}
+                  onSelect={(id) => { void store.selectGroup(id); }}
+                  onCreate={(t, ids) => { void store.createGroup(t, ids); }}
+                />
+              </div>
+            ) : (
+              <nav className="sidebar__list">
+                {sidebarItems.length === 0 && <p className="sidebar__empty">{t('app.sidebarEmpty')}</p>}
+                {sidebarItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`sidebar__item${item.active ? ' sidebar__item--on' : ''}`}
+                    onClick={item.onPick}
+                    title={item.label}
+                  >
+                    {item.dot && <span className={`sidebar__dot sidebar__dot--${item.dot}`} aria-hidden="true" />}
+                    <span className="sidebar__label">{item.label}</span>
+                    {item.sub && <span className="sidebar__sub">{item.sub}</span>}
+                  </button>
+                ))}
+              </nav>
+            )}
+          </div>
+        )}
         <div className="rail__foot">
           <button
             type="button"
@@ -522,6 +564,19 @@ export function App(): React.ReactElement {
             <RailIcon name="commands" />
             {!railCollapsed && <span className="rail__label">{t('app.commands')}</span>}
           </button>
+          {!railCollapsed && (
+            <div className="rail__toggles">
+              <div className="theme-toggle" role="group" aria-label={t('theme.group')}>
+                <button type="button" aria-pressed={theme === 'system'} onClick={() => setTheme('system')}>{t('theme.auto')}</button>
+                <button type="button" aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>{t('theme.dark')}</button>
+                <button type="button" aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>{t('theme.light')}</button>
+              </div>
+              <div className="theme-toggle" role="group" aria-label={t('settings.language')}>
+                <button type="button" aria-pressed={locale === 'zh'} onClick={() => switchLocale('zh')}>中文</button>
+                <button type="button" aria-pressed={locale === 'en'} onClick={() => switchLocale('en')}>EN</button>
+              </div>
+            </div>
+          )}
           <button
             type="button"
             className="rail__item"
@@ -533,31 +588,6 @@ export function App(): React.ReactElement {
           </button>
         </div>
       </aside>
-
-      {!railCollapsed && (
-        <aside className="sidebar" aria-label={currentLabel}>
-          <div className="sidebar__head">
-            <span className="sidebar__title">{currentLabel}</span>
-            <span className="sidebar__count mono">{sidebarItems.length}</span>
-          </div>
-          <nav className="sidebar__list">
-            {sidebarItems.length === 0 && <p className="sidebar__empty">{t('app.sidebarEmpty')}</p>}
-            {sidebarItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={`sidebar__item${item.active ? ' sidebar__item--on' : ''}`}
-                onClick={item.onPick}
-                title={item.label}
-              >
-                {item.dot && <span className={`sidebar__dot sidebar__dot--${item.dot}`} aria-hidden="true" />}
-                <span className="sidebar__label">{item.label}</span>
-                {item.sub && <span className="sidebar__sub">{item.sub}</span>}
-              </button>
-            ))}
-          </nav>
-        </aside>
-      )}
 
       <div className="main">
         <header className="main__head">
@@ -602,15 +632,6 @@ export function App(): React.ReactElement {
               {t(state.remoteEnabled ? 'app.remoteOn' : 'app.remoteOff')}
             </Badge>
             <span className="mono main__cost">{formatCost(state.usage.cost)}</span>
-            <div className="theme-toggle" role="group" aria-label={t('theme.group')}>
-              <button type="button" aria-pressed={theme === 'system'} onClick={() => setTheme('system')}>{t('theme.auto')}</button>
-              <button type="button" aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>{t('theme.dark')}</button>
-              <button type="button" aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>{t('theme.light')}</button>
-            </div>
-            <div className="theme-toggle" role="group" aria-label={t('settings.language')}>
-              <button type="button" aria-pressed={locale === 'zh'} onClick={() => switchLocale('zh')}>中文</button>
-              <button type="button" aria-pressed={locale === 'en'} onClick={() => switchLocale('en')}>EN</button>
-            </div>
             <Button variant="ghost" onClick={() => setInspectorOpen((v) => !v)}>
               {inspectorOpen ? t('app.hidePanel') : t('app.showPanel')}
             </Button>
@@ -706,6 +727,7 @@ export function App(): React.ReactElement {
               onUpdateBudget={(gid, patch) => store.updateBudget(gid, patch)}
               onCreate={(t, ids) => { void store.createGroup(t, ids); }}
               onUpdateGroup={(gid, patch) => store.updateGroup(gid, patch)}
+              hideList
             />
           ) : pane === 'models' ? (
             <ModelsPanel

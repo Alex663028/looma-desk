@@ -44,6 +44,7 @@ export function GroupPanel({
   onUpdateBudget,
   onCreate,
   onUpdateGroup,
+  hideList = false,
 }: {
   agents: Agent[];
   groups: Group[];
@@ -73,6 +74,8 @@ export function GroupPanel({
     contextWindow?: Group['contextWindow'];
     recentLimit?: number;
   }) => Promise<void>;
+  /** the app shell hosts the conversation list in its sidebar */
+  hideList?: boolean;
 }): React.ReactElement {
   // Drafts are per conversation too: switching groups while typing must not move
   // the unfinished message into another transcript.
@@ -292,7 +295,8 @@ export function GroupPanel({
   }
 
   return (
-    <div className="panel panel--split panel--conversation">
+    <div className={`panel panel--split panel--conversation${hideList ? ' panel--conversation-solo' : ''}`}>
+      {!hideList && (
       <div className="panel__list">
         <GroupListCard
           agents={agents}
@@ -307,6 +311,7 @@ export function GroupPanel({
           onCreate={onCreate}
         />
       </div>
+      )}
 
       <div className="panel__detail panel__detail--conversation">
         <Card

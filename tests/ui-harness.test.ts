@@ -365,3 +365,19 @@ test('titles single-line ellipsis, tabbar shrinks/scrolls, create form collapses
   assert.match(panel, /models\.unbound/);
   assert.doesNotMatch(panel, /bound\[0\]!\.displayName/);
 });
+
+// --- 0.8 single-sidebar shell (2026-12-29) ---
+test('shell: one sidebar hosts nav + contextual list, conversation list not duplicated', async () => {
+  const { readFileSync } = await import('node:fs');
+  const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+  const app = read('../src/renderer/App.tsx');
+  assert.doesNotMatch(app, /className="sidebar"/);
+  assert.match(app, /rail__context/);
+  assert.match(app, /<GroupListCard/);
+  assert.match(app, /hideList/);
+  const css = read('../src/renderer/styles.css');
+  assert.match(css, /\.app \{ grid-template-columns: var\(--rail-width\) minmax\(0, 1fr\); \}/);
+  assert.match(css, /\.panel--conversation-solo \{ grid-template-columns: minmax\(0, 1fr\); \}/);
+  const tokens = read('../src/renderer/tokens.css');
+  assert.match(tokens, /--rail-width: 264px;/);
+});
