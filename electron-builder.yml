@@ -50,6 +50,18 @@ extraFiles:
     to: "Start Looma Desk (compatibility).cmd"
 
 asar: true
+
+# A machine-wide ELECTRON_RUN_AS_NODE=1 (common on dev boxes) makes a
+# double-clicked exe run as plain Node and exit with no window. Flipping the
+# RunAsNode fuse off makes the packaged exe ignore that variable entirely.
+# Nothing in the app spawns itself as Node: plugins/MCP/agents run their
+# declared command (system node etc.), so this costs no functionality.
+# NODE_OPTIONS and --inspect are disabled for the same reason: inherited
+# developer-shell state must not change how the shipped app starts.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
 compression: normal
 
 # Publishing is done explicitly by .github/workflows/release.yml with exact file

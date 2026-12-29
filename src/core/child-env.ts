@@ -30,6 +30,9 @@ const LAUNCH_HIJACKING = new Set([
   // Directs V8 coverage output to a chosen directory; a manifest has no
   // business writing into the host's coverage collection (see below).
   'NODE_V8_COVERAGE',
+  // Turns any Electron binary the child launches into plain Node; a manifest
+  // has no business doing that, and an inherited copy breaks Electron CLIs.
+  'ELECTRON_RUN_AS_NODE',
 ]);
 
 export function isLaunchHijackingName(name: string): boolean {
@@ -48,7 +51,8 @@ export function isLaunchHijackingName(name: string): boolean {
  */
 export function stripCoverageEnv<T extends Record<string, string | undefined>>(env: T): T {
   for (const name of Object.keys(env)) {
-    if (name.toUpperCase() === 'NODE_V8_COVERAGE') delete env[name];
+    const upper = name.toUpperCase();
+    if (upper === 'NODE_V8_COVERAGE' || upper === 'ELECTRON_RUN_AS_NODE') delete env[name];
   }
   return env;
 }
