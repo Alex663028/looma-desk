@@ -145,7 +145,7 @@ test('update service: a rate-limited feed is a visible manual error, not up-to-d
   assert.equal(status.phase, 'error');
   assert.match(status.error ?? '', /rate limit \(HTTP 403\)/);
   assert.ok(status.checkedAt !== null);
-  assert.equal(feedCalls, 1, 'an HTTP answer is not retried');
+  assert.equal(feedCalls, 2, 'redirect path + API fallback, but no retry of an HTTP answer');
 });
 
 test('update service: a failed check retries once before reporting', async () => {
@@ -407,4 +407,45 @@ test('update service: without an app data directory the download is refused, not
   const status = await svc.download();
   assert.equal(status.phase, 'error');
   assert.match(status.error ?? '', /refusing to download it into the shared temp directory/);
+});
+
+test('update service: check + download work while the GitHub API is rate-limited', async () => {
+  // The reported failure: manual check on 0.7.9 answered HTTP 403 rate limit
+  // because discovery went through api.github.com (60/hour unauthenticated,
+  // shared proxy egress). Discovery must not need the API at all.
+  const dir = mkdtempSync(join(tmpdir(), 'looma-update-'));
+  let apiCalls = 0;
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes('api.github.com')) { apiCalls += 1; return new Response('rate limited', { status: 403 }); }
+    if (url.endsWith('/releases/latest')) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'https://github.com/Alex663028/looma-desk/releases/tag/v0.8.0' },
+      });
+    }
+    if (url.endsWith('/releases.atom')) return new Response('<feed></feed>');
+    if (init?.method === 'HEAD') {
+      if (url.endsWith('.sig')) return new Response(null, { status: 404 });
+      return new Response(null, { status: 302, headers: { location: ASSET_HOST } });
+    }
+    if (url === INSTALLER_URL) {
+      return new Response(null, { status: 302, headers: { location: ASSET_HOST } });
+    }
+    if (url === ASSET_HOST) return new Response(INSTALLER_BYTES);
+    if (url === CHECKSUMS_URL) return new Response(`${INSTALLER_SHA}  Looma Desk-0.8.0-x64.exe\n`);
+    throw new Error(`unexpected fetch: ${url}`);
+  }) as typeof fetch;
+  const svc = new UpdateService({
+    currentVersion: '0.7.1', arch: 'x64', settingsDir: dir,
+    platform: 'win32', retryDelayMs: 0, fetchImpl,
+    spawnImpl: () => ({ unref: () => undefined }),
+  });
+  const checked = await svc.check(true);
+  assert.equal(checked.phase, 'available');
+  assert.equal(checked.latest?.version, '0.8.0');
+  assert.equal(checked.checksumTrust, 'unsigned');
+  const status = await svc.download();
+  assert.equal(status.phase, 'ready');
+  assert.equal(apiCalls, 0, 'the rate-limited API was never consulted');
 });

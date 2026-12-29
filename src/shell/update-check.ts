@@ -6,12 +6,23 @@
 // surfaces it in the interface; downloading and installing are separate, explicit
 // steps the person confirms (see `src/host/update-service.ts`). Every URL that is
 // followed is checked against this repository's release path, so a compromised or
-// malformed API response cannot redirect the person elsewhere.
+// malformed response cannot redirect the person elsewhere.
+//
+// Discovery deliberately avoids api.github.com on the happy path: unauthenticated
+// API calls are limited to 60/hour per IP, and behind a shared proxy egress that
+// budget is spent by strangers, so a manual check answered "rate limit" instead
+// of an update. The github.com `releases/latest` redirect names the newest tag
+// without the API; asset URLs follow this repository's fixed naming rule and are
+// probed for existence (including the checksum signature, whose presence is a
+// promise the download path enforces). The Releases API remains as fallback for
+// when the redirect path cannot answer conclusively.
 
 export const UPDATE_OWNER = 'Alex663028';
 export const UPDATE_REPO = 'looma-desk';
 export const UPDATE_FEED_URL = `https://api.github.com/repos/${UPDATE_OWNER}/${UPDATE_REPO}/releases/latest`;
 export const UPDATE_RELEASE_URL = `https://github.com/${UPDATE_OWNER}/${UPDATE_REPO}/releases/latest`;
+/** Atom feed of releases; carries notes/dates the redirect path cannot. */
+export const UPDATE_ATOM_URL = `https://github.com/${UPDATE_OWNER}/${UPDATE_REPO}/releases.atom`;
 
 export interface UpdateAsset {
   name: string;
@@ -47,15 +58,30 @@ export interface UpdateInfo {
   publishedAt: string | null;
 }
 
+export interface UpdateFetchResponse {
+  ok: boolean;
+  status: number;
+  headers?: { get(name: string): string | null };
+  json(): Promise<unknown>;
+  text?(): Promise<string>;
+}
+
 export type UpdateFetch = (
   url: string,
-  init: { headers: Record<string, string>; signal: AbortSignal },
-) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+  init: {
+    headers: Record<string, string>;
+    signal: AbortSignal;
+    method?: string;
+    redirect?: 'manual' | 'follow';
+  },
+) => Promise<UpdateFetchResponse>;
 
 export interface CheckUpdateOptions {
   currentVersion: string;
   arch?: string;
   feedUrl?: string;
+  latestUrl?: string;
+  atomUrl?: string;
   fetchImpl?: UpdateFetch;
   timeoutMs?: number;
 }
@@ -182,72 +208,262 @@ function summariseNotes(raw: unknown): string {
   return `${notes.slice(0, MAX_UPDATE_NOTES_LENGTH).trimEnd()}…`;
 }
 
+function httpError(status: number, what: string): Error {
+  const error = new Error(
+    status === 403 || status === 429
+      ? `${what} rate limit (HTTP ${status}); try again later`
+      : `${what} answered HTTP ${status}`,
+  );
+  (error as { httpStatus?: number }).httpStatus = status;
+  return error;
+}
+
+interface CheckContext {
+  fetchImpl: UpdateFetch;
+  signal: AbortSignal;
+  arch: string;
+  currentVersion: string;
+}
+
+const REDIRECT_HOSTS: ReadonlySet<string> = new Set([
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+]);
+
 /**
- * Asks the Releases feed for the newest version.
+ * Whether a constructed release-asset URL exists, by HEAD without following
+ * the download redirect. `null` means "cannot tell" (an unexpected status or
+ * an untrusted redirect target) and sends discovery to the API fallback —
+ * guessing here could silently drop a published checksum signature.
+ */
+async function probeAsset(ctx: CheckContext, url: string): Promise<boolean | null> {
+  const response = await ctx.fetchImpl(url, {
+    method: 'HEAD',
+    redirect: 'manual',
+    headers: { 'User-Agent': 'looma-desk-update-check' },
+    signal: ctx.signal,
+  });
+  if (response.status === 404) return false;
+  if (response.status >= 200 && response.status < 300) return true;
+  if ([301, 302, 303, 307, 308].includes(response.status)) {
+    const location = response.headers?.get('location');
+    if (!location) return null;
+    try {
+      const next = new URL(location, url);
+      const trusted = next.protocol === 'https:'
+        && REDIRECT_HOSTS.has(next.hostname)
+        && next.port === '' && next.username === '' && next.password === '';
+      return trusted ? true : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function decodeEntities(text: string): string {
+  return text
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, '&');
+}
+
+/**
+ * Release notes and date from the atom feed, best effort: notes are display
+ * only, so any failure here yields empty notes rather than failing a check
+ * that already knows the version and assets.
+ */
+async function atomNotes(
+  ctx: CheckContext,
+  atomUrl: string,
+  tag: string,
+): Promise<{ notes: string; publishedAt: string | null }> {
+  try {
+    const response = await ctx.fetchImpl(atomUrl, {
+      headers: { Accept: 'application/atom+xml', 'User-Agent': 'looma-desk-update-check' },
+      signal: ctx.signal,
+    });
+    if (!response.ok || !response.text) return { notes: '', publishedAt: null };
+    const xml = (await response.text()).slice(0, 512 * 1024);
+    for (const entry of xml.split('<entry>').slice(1)) {
+      if (!entry.includes(`/releases/tag/${tag}`)) continue;
+      const updated = /<updated>([^<]+)<\/updated>/.exec(entry)?.[1]?.trim() || null;
+      const content = /<content[^>]*>([\s\S]*?)<\/content>/.exec(entry)?.[1] ?? '';
+      const notes = summariseNotes(
+        decodeEntities(content).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '),
+      );
+      return { notes, publishedAt: updated };
+    }
+  } catch { /* display-only; see above */ }
+  return { notes: '', publishedAt: null };
+}
+
+/**
+ * The no-API path: `releases/latest` redirects to the newest non-draft,
+ * non-prerelease tag; asset URLs are constructed from the fixed naming rule
+ * and probed. Throws when anything is inconclusive, so the caller can fall
+ * back to the API instead of guessing.
+ */
+async function checkViaLatestRedirect(
+  ctx: CheckContext,
+  latestUrl: string,
+  atomUrl: string,
+): Promise<UpdateInfo | null> {
+  const response = await ctx.fetchImpl(latestUrl, {
+    redirect: 'manual',
+    headers: { 'User-Agent': 'looma-desk-update-check' },
+    signal: ctx.signal,
+  });
+  if (![301, 302, 303, 307, 308].includes(response.status)) {
+    throw httpError(response.status, 'GitHub releases page');
+  }
+  const location = response.headers?.get('location');
+  if (!location) throw new Error('the releases page redirected without a destination');
+  let target: URL;
+  try {
+    target = new URL(location, latestUrl);
+  } catch {
+    throw new Error('the releases page redirected to a malformed URL');
+  }
+  const prefix = `/${UPDATE_OWNER}/${UPDATE_REPO}/releases/tag/`;
+  const tag = target.pathname.startsWith(prefix)
+    ? decodeURIComponent(target.pathname.slice(prefix.length).replace(/\/$/, ''))
+    : '';
+  if (
+    target.protocol !== 'https:' || target.hostname !== 'github.com' || target.port !== ''
+    || target.username !== '' || target.password !== '' || !tag || tag.includes('/')
+    || !parseVersion(tag)
+  ) {
+    throw new Error('the releases page redirected outside this repository\'s releases');
+  }
+  if (!isNewerVersion(tag, ctx.currentVersion)) return null;
+  const version = tag.trim().replace(/^v/, '');
+  const base = `https://github.com/${UPDATE_OWNER}/${UPDATE_REPO}/releases/download/${encodeURIComponent(tag)}`;
+  const wanted = [`Looma.Desk-${version}-${ctx.arch}.exe`];
+  if (ctx.arch === 'x64') wanted.push(`Looma.Desk-${version}-portable.exe`);
+  let assetName: string | null = null;
+  for (const name of wanted) {
+    const exists = await probeAsset(ctx, `${base}/${name}`);
+    if (exists === null) throw new Error(`could not confirm whether ${name} is published`);
+    if (exists) { assetName = name; break; }
+  }
+  const checksumsExist = await probeAsset(ctx, `${base}/SHA256SUMS.txt`);
+  if (checksumsExist === null) throw new Error('could not confirm whether SHA256SUMS.txt is published');
+  const signatureExists = await probeAsset(ctx, `${base}/SHA256SUMS.txt.sig`);
+  if (signatureExists === null) {
+    // Never guess "unsigned": a published signature that discovery dropped
+    // would downgrade verification to hash-only without anyone deciding that.
+    throw new Error('could not confirm whether SHA256SUMS.txt.sig is published');
+  }
+  const { notes, publishedAt } = await atomNotes(ctx, atomUrl, tag);
+  return {
+    version,
+    downloadUrl: assetName ? `${base}/${assetName}` : `${target.origin}${target.pathname}`,
+    assetName,
+    notes,
+    // The redirect path does not learn the size; download progress falls
+    // back to the response content-length.
+    assetSize: null,
+    checksumsUrl: checksumsExist ? `${base}/SHA256SUMS.txt` : null,
+    checksumsSignatureUrl: signatureExists ? `${base}/SHA256SUMS.txt.sig` : null,
+    publishedAt,
+  };
+}
+
+/** The Releases API path, kept as fallback; see the file header for why. */
+async function checkViaApi(ctx: CheckContext, feedUrl: string): Promise<UpdateInfo | null> {
+  const response = await ctx.fetchImpl(feedUrl, {
+    headers: {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'looma-desk-update-check',
+    },
+    signal: ctx.signal,
+  });
+  if (!response.ok) throw httpError(response.status, 'GitHub API');
+  const raw: unknown = await response.json();
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const release = raw as Record<string, unknown>;
+  if (release['draft'] === true || release['prerelease'] === true) return null;
+  const tag = typeof release['tag_name'] === 'string' ? release['tag_name'] : '';
+  if (!parseVersion(tag) || !isNewerVersion(tag, ctx.currentVersion)) return null;
+  const version = tag.trim().replace(/^v/, '');
+  const pageUrl = typeof release['html_url'] === 'string' && isRepoReleaseUrl(release['html_url'])
+    ? release['html_url']
+    : UPDATE_RELEASE_URL;
+  const assets = readAssets(release['assets']);
+  const asset = selectUpdateAsset(assets, version, ctx.arch);
+  const checksums = assets.find(
+    (candidate) => comparableAssetName(candidate.name) === comparableAssetName('SHA256SUMS.txt'),
+  );
+  const checksumsSignature = assets.find(
+    (candidate) => comparableAssetName(candidate.name) === comparableAssetName('SHA256SUMS.txt.sig'),
+  );
+  const publishedAt = typeof release['published_at'] === 'string' && release['published_at'].trim()
+    ? release['published_at']
+    : null;
+  return {
+    version,
+    downloadUrl: asset ? asset.browser_download_url : pageUrl,
+    assetName: asset ? asset.name : null,
+    notes: summariseNotes(release['body']),
+    assetSize: asset?.size ?? null,
+    checksumsUrl: checksums ? checksums.browser_download_url : null,
+    checksumsSignatureUrl: checksumsSignature ? checksumsSignature.browser_download_url : null,
+    publishedAt,
+  };
+}
+
+/**
+ * Asks GitHub whether a newer release exists.
  *
- * Returns null when there is nothing newer. A non-2xx answer throws with its
- * HTTP status: GitHub rate-limits unauthenticated API calls (403/429), and
- * treating that as "up to date" made a manual check appear to do nothing.
- * The caller decides visibility — the automatic launch check stays silent,
- * a manual one surfaces the error. Network and JSON failures also throw.
+ * Returns null when there is nothing newer. The github.com redirect path is
+ * tried first (no API rate limit); the Releases API is the fallback when it
+ * cannot answer conclusively. Only when both fail does this throw, naming
+ * both causes — a non-2xx answer must never masquerade as "up to date",
+ * which made a manual check appear to do nothing. The caller decides
+ * visibility: the automatic launch check stays silent, a manual one
+ * surfaces the error.
  */
 export async function checkForUpdate(options: CheckUpdateOptions): Promise<UpdateInfo | null> {
   const fetchImpl: UpdateFetch = options.fetchImpl ?? ((url, init) => fetch(url, init));
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 10_000);
   timer.unref?.();
+  const ctx: CheckContext = {
+    fetchImpl,
+    signal: controller.signal,
+    arch: options.arch ?? 'x64',
+    currentVersion: options.currentVersion,
+  };
   try {
-    const response = await fetchImpl(options.feedUrl ?? UPDATE_FEED_URL, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': 'looma-desk-update-check',
-      },
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      // An HTTP answer already came back; retrying changes nothing, so the
-      // service's retry-once must skip it (see checkWithRetry).
-      const error = new Error(
-        response.status === 403 || response.status === 429
-          ? `GitHub API rate limit (HTTP ${response.status}); try again later`
-          : `update feed answered HTTP ${response.status}`,
+    try {
+      return await checkViaLatestRedirect(
+        ctx,
+        options.latestUrl ?? UPDATE_RELEASE_URL,
+        options.atomUrl ?? UPDATE_ATOM_URL,
       );
-      (error as { httpStatus?: number }).httpStatus = response.status;
-      throw error;
+    } catch (primary) {
+      if (controller.signal.aborted) throw primary;
+      try {
+        return await checkViaApi(ctx, options.feedUrl ?? UPDATE_FEED_URL);
+      } catch (fallback) {
+        const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+        const error = new Error(
+          `${message(primary)}; GitHub API fallback also failed: ${message(fallback)}`,
+        );
+        // An HTTP answer from either path means retrying immediately only
+        // burns budget; the service's retry-once keys off this marker.
+        const status = (fallback as { httpStatus?: unknown })?.httpStatus
+          ?? (primary as { httpStatus?: unknown })?.httpStatus;
+        // Keep the fallback's cause chain so error classification (dns,
+        // refused, …) still sees the underlying network failure.
+        (error as { cause?: unknown }).cause = fallback;
+        if (typeof status === 'number') {
+          (error as { httpStatus?: number }).httpStatus = status;
+        }
+        throw error;
+      }
     }
-    const raw: unknown = await response.json();
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
-    const release = raw as Record<string, unknown>;
-    if (release['draft'] === true || release['prerelease'] === true) return null;
-    const tag = typeof release['tag_name'] === 'string' ? release['tag_name'] : '';
-    if (!parseVersion(tag) || !isNewerVersion(tag, options.currentVersion)) return null;
-    const version = tag.trim().replace(/^v/, '');
-    const pageUrl = typeof release['html_url'] === 'string' && isRepoReleaseUrl(release['html_url'])
-      ? release['html_url']
-      : UPDATE_RELEASE_URL;
-    const assets = readAssets(release['assets']);
-    const asset = selectUpdateAsset(assets, version, options.arch ?? 'x64');
-    // The checksum file is only trusted from the same release path as the asset
-    // itself; `readAssets` has already dropped anything pointing elsewhere.
-    const checksums = assets.find(
-      (candidate) => comparableAssetName(candidate.name) === comparableAssetName('SHA256SUMS.txt'),
-    );
-    const checksumsSignature = assets.find(
-      (candidate) => comparableAssetName(candidate.name) === comparableAssetName('SHA256SUMS.txt.sig'),
-    );
-    const publishedAt = typeof release['published_at'] === 'string' && release['published_at'].trim()
-      ? release['published_at']
-      : null;
-    return {
-      version,
-      downloadUrl: asset ? asset.browser_download_url : pageUrl,
-      assetName: asset ? asset.name : null,
-      notes: summariseNotes(release['body']),
-      assetSize: asset?.size ?? null,
-      checksumsUrl: checksums ? checksums.browser_download_url : null,
-      checksumsSignatureUrl: checksumsSignature ? checksumsSignature.browser_download_url : null,
-      publishedAt,
-    };
   } finally {
     clearTimeout(timer);
   }

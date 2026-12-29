@@ -200,3 +200,115 @@ test('update: trusted-url and comparable-name helpers are exact', () => {
     comparableAssetName('Looma.Desk_0.5.4-x64.exe'),
   );
 });
+
+// --- redirect-first discovery (no api.github.com on the happy path) ----------
+
+const LATEST_URL = 'https://github.com/Alex663028/looma-desk/releases/latest';
+const ATOM_URL = 'https://github.com/Alex663028/looma-desk/releases.atom';
+const ASSET_HOST = 'https://release-assets.githubusercontent.com/github-production-release-asset/1/x';
+
+function redirectMock(options: {
+  tag?: string;
+  location?: string;
+  missing?: string[];
+  probeStatus?: Record<string, number>;
+  apiStatus?: number;
+  atom?: string;
+} = {}): { fetchImpl: UpdateFetch; calls: string[] } {
+  const calls: string[] = [];
+  const tag = options.tag ?? 'v0.5.4';
+  const fetchImpl: UpdateFetch = async (url, init) => {
+    calls.push(`${init.method ?? 'GET'} ${url}`);
+    if (url === LATEST_URL) {
+      return {
+        ok: false, status: 302,
+        headers: { get: (n) => (n === 'location'
+          ? options.location ?? `https://github.com/Alex663028/looma-desk/releases/tag/${tag}`
+          : null) },
+        json: async () => ({}),
+      };
+    }
+    if (url === ATOM_URL) {
+      const atom = options.atom ?? `<feed><entry><link href="https://github.com/Alex663028/looma-desk/releases/tag/${tag}"/>`
+        + '<updated>2026-12-20T00:00:00Z</updated>'
+        + '<content type="html">&lt;p&gt;Faster &amp; quieter.&lt;/p&gt;</content></entry></feed>';
+      return { ok: true, status: 200, json: async () => ({}), text: async () => atom };
+    }
+    if (url === UPDATE_FEED_URL) {
+      return response(options.apiStatus ?? 403, { message: 'rate limit' });
+    }
+    // Asset probes (HEAD on constructed download URLs).
+    const name = url.split('/').pop() ?? '';
+    const forced = options.probeStatus?.[name];
+    if (forced !== undefined) return { ok: false, status: forced, json: async () => ({}) };
+    if ((options.missing ?? []).includes(name)) {
+      return { ok: false, status: 404, json: async () => ({}) };
+    }
+    return {
+      ok: false, status: 302,
+      headers: { get: (n) => (n === 'location' ? ASSET_HOST : null) },
+      json: async () => ({}),
+    };
+  };
+  return { fetchImpl, calls };
+}
+
+test('update: redirect discovery finds the update without touching the API', async () => {
+  // Regression: unauthenticated api.github.com is 60/hour per IP; behind a
+  // shared proxy egress a manual check answered "rate limit" (HTTP 403).
+  const { fetchImpl, calls } = redirectMock({ missing: ['SHA256SUMS.txt.sig'] });
+  const info = await checkForUpdate({ currentVersion: '0.5.3', fetchImpl });
+  assert.equal(info?.version, '0.5.4');
+  assert.equal(info?.assetName, 'Looma.Desk-0.5.4-x64.exe');
+  assert.equal(info?.downloadUrl, `${DOWNLOAD_BASE}/Looma.Desk-0.5.4-x64.exe`);
+  assert.equal(info?.checksumsUrl, `${DOWNLOAD_BASE}/SHA256SUMS.txt`);
+  assert.equal(info?.checksumsSignatureUrl, null, 'a 404 probe means unsigned, said out loud');
+  assert.equal(info?.assetSize, null);
+  assert.equal(info?.notes, 'Faster & quieter.');
+  assert.equal(info?.publishedAt, '2026-12-20T00:00:00Z');
+  assert.ok(!calls.some((c) => c.includes('api.github.com')), `no API call: ${calls.join(', ')}`);
+});
+
+test('update: a published signature is picked up by probe, never guessed away', async () => {
+  const { fetchImpl } = redirectMock();
+  const info = await checkForUpdate({ currentVersion: '0.5.3', fetchImpl });
+  assert.equal(info?.checksumsSignatureUrl, `${DOWNLOAD_BASE}/SHA256SUMS.txt.sig`);
+});
+
+test('update: an inconclusive signature probe falls back to the API', async () => {
+  const { fetchImpl, calls } = redirectMock({ probeStatus: { 'SHA256SUMS.txt.sig': 500 } });
+  await assert.rejects(
+    () => checkForUpdate({ currentVersion: '0.5.3', fetchImpl }),
+    /could not confirm whether SHA256SUMS\.txt\.sig.*rate limit \(HTTP 403\)/s,
+  );
+  assert.ok(calls.some((c) => c.includes('api.github.com')), 'API fallback was tried');
+});
+
+test('update: redirect to another repository is refused and falls back', async () => {
+  const { fetchImpl } = redirectMock({
+    location: 'https://github.com/other/repo/releases/tag/v9.9.9',
+  });
+  await assert.rejects(
+    () => checkForUpdate({ currentVersion: '0.5.3', fetchImpl }),
+    /outside this repository/,
+  );
+});
+
+test('update: up-to-date via redirect does not consult the API', async () => {
+  const { fetchImpl, calls } = redirectMock({ tag: 'v0.5.3' });
+  assert.equal(await checkForUpdate({ currentVersion: '0.5.3', fetchImpl }), null);
+  assert.deepEqual(calls, [`GET ${LATEST_URL}`]);
+});
+
+test('update: missing installer probes portable, then offers the release page', async () => {
+  const portable = redirectMock({ missing: ['Looma.Desk-0.5.4-x64.exe', 'SHA256SUMS.txt.sig'] });
+  const info = await checkForUpdate({ currentVersion: '0.5.3', fetchImpl: portable.fetchImpl });
+  assert.equal(info?.assetName, 'Looma.Desk-0.5.4-portable.exe');
+  const none = redirectMock({
+    missing: ['Looma.Desk-0.5.4-x64.exe', 'Looma.Desk-0.5.4-portable.exe', 'SHA256SUMS.txt', 'SHA256SUMS.txt.sig'],
+  });
+  const page = await checkForUpdate({ currentVersion: '0.5.3', fetchImpl: none.fetchImpl });
+  assert.equal(page?.assetName, null);
+  assert.equal(page?.downloadUrl, RELEASE_URL);
+  assert.equal(page?.checksumsUrl, null);
+});

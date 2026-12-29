@@ -16,9 +16,9 @@ single background exception described under "Update check" below.
   anything else in the selected context are sent to the OpenAI/Anthropic-compatible
   endpoint you add in **Models**. That provider's own privacy policy applies. API keys
   are stored locally, sealed with the operating-system keystore where available.
-- **Update check.** After a packaged build starts, it sends one HTTPS request to
-  `https://api.github.com/repos/Alex663028/looma-desk/releases/latest` to see whether
-  a newer release exists. The request carries no account identifier or local data
+- **Update check.** After a packaged build starts, it sends HTTPS requests to
+  `https://github.com/Alex663028/looma-desk/releases/latest` (and, only if that
+  cannot answer, the GitHub Releases API) to see whether a newer release exists. The request carries no account identifier or local data
   beyond ordinary HTTPS metadata (IP address and a `looma-desk-update-check`
   User-Agent). It never downloads or installs anything by itself: if a newer release
   exists, the status bar flags it and **Settings → About / Update** lets you download
