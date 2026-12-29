@@ -76,8 +76,25 @@ export const updateActions = {
   },
 
   async checkUpdate(this: AppStore): Promise<void> {
+    // Optimistic feedback: the click must visibly do something at once, even
+    // when the host answers in milliseconds with the same phase as before
+    // (already up-to-date / same error), which otherwise reads as "the
+    // button does nothing". Polling then mirrors the host's real state.
+    if (this.state.update) {
+      this.set({ update: { ...this.state.update, phase: 'checking', error: null, errorKind: null } });
+    }
     ensurePolling(this);
-    await apply(this, this.invoke(IPC_CHANNELS.updateCheck, { manual: true }));
+    try {
+      await apply(this, this.invoke(IPC_CHANNELS.updateCheck, { manual: true }));
+    } finally {
+      // Transport failure left us in the optimistic phase; surface it in
+      // the card itself, not only as a toast that may already have shown.
+      if (this.state.update?.phase === 'checking' && this.state.error) {
+        this.set({
+          update: { ...this.state.update, phase: 'error', error: this.state.error, errorKind: 'other' },
+        });
+      }
+    }
   },
 
   async downloadUpdate(this: AppStore): Promise<void> {

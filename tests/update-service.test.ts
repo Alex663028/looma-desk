@@ -124,7 +124,28 @@ test('update service: automatic check failure is silent, manual reports it', asy
   const loud = await manual.check(true);
   assert.equal(loud.phase, 'error');
   assert.match(loud.error ?? '', /offline/);
+  assert.ok(loud.checkedAt !== null);
   assert.equal(loud.releasePageUrl, 'https://github.com/Alex663028/looma-desk/releases/latest');
+});
+
+test('update service: a rate-limited feed is a visible manual error, not up-to-date', async () => {
+  let feedCalls = 0;
+  const dir = mkdtempSync(join(tmpdir(), 'looma-update-'));
+  const svc = new UpdateService({
+    currentVersion: '0.7.1',
+    settingsDir: dir,
+    platform: 'win32',
+    retryDelayMs: 0,
+    fetchImpl: (async () => {
+      feedCalls += 1;
+      return new Response('rate limited', { status: 403 });
+    }) as typeof fetch,
+  });
+  const status = await svc.check(true);
+  assert.equal(status.phase, 'error');
+  assert.match(status.error ?? '', /rate limit \(HTTP 403\)/);
+  assert.ok(status.checkedAt !== null);
+  assert.equal(feedCalls, 1, 'an HTTP answer is not retried');
 });
 
 test('update service: a failed check retries once before reporting', async () => {

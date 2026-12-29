@@ -108,7 +108,10 @@ export function UpdateCard({
       )}
 
       <div className="toolbar">
-        <Button disabled={!update || busy} onClick={onCheck}>
+        {/* Not disabled while status is still loading (update === null):
+            a greyed button that swallows clicks reads as broken; pressing
+            it runs the check and the answer populates the card. */}
+        <Button disabled={busy} onClick={onCheck}>
           {phase === 'checking' ? t('update.checking') : t('update.check')}
         </Button>
         {(phase === 'available' || (phase === 'error' && latest)) && (

@@ -185,10 +185,11 @@ function summariseNotes(raw: unknown): string {
 /**
  * Asks the Releases feed for the newest version.
  *
- * Returns null when there is nothing newer (including an unreachable or empty feed:
- * 404 is the normal answer for a private repository or a release-less one, and a
- * failed update check must never be presented as an error to the person). Network
- * and JSON failures throw; the caller logs them and carries on.
+ * Returns null when there is nothing newer. A non-2xx answer throws with its
+ * HTTP status: GitHub rate-limits unauthenticated API calls (403/429), and
+ * treating that as "up to date" made a manual check appear to do nothing.
+ * The caller decides visibility — the automatic launch check stays silent,
+ * a manual one surfaces the error. Network and JSON failures also throw.
  */
 export async function checkForUpdate(options: CheckUpdateOptions): Promise<UpdateInfo | null> {
   const fetchImpl: UpdateFetch = options.fetchImpl ?? ((url, init) => fetch(url, init));
@@ -203,7 +204,17 @@ export async function checkForUpdate(options: CheckUpdateOptions): Promise<Updat
       },
       signal: controller.signal,
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      // An HTTP answer already came back; retrying changes nothing, so the
+      // service's retry-once must skip it (see checkWithRetry).
+      const error = new Error(
+        response.status === 403 || response.status === 429
+          ? `GitHub API rate limit (HTTP ${response.status}); try again later`
+          : `update feed answered HTTP ${response.status}`,
+      );
+      (error as { httpStatus?: number }).httpStatus = response.status;
+      throw error;
+    }
     const raw: unknown = await response.json();
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
     const release = raw as Record<string, unknown>;

@@ -326,6 +326,7 @@ export class UpdateService {
       this.phase = info ? 'available' : 'up-to-date';
     } catch (e) {
       if (manual) {
+        this.checkedAt = this.clock();
         this.phase = 'error';
         this.error = `update check failed: ${describeUpdateError(e)}`;
         this.errorKind = classifyUpdateError(e);
@@ -354,7 +355,10 @@ export class UpdateService {
     });
     try {
       return await attempt();
-    } catch {
+    } catch (first) {
+      // An HTTP answer (403 rate limit, 404, 5xx) already came back;
+      // retrying it only burns the rate-limit budget.
+      if (typeof (first as { httpStatus?: unknown })?.httpStatus === 'number') throw first;
       if (this.retryDelayMs > 0) {
         await new Promise((resolve) => { setTimeout(resolve, this.retryDelayMs); });
       }

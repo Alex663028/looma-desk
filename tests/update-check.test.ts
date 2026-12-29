@@ -101,15 +101,26 @@ test('update: a newer release returns the installer url', async () => {
   });
 });
 
-test('update: same version, drafts, prereleases and 404 answer no update', async () => {
+test('update: same version, drafts and prereleases answer no update', async () => {
   const same = await checkForUpdate({ currentVersion: '0.5.4', fetchImpl: async () => response(200, release()) });
   assert.equal(same, null);
   const draft = await checkForUpdate({ currentVersion: '0.5.3', fetchImpl: async () => response(200, release({ draft: true })) });
   assert.equal(draft, null);
   const pre = await checkForUpdate({ currentVersion: '0.5.3', fetchImpl: async () => response(200, release({ prerelease: true })) });
   assert.equal(pre, null);
-  const missing = await checkForUpdate({ currentVersion: '0.5.3', fetchImpl: async () => response(404, { message: 'Not Found' }) });
-  assert.equal(missing, null);
+});
+
+test('update: HTTP failures throw instead of masquerading as up-to-date', async () => {
+  // Regression: a rate-limited (403) manual check used to return null,
+  // which the card rendered as "already latest" / no visible change.
+  await assert.rejects(
+    () => checkForUpdate({ currentVersion: '0.5.3', fetchImpl: async () => response(403, { message: 'rate limit' }) }),
+    /rate limit \(HTTP 403\)/,
+  );
+  await assert.rejects(
+    () => checkForUpdate({ currentVersion: '0.5.3', fetchImpl: async () => response(404, { message: 'Not Found' }) }),
+    /HTTP 404/,
+  );
 });
 
 test('update: untrusted asset links are dropped and the release page is used instead', async () => {
