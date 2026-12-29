@@ -142,7 +142,9 @@ export function GroupPanel({
       .map((m) => agents.find((a) => a.id === m.agentId))
       .filter((a): a is Agent => !!a);
     if (bound.length === 0) return null;
-    return bound.length === 1 ? bound[0]!.displayName : t('groups.memberCount', { n: bound.length });
+    const models = [...new Set(bound.map((a) => a.model.model.trim()).filter(Boolean))];
+    if (models.length === 0) return t('models.unbound');
+    return models.length === 1 ? models[0]! : t('groups.memberCount', { n: bound.length });
   })();
 
   const groupUsage = group ? usageByGroup[group.id] ?? ZERO_USAGE : ZERO_USAGE;

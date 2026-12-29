@@ -326,7 +326,7 @@ test('plugins: only the bound agent is answered by the plugin', async () => {
       groupId: group.id, eventId: 'e1', body: 'ship it',
     }) as { messages: Message[] };
     assert.match(replyFor(round.messages, a.id).body, /^plugin:/, 'the bound agent went to the plugin');
-    assert.match(replyFor(round.messages, b.id).body, /^\[agent-/, 'the unbound agent kept the offline adapter');
+    assert.match(replyFor(round.messages, b.id).body, /离线模拟回复/, 'the unbound agent kept the offline adapter');
   } finally {
     h.close();
   }
@@ -340,7 +340,7 @@ test('plugins: disabling a plugin puts the agent back on its previous route', as
     const round = await h.dispatch(IPC_CHANNELS.groupRunRound, {
       groupId: group.id, eventId: 'e2', body: 'again',
     }) as { messages: Message[] };
-    assert.match(replyFor(round.messages, a.id).body, /^\[agent-/, 'the fallback answers once the plugin is off');
+    assert.match(replyFor(round.messages, a.id).body, /离线模拟回复/, 'the fallback answers once the plugin is off');
   } finally {
     h.close();
   }

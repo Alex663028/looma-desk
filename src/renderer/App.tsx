@@ -563,7 +563,13 @@ export function App(): React.ReactElement {
         <header className="main__head">
           <div className="tabbar" role="tablist" aria-label={t('app.openPanes')}>
             {openPanes.map((id) => (
-              <span key={id} className={`tab${pane === id ? ' tab--on' : ''}`}>
+              <span
+                key={id}
+                ref={pane === id
+                  ? (el) => el?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+                  : undefined}
+                className={`tab${pane === id ? ' tab--on' : ''}`}
+              >
                 <button
                   type="button"
                   role="tab"

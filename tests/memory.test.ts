@@ -149,3 +149,12 @@ test('F4: clear and export', () => {
   m2.restore(snap);
   assert.equal(m2.list().length, 2);
 });
+
+test('empty recall records no injection entry (no phantom 0 records / 1 tokens)', () => {
+  const m = service();
+  const { text, log } = m.buildInjection({ scope: 'long-term', text: 'nothing stored', policy }, 'group', 'g-empty');
+  assert.equal(text, '');
+  assert.equal(log.recordIds.length, 0);
+  assert.equal(log.estimatedTokens, 0);
+  assert.equal(m.injections.length, 0);
+});

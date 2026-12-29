@@ -49,9 +49,7 @@ test('F2: round-robin produces distinct replies from each agent', async () => {
   assert.equal(result.stopReason, 'completed');
   const bodies = result.messages.filter((m) => m.author.kind === 'agent').map((m) => m.body);
   assert.equal(new Set(bodies).size, 3);
-  assert.ok(bodies.some((b) => b.includes('a1')));
-  assert.ok(bodies.some((b) => b.includes('a2')));
-  assert.ok(bodies.some((b) => b.includes('a3')));
+  assert.ok(bodies.every((b) => b.includes('离线模拟回复') && !b.includes('agent-')));
 });
 
 test('F2: duplicate eventId is idempotent (no second message, no second inference)', async () => {

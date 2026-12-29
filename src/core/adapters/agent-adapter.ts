@@ -193,7 +193,7 @@ export class MockAgentAdapter implements AgentAdapter {
     const tokensOut = 24;
     const price = this.options.price ?? MOCK_PRICE;
     return {
-      body: `[${request.agentId}] reply #${prior}: ${request.prompt.slice(0, 60)}`,
+      body: `（离线模拟回复 ${this.calls}）收到你的消息：「${request.prompt.slice(0, 60)}」。当前智能体未绑定真实模型，绑定后这里会是模型的真实回复。`,
       ...(this.options.resume
         ? { sessionRef: `mock:${request.agentId}:${prior}`, resumedFrom: request.sessionRef ?? null }
         : {}),

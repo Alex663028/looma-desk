@@ -93,8 +93,9 @@ test('e2e: a bound agent answers with the real model, and cost is recorded', asy
   assert.equal(agentMessages.length, 2);
   const real = agentMessages.find((m) => m.body === 'real model answer');
   assert.ok(real, 'the bound agent produced the provider answer');
-  const mock = agentMessages.find((m) => m.body.includes('reply #'));
+  const mock = agentMessages.find((m) => m.body.includes('离线模拟回复'));
   assert.ok(mock, 'the unbound agent still used the offline mock');
+  assert.ok(!mock.body.includes('agent-'), 'mock reply must not expose internal agent id');
 
   assert.equal(fake.calls(), 2, 'probe + one real turn = two HTTP calls');
 

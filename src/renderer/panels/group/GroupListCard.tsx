@@ -31,6 +31,9 @@ export function GroupListCard({
   onCreate,
 }: GroupListCardProps): React.ReactElement {
   const [title, setTitle] = React.useState('');
+  // With conversations already present the create form collapses to a button
+  // so the list gets the column; first run (no groups) shows it open.
+  const [createOpen, setCreateOpen] = React.useState(groups.length === 0);
   const [search, setSearch] = React.useState('');
   const available = agents.filter((a) => a.state !== 'archived');
   // Preselect the first agent so "new conversation" is one click, like every
@@ -52,7 +55,11 @@ export function GroupListCard({
   return (
     <>
       <Card title={t('groups.new')}>
-        {available.length === 0 ? (
+        {!createOpen ? (
+          <Button variant="primary" onClick={() => setCreateOpen(true)}>
+            + {t('groups.new')}
+          </Button>
+        ) : available.length === 0 ? (
           <EmptyState title={t('groups.new')} hint={t('groups.noAgents')} />
         ) : (
           <form
@@ -66,6 +73,7 @@ export function GroupListCard({
                 .join(' · ');
               onCreate(title.trim() || fallback || t('groups.new'), picked);
               setTitle('');
+              setCreateOpen(false);
             }}
           >
             <input
@@ -138,7 +146,7 @@ export function GroupListCard({
                   onKeyDown={(e) => { if (e.key === 'Enter') onSelect(g.id); }}
                 >
                   <div className="row__main">
-                    <span className="row__name">{summary.title}</span>
+                    <span className="row__name" title={summary.title}>{summary.title}</span>
                     <span className="row__sub">{summary.lastPreview}</span>
                   </div>
                   <div className="row__side">

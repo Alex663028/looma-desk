@@ -372,13 +372,17 @@ export class MemoryService {
       scope: q.scope,
       scopes: [q.scope],
       recordIds: hits.map((h) => h.record.id),
-      estimatedTokens: estimateTokens(text),
+      estimatedTokens: hits.length === 0 ? 0 : estimateTokens(text),
       target,
       targetId,
     };
-    this.injections.push(log);
-    this.pruneInjections();
-    this.sink.emit({ type: 'memory.injected', at: ts, targetId, recordIds: log.recordIds });
+    // An empty recall injected nothing: recording it showed a phantom
+    // "0 records · 1 tokens" entry in the memory pane.
+    if (hits.length > 0) {
+      this.injections.push(log);
+      this.pruneInjections();
+      this.sink.emit({ type: 'memory.injected', at: ts, targetId, recordIds: log.recordIds });
+    }
     return { text, log, hits };
   }
 
@@ -453,13 +457,17 @@ export class MemoryService {
       scope: primaryScope,
       scopes: scopesUsed.length > 0 ? scopesUsed : [primaryScope],
       recordIds: hits.map((h) => h.record.id),
-      estimatedTokens: estimateTokens(text),
+      estimatedTokens: hits.length === 0 ? 0 : estimateTokens(text),
       target,
       targetId,
     };
-    this.injections.push(log);
-    this.pruneInjections();
-    this.sink.emit({ type: 'memory.injected', at: ts, targetId, recordIds: log.recordIds });
+    // An empty recall injected nothing: recording it showed a phantom
+    // "0 records · 1 tokens" entry in the memory pane.
+    if (hits.length > 0) {
+      this.injections.push(log);
+      this.pruneInjections();
+      this.sink.emit({ type: 'memory.injected', at: ts, targetId, recordIds: log.recordIds });
+    }
     return { text, log, hits };
   }
 

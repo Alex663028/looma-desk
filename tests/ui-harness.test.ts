@@ -346,3 +346,22 @@ test('conversation pane: inspector closed by default, wide content column', asyn
   assert.match(css, /\.card--conversation \.timeline \{\s+width: 100%; max-width: 1040px;/);
   assert.match(css, /\.panel__detail--conversation \.composer \{\s+flex-shrink: 0; width: 100%; max-width: 1040px;/);
 });
+
+// --- simulated-human test round findings (2026-12-29) ---
+test('titles single-line ellipsis, tabbar shrinks/scrolls, create form collapses, model label is the binding', async () => {
+  const { readFileSync } = await import('node:fs');
+  const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+  const css = read('../src/renderer/styles.css');
+  assert.match(css, /\.card__title \{[^}]*white-space: nowrap; overflow: hidden; text-overflow: ellipsis;/);
+  assert.match(css, /\.row__name \{[^}]*white-space: nowrap; overflow: hidden; text-overflow: ellipsis;/);
+  assert.match(css, /\.tabbar \{[^}]*flex: 1 1 auto;[^}]*overflow-x: auto;/);
+  const app = read('../src/renderer/App.tsx');
+  assert.match(app, /scrollIntoView/);
+  const list = read('../src/renderer/panels/group/GroupListCard.tsx');
+  assert.match(list, /useState\(groups\.length === 0\)/);
+  assert.match(list, /setCreateOpen\(true\)/);
+  const panel = read('../src/renderer/panels/GroupPanel.tsx');
+  assert.match(panel, /a\.model\.model\.trim\(\)/);
+  assert.match(panel, /models\.unbound/);
+  assert.doesNotMatch(panel, /bound\[0\]!\.displayName/);
+});

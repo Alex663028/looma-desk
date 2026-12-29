@@ -213,7 +213,7 @@ try {
 
   checks.realAnswer = !!realMessage && typeof realMessage.body === 'string' && realMessage.body.trim().length > 0;
   checks.realTokens = !!realMessage?.usage && realMessage.usage.tokensIn > 0 && realMessage.usage.tokensOut > 0;
-  checks.mockFallback = !!stubMessage && stubMessage.body.includes('reply #');
+  checks.mockFallback = !!stubMessage && stubMessage.body.includes('离线模拟回复');
   report.round = {
     reason: round.reason,
     messages: round.messages.length,

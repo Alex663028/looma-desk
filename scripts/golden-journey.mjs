@@ -174,7 +174,7 @@ export async function runGoldenJourney(options = {}) {
     summary.agentReplies = agentMessages.length;
     check('round-completed', 'the group round completes with one reply per agent',
       Boolean(round) && round.reason === 'completed' && agentMessages.length === 2
-        && agentMessages.every((m) => isNonEmptyString(m.body) && m.body.includes('reply #')),
+        && agentMessages.every((m) => isNonEmptyString(m.body) && m.body.includes('离线模拟回复')),
       `reason=${round && round.reason} replies=${agentMessages.length}`);
 
     const usage = await invoke(IPC_CHANNELS.usageSummary, undefined);
