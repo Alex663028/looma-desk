@@ -356,7 +356,13 @@ test('titles single-line ellipsis, tabbar shrinks/scrolls, create form collapses
   assert.match(css, /\.row__name \{[^}]*white-space: nowrap; overflow: hidden; text-overflow: ellipsis;/);
   assert.match(css, /\.tabbar \{[^}]*flex: 1 1 auto;[^}]*overflow-x: auto;/);
   const app = read('../src/renderer/App.tsx');
-  assert.match(app, /scrollIntoView/);
+  // Regression: an inline ref calling scrollIntoView on every render also
+  // scrolled the page body, so any re-render (e.g. check-for-updates in
+  // Settings) jumped the page to the top. Only the tab bar may move, and
+  // only sideways via its own scrollLeft.
+  assert.doesNotMatch(app, /\.scrollIntoView\(/);
+  assert.match(app, /tabBarScrollLeft/);
+  assert.match(app, /bar\.scrollLeft =/);
   const list = read('../src/renderer/panels/group/GroupListCard.tsx');
   assert.match(list, /useState\(groups\.length === 0\)/);
   assert.match(list, /setCreateOpen\(true\)/);

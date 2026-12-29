@@ -12,6 +12,8 @@ import { t } from '../core/i18n.ts';
 import { hasNodeInDir, readRememberedToolchainDirs } from './toolchain.ts';
 import { readCredentialsFile, writeCredentialsFile } from './credential-file.ts';
 import type { HostConfig } from './host-config.ts';
+import type { AgentRoster } from '../core/roster/agent-roster.ts';
+import type { LocalDatabase } from '../core/storage/database.ts';
 
 /**
  * Reads the directories the person asked us to search for node/npm.
@@ -79,4 +81,42 @@ export function loadCatalog(agentInstaller: AgentInstaller, document?: string, p
   } catch (e) {
     return [t('catalog.err.invalidJson', { message: e instanceof Error ? e.message : String(e) })];
   }
+}
+
+/** host_settings row recording that the first-launch seed decision was made. */
+export const SEEDED_DEFAULT_AGENT_KEY = 'seeded-default-agent';
+
+/**
+ * First launch gets one ready-made agent, Hermes, so a fresh install opens
+ * onto someone to talk to instead of an empty roster. It is seeded exactly
+ * once: the marker row is written on the first restore whether or not an
+ * agent was created, so deleting Hermes (or every agent) never resurrects
+ * it, and an existing roster upgrading to this version is left alone.
+ *
+ * The seeded agent is deliberately unbound — no model binding exists until
+ * the person adds one, so it answers as the offline mock and its persona
+ * says so. Nothing here installs the Hermes CLI; that stays a manual,
+ * documented step in the Agent Store (see catalog.ts).
+ *
+ * Returns true when an agent was created, so the caller can persist it.
+ */
+export function seedDefaultAgent(db: LocalDatabase, roster: AgentRoster, clock: () => number): boolean {
+  if (db.get('host_settings', SEEDED_DEFAULT_AGENT_KEY) !== null) return false;
+  let seededId: string | null = null;
+  if (roster.list(true).length === 0) {
+    const agent = roster.create({
+      displayName: 'Hermes',
+      persona: t('seed.hermes.persona'),
+      // Same unbound shape the agent-create handler uses; a real model is a
+      // separate binding the person makes in Settings.
+      model: { provider: 'local', model: 'bundled-runtime', parameters: {} },
+    });
+    seededId = agent.id;
+    // Written directly, like the marker: a full save() here would rewrite
+    // every table during restore and prune rows restore deliberately left
+    // on disk until the next save.
+    db.put('agents', agent.id, agent, { kind: 'agent' });
+  }
+  db.put('host_settings', SEEDED_DEFAULT_AGENT_KEY, { decidedAt: clock(), seededAgentId: seededId });
+  return seededId !== null;
 }

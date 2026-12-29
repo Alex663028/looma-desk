@@ -27,7 +27,9 @@ single background exception described under "Update check" below.
   `LOOMA_DISABLE_UPDATE_CHECK=1` before launch to disable it completely.
 - **Agent Store / optional runtimes.** Installing or updating an external agent CLI or
   its private runtime is an explicit action; the download comes from the source named
-  in the catalog.
+  in the catalog. The Hermes Agent catalog entry is manual: looma downloads
+  nothing for it, and the Hermes agent seeded on first launch is a local,
+  unbound roster entry that sends nothing anywhere until you bind a model.
 - **MCP tool servers.** An MCP server is an external process you register with its own
   command and manifest. Its network behaviour is governed by that server, not by Looma
   Desk.

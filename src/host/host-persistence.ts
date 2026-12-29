@@ -223,6 +223,11 @@ export class HostPersistence {
     h.statusLines.clear();
     const agents = h.db.list<Agent>('agents');
     h.roster.import(agents, true); n += agents.length;
+    // Adopt the on-disk ids like the trimmed tables below: without this, an
+    // agent deleted as the first action after launch was never removed from
+    // disk (the writer only deletes rows it has seen) and came back on the
+    // next start — which would also resurrect the seeded default agent.
+    h.writer.adopt('agents', agents.map((a) => a.id));
     for (const g of h.db.list<Group>('groups')) {
       h.engine.groups.set(g.id, g);
       h.engine.ledger.setLimit(g.id, {

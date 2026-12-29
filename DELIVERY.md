@@ -4,6 +4,30 @@ What this is, how to run it, what has been verified, and what is honestly not do
 
 - **Product:** Looma Desk — a local-first desktop control plane for a team of AI agents.
 
+- **2026-12-28/29 audit-fix and 0.8.x pass (0.7.6–0.8.2;
+  `package.json`/`APP_VERSION` 0.8.2):** 0.7.6 closes the 2026-12-28
+  security audit (private sandbox workdirs, updater installer in app data
+  re-verified before install, MCP HTTP hardening, write-named tool approval,
+  looma-node 0.1.1 symlink fix). 0.7.7–0.7.9: Windows renderer sandbox off
+  by default, wide conversation pane, simulated-human test fixes, manual
+  update check always reports back. 0.7.10 flips the Electron `RunAsNode`
+  fuse off (plus `NODE_OPTIONS`/inspect fuses) so an inherited
+  `ELECTRON_RUN_AS_NODE=1` cannot turn a double-click into a silent Node
+  exit; 0.7.11 discovers updates via the github.com `releases/latest`
+  redirect, with the GitHub API only as fallback. 0.8.0 is the
+  single-sidebar shell (navigation and the conversation list in one
+  264px sidebar, ZCode/DSH/WorkBuddy style). 0.8.1 verifies the fuses in
+  the shipped exe, gives the NSIS installer an install-directory page
+  (assisted, still per-user), and adds launch tracing. 0.8.2 fixes the
+  tab bar scrolling the page body on re-render and seeds a default
+  **Hermes** agent on first launch (unbound, offline mock until a model
+  is bound; Nous Research's Hermes Agent is listed in the Agent Store as
+  a manual MIT entry — looma does not bundle its installer or a model
+  key). **Honest launch status:** on the maintainer's Windows machine,
+  double-clicking the installed app still does not reliably open a
+  window; the shipped `Start Looma Desk (compatibility).cmd` launcher
+  works, and since 0.8.1 `startup.log` records each launch step so the
+  failure point is visible. Installers remain unsigned.
 - **2026-12-27 remote-node and in-client-update pass (published v0.7.0–v0.7.5;
   `package.json`/`APP_VERSION` 0.7.5):** v0.7.0 ships **looma-node**, a
   zero-dependency daemon under `node/` that turns an always-on machine into a
@@ -186,11 +210,11 @@ and an ASCII-only output path.
 | **Models** | Any OpenAI-compatible or Anthropic-compatible endpoint. Per-agent binding; cost comes from the provider's own token counts. The agent store is separate and is not an inference backend. |
 | **Remote** | A phone pairs over TLS with a single-use code, proves pinned Ed25519 identities in a mutual handshake, then signs every request. Capabilities are granted per device; revocation takes effect on the next request. |
 | **Remote nodes** | looma-node (`node/`, packaged by `pnpm run package:node`) turns an always-on machine into a remote MCP node the same default-deny, approval and audit rules govern. Bearer-token auth, optional IP allowlist, tool groups (`system` on; `files` root-confined, `schedule` allowlist-only, `ha`) off unless enabled. No TLS in the daemon — LAN/VPN only. |
-| **Updates** | In-client since 0.7.1: check GitHub Releases (once after launch, can be turned off), download the installer, verify its SHA-256 against the release `SHA256SUMS.txt`, install only on explicit confirmation. Never silent, never self-installing; update traffic uses Chromium's network stack (0.7.3) so the system proxy applies, with a manual-download fallback link. |
+| **Updates** | In-client since 0.7.1: check GitHub Releases once after launch (can be turned off) via the github.com `releases/latest` redirect, GitHub API only as fallback (0.7.11); download the installer, verify its SHA-256 against the release `SHA256SUMS.txt`, install only on explicit confirmation. Never silent, never self-installing; update traffic uses Chromium's network stack (0.7.3) so the system proxy applies, with a manual-download fallback link. |
 | **Durability** | Mutations commit to SQLite before success is reported. Failed transactions do not advance the incremental writer's seen/live state, so changed rows and deletions remain pending for retry. |
 | **Control** | A running round can be stopped or retried from the conversation UI. Retry re-asks that reply's own question under a fresh event id, so inference really runs again. |
 | **Backup** | Settings → 导出数据 writes a plain-JSON archive of local state to `backups/`. Credentials, provider header values and the keystore file are excluded by construction; a paired phone cannot request it. |
-| **Interface** | Chinese and English, eleven panes, shared desktop/mobile view-models, pane-entry loading, visible asynchronous failures, and draft-safe saving. |
+| **Interface** | Chinese and English, eleven panes in a single-sidebar shell (0.8.0: navigation plus the conversation list in one sidebar), shared desktop/mobile view-models, pane-entry loading, visible asynchronous failures, and draft-safe saving. First launch seeds one unbound Hermes agent (0.8.2). |
 
 ---
 
@@ -248,8 +272,8 @@ acceptance evidence.
 
 ## 5. What is not done
 
-1. **Artifacts are unsigned — including every published 0.7.x release.** Releases
-   through v0.7.5 (2026-12-27) were published by `.github/workflows/release.yml`
+1. **Artifacts are unsigned — including every published 0.7.x/0.8.x release.** Releases
+   through v0.8.1 (2026-12-29) were published by `.github/workflows/release.yml`
    to `https://github.com/Alex663028/looma-desk` as NSIS installer, zip, portable
    exe, `SHA256SUMS.txt` and `sbom.cdx.json`, and none of them is code-signed:
    SmartScreen warns, and the in-client updater's SHA-256 check against
@@ -257,7 +281,9 @@ acceptance evidence.
    material (`.signpath/artifact-configuration.xml`, workflow steps gated on
    `SIGNPATH_ORGANIZATION_ID`) is prepared but not active — no application has
    been approved and no signing variable/secret is configured, so the steps
-   skip. Because electron-builder output is not reproducible, bytes from
+   skip. The NSIS installer is assisted since 0.8.1 (install-directory page,
+   per-user, no admin); user data stays in `%APPDATA%` regardless of the
+   chosen directory. Because electron-builder output is not reproducible, bytes from
    different builds differ; each build's `build-info.json` and `SHA256SUMS.txt`
    describe that build's own bytes. (Historical detail: the v0.5.5 tag marks
    `4366379`, v0.5.4 marks `5962bc0`.)
@@ -292,7 +318,8 @@ acceptance evidence.
    as the same user. An unavailable keystore keeps keys in memory for that session.
 7. **No skill marketplace or directory watcher; updates are in-client but never
    silent.** Since 0.7.1 a packaged build checks GitHub Releases once after launch
-   (the check can be turned off), and on request downloads the installer, verifies
+   (the check can be turned off; discovery follows the `releases/latest`
+   redirect since 0.7.11, API as fallback), and on request downloads the installer, verifies
    its SHA-256 against the release `SHA256SUMS.txt`, and starts it only after the
    person confirms. It never downloads or installs an update by itself, and
    because the build is unsigned the Windows installer prompts are part of the
@@ -309,8 +336,9 @@ This is an independent implementation. The capability specification was frozen i
 
 - `scripts/compliance-check.mjs` fails on forbidden identifiers, unattested or disallowed
   dependencies, missing records, or a built-in catalogue entry the product may not point
-  people at. The current gate passes over 366 files, 15 declared dependencies and eight
-  catalogue entries.
+  people at. The current gate passes over 427 files, 15 declared dependencies and eight
+  npm catalogue entries (plus manual entries such as Hermes Agent, which name
+  no package).
 - `scripts/similarity-check.mjs --against <upstream-tree>` provides byte-identity and
   shared-shingle evidence for an after-the-fact review; it is not run while writing code.
 - Every declared dependency is listed in `THIRD_PARTY_NOTICES.md` and attested in

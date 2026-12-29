@@ -1,6 +1,6 @@
 # Verification evidence
 
-Runtime for the current pass (0.7.5): the 0.7.x releases were built and
+Runtime for the current pass (0.8.2): the 0.7.x/0.8.x releases were built and
 published by the GitHub Actions release workflow on windows-latest; the
 gate numbers re-measured for this entry ran on Linux with Node v24.22.1,
 pnpm 11.22.0, TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1
@@ -14,6 +14,41 @@ pnpm 11.22.0, TypeScript 5.9, React 19.3.1, Vite 7.3.8, Electron 45.4.1
 > after packaging and use `--require-distributables` (or
 > `LOOMA_VERIFY_REQUIRE_DISTRIBUTABLES=1`). Checksum generation/checking is also a
 > post-build step, not part of `pnpm run verify`.
+
+## 2026-12-28/29 — audit fixes, fuses, single sidebar, Hermes seed (0.7.6–0.8.2)
+
+| Version | What shipped |
+|---|---|
+| 0.7.6 | 2026-12-28 security-audit fixes (sandbox workdirs, updater re-verify, MCP HTTP hardening, write-named approval); looma-node 0.1.1 |
+| 0.7.7–0.7.9 | Windows renderer sandbox off by default, wide conversation pane, simulated-human test fixes, manual update check always reports |
+| 0.7.10 | Electron `RunAsNode`/`NODE_OPTIONS`/inspect fuses off |
+| 0.7.11 | Update discovery via the github.com `releases/latest` redirect, API as fallback |
+| 0.8.0 | Single-sidebar shell (navigation + conversation list in one sidebar) |
+| 0.8.1 | Fuses verified in the shipped exe, NSIS install-directory page, launch tracing in `startup.log` |
+| 0.8.2 | Tab bar no longer scrolls the page body on re-render; first launch seeds one unbound Hermes agent; Hermes Agent catalog entry (manual, MIT) |
+
+- **0.8.2 gate, re-measured on this tree** (Linux, Node v24.22.1,
+  `ELECTRON_SKIP_BINARY_DOWNLOAD=1`, full `pnpm run verify`): **PASS** —
+  compliance 427 files, quality gate 432 files / 0 recorded debt, golden
+  journey PASS (first run now starts with the seeded Hermes), **1252 tests:
+  1245 passing, 0 failed, 7 skipped** (Windows-only paths), coverage
+  **95.19% lines / 84.70% branches / 91.86% functions** against the 85/75/80
+  thresholds, five typechecks, icon PASS. The packaged-Electron runtime
+  probe is SKIP under `ELECTRON_SKIP_BINARY_DOWNLOAD=1`.
+- **Seed behaviour is test-pinned:** first launch creates exactly one
+  unbound Hermes (offline mock, no model faked), deleting it never
+  resurrects it (schema v8 `host_settings` marker), and an existing roster
+  is left alone. The compliance gate still bans the upstream studio
+  identifiers; only the bare word was released for Nous Research's
+  unrelated MIT project (see `docs/COMMERCIAL.md`).
+- **Not verified — honest launch status:** on the maintainer's Windows
+  machine, double-clicking the installed app still does not reliably open a
+  window as of 0.8.1/0.8.2. The shipped compatibility launcher works, and
+  `startup.log` launch tracing (0.8.1) shows where a double-click dies, but
+  no fix is claimed. The 0.8.0 sidebar and the seeded Hermes have not had a
+  human click-through on that machine yet, and no Hermes CLI install /
+  `hermes setup` round-trip has been exercised — the catalog entry is
+  detection-only by design. Installers remain **unsigned**.
 
 ## 2026-12-27 — remote nodes, in-client updates, conversation restyle (0.7.0–0.7.5, published)
 

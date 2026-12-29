@@ -192,6 +192,26 @@ export const CATALOG: AgentPackage[] = [
     notes: null,
   },
   {
+    // Nous Research's Hermes Agent (MIT) — a different project from the
+    // similarly named desktop studio the compliance gate guards against; see
+    // docs/COMMERCIAL.md. Manual on purpose: the official installer pulls in
+    // its own Python/Node/browser toolchain (hundreds of MB) and the agent
+    // still needs `hermes setup` with a model provider key before it can
+    // answer, so there is nothing honest for looma to automate or bundle.
+    id: 'hermes-agent',
+    name: 'Hermes Agent',
+    publisher: 'Nous Research',
+    get description() { return t('catalog.desc.hermesAgent'); },
+    kind: 'manual',
+    packageName: null,
+    binary: 'hermes',
+    versionArgs: ['--version'],
+    license: 'MIT',
+    homepage: 'https://hermes-agent.nousresearch.com',
+    verified: true,
+    get notes() { return t('catalog.notes.hermesAgent'); },
+  },
+  {
     id: 'grok',
     name: 'Grok CLI',
     publisher: 'xAI',
@@ -492,7 +512,9 @@ export function packageWarning(pkg: AgentPackage): string | null {
     return pkg.notes ?? t('catalog.warn.unverified');
   }
   if (pkg.kind === 'manual') {
-    return t('catalog.warn.manual');
+    // A manual entry's notes carry the actual install route (the official
+    // command, the setup step); the generic line is only the fallback.
+    return pkg.notes ?? t('catalog.warn.manual');
   }
   return null;
 }

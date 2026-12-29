@@ -1,9 +1,17 @@
 # Troubleshooting
 
+> **Known launch status (0.8.1/0.8.2).** On the maintainer's Windows machine,
+> double-clicking the installed app still does not reliably open a window —
+> this is **not** fixed yet. The shipped
+> `Start Looma Desk (compatibility).cmd` launcher (beside the executable)
+> works. Since 0.8.1 every launch writes step-by-step tracing to
+> `startup.log`, so where a double-click dies is now visible instead of
+> silent; the sections below are how to read it.
+
 > **Path note.** Every `release\win-unpacked\...` path below is *build output*: it
 > appears only after `pnpm run dist:dir` on a machine with the Electron binary
 > installed, and it is git-ignored. A checkout that ships only the installers has
-> `release\Looma Desk-0.5.5-portable.exe` and `release\Looma Desk-0.5.5-x64.exe`
+> `release\Looma Desk-<version>-portable.exe` and `release\Looma Desk-<version>-x64.exe`
 > instead — use those, or run `dist:dir` first.
 
 ## Confirmed cause on this machine: the Chromium sandbox cannot start

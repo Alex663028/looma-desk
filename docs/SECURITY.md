@@ -334,8 +334,11 @@ a cloud drive, its structural secret handling is a property of the builder:
 ## In-client updates
 
 The update service (`src/host/update-service.ts`) only ever connects to this
-repository's GitHub Releases: discovery, the installer and `SHA256SUMS.txt` are
-fetched from trusted release URLs, redirects are followed by hand and refused
+repository's GitHub Releases: discovery follows the github.com
+`releases/latest` redirect to learn the newest tag (the GitHub API is only a
+fallback when the redirect cannot answer, 0.7.11), the installer and
+`SHA256SUMS.txt` are fetched from trusted release URLs, redirects are
+followed by hand and refused
 unless every hop stays on https and a GitHub asset host, and the downloaded
 installer must match its published SHA-256 before it can be installed. The
 checksum file itself can be authenticated offline: when a release publishes
@@ -353,8 +356,14 @@ local-API only and absent from the remote gateway capability table.
 
 A desktop app that exits silently is a security problem as much as a usability one:
 the user cannot tell a crash from a block. `src/shell/startup-log.ts` makes every
-startup step observable, and an unwritable data directory is reported and worked
-around instead of crashing Chromium's singleton lock.
+startup step observable (`startup.log`, with launch tracing since 0.8.1), and an
+unwritable data directory is reported and worked around instead of crashing
+Chromium's singleton lock. The packaged exe also ships with the Electron
+`RunAsNode` / `NODE_OPTIONS` / CLI-inspect fuses off (0.7.10), verified in the
+built executable by `scripts/verify-fuses.mjs` (0.8.1), so an inherited
+`ELECTRON_RUN_AS_NODE=1` cannot silently turn a double-click into a Node exit.
+Honest status: on the maintainer's machine double-click launch is still not
+reliable; the compatibility launcher works — see `docs/TROUBLESHOOTING.md`.
 
 ## Plugins and MCP servers
 

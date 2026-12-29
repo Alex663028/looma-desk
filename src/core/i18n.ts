@@ -18,8 +18,16 @@ const zh = {
   'catalog.desc.codebuddy': '腾讯的终端 AI 助手。',
   'catalog.desc.grok': 'xAI 的 Grok 命令行客户端。',
   'catalog.desc.dsh': '本机正在使用的智能体运行时。',
+  'catalog.desc.hermesAgent': 'Nous Research 的开源智能体（MIT），自带工具与记忆，需自备模型服务商的 key。',
   'catalog.license.unknown': '未知',
   'catalog.license.releaseNotes': '见发行说明',
+  'catalog.notes.hermesAgent':
+    '官方安装（Windows PowerShell）：iex (irm https://hermes-agent.nousresearch.com/install.ps1)。'
+    + '安装器会装 uv/Python/Node 等数百 MB 工具链，looma 不打包它。'
+    + '装完运行 hermes setup 配置模型服务商与 API key 后才能真正使用；这里只做检测与版本显示。',
+  'seed.hermes.persona':
+    '你是 Hermes，looma 预置的默认智能体。绑定模型（设置 → 模型）后即可真实对话；未绑定时为离线模拟。'
+    + '也可以按 Agent 商店里 Hermes Agent 的说明安装官方 Hermes CLI 并运行 hermes setup 配置模型 key。',
   'catalog.notes.grok': '未找到 xAI 官方发布的 npm 包。请先核对官方文档，确认安装方式后再手动安装。',
   'catalog.notes.dsh': '通常随桌面版一起安装，不需要单独装。这里只做检测与版本显示。',
   'catalog.err.notObject': '目录项必须是一个对象',
@@ -156,8 +164,21 @@ const en: Record<CoreMessageKey, string> = {
   'catalog.desc.codebuddy': "Tencent's terminal AI assistant.",
   'catalog.desc.grok': "xAI's Grok command-line client.",
   'catalog.desc.dsh': 'The agent runtime this machine is currently using.',
+  'catalog.desc.hermesAgent':
+    "Nous Research's open-source agent (MIT) with its own tools and memory; "
+    + 'bring your own model provider key.',
   'catalog.license.unknown': 'Unknown',
   'catalog.license.releaseNotes': 'See release notes',
+  'catalog.notes.hermesAgent':
+    'Official install (Windows PowerShell): iex (irm https://hermes-agent.nousresearch.com/install.ps1). '
+    + 'The installer pulls in a uv/Python/Node toolchain of several hundred MB, so looma does not bundle it. '
+    + 'Afterwards run hermes setup to configure a model provider and API key before it can really answer; '
+    + 'this entry only detects it and shows its version.',
+  'seed.hermes.persona':
+    'You are Hermes, the default agent looma seeds on first launch. '
+    + 'Bind a model (Settings -> Models) for real replies; unbound, you are an offline mock. '
+    + 'You can also install the official Hermes CLI from the Agent Store entry '
+    + 'and run hermes setup to configure a model key.',
   'catalog.notes.grok':
     'No official xAI npm package was found. Check the official documentation before installing manually.',
   'catalog.notes.dsh':

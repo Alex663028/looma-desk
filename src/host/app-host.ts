@@ -52,7 +52,7 @@ import { ModelAgentAdapter } from '../core/models/model-adapter.ts';
 import type { ChatToolCall, ChatToolDefinition, CredentialStore } from '../core/models/types.ts';
 import { HostError } from './host-error.ts';
 import {
-  buildCredentialsStore, loadCatalog, loadToolchainDirs,
+  buildCredentialsStore, loadCatalog, loadToolchainDirs, seedDefaultAgent,
 } from './host-bootstrap.ts';
 import {
   attemptsForAgent, priceForAgent as priceForAgentWith,
@@ -601,9 +601,20 @@ export class AppHost {
     });
   }
 
-  /** Restores persisted state into the live services; see HostPersistence. */
+  /**
+   * Restores persisted state into the live services; see HostPersistence.
+   * A first launch (empty roster, no seed marker yet) also gets the default
+   * Hermes agent, written straight to disk so it survives a force-kill
+   * before the first mutation-triggered save.
+   */
   restore(): number {
-    return this.persistence.restore();
+    const restored = this.persistence.restore();
+    if (seedDefaultAgent(this.db, this.roster, this.clock)) {
+      // The seeded row is already on disk; adopt it so deleting the agent as
+      // the first action after launch removes the row instead of reviving it.
+      this.writer.adopt('agents', this.roster.list(true).map((a) => a.id));
+    }
+    return restored;
   }
 
   close(): void {

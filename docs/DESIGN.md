@@ -61,11 +61,18 @@ JavaScript that needs to agree with it.
 A grid, not floats:
 
 ```
-rail (220px, or 56px collapsed) │ main (1fr) │ inspector (340px, optional)
+sidebar (264px, or 56px collapsed) │ main (1fr) │ inspector (340px, optional)
 ```
 
-The inspector is dropped below 1080px so the main column never gets squeezed. The
-rail collapses rather than disappearing, because the panes must stay one click away.
+Since 0.8.0 there is one sidebar, not a rail plus a list column: navigation
+and the contextual list (the conversation list on the conversations pane)
+live in the same 264px sidebar, the way ZCode/DSH/WorkBuddy lay it out. The
+inspector is dropped below 1080px so the main column never gets squeezed, and
+it starts closed on the conversations pane so the chat keeps the full width.
+The sidebar collapses rather than disappearing, because the panes must stay
+one click away. The tab bar above the main column scrolls sideways by
+adjusting its own `scrollLeft` only — never `scrollIntoView`, which would
+also scroll the page body on every re-render.
 
 ## Component vocabulary
 

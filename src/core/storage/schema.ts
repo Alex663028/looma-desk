@@ -11,7 +11,7 @@
 // created, so a fresh database and an upgraded one differed forever. Add a new
 // version instead of editing an old one.
 
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 export const TABLES = [
   'agents',
@@ -39,6 +39,7 @@ export const TABLES = [
   'plugin_bindings',
   'mcp_servers',
   'tool_call_audit',
+  'host_settings',
   'schema_migrations',
 ] as const;
 
@@ -128,13 +129,25 @@ const V6_STATEMENTS: string[] = [entityTable('mcp_servers')];
  */
 const V7_STATEMENTS: string[] = [entityTable('tool_call_audit')];
 
+
+/**
+ * v8: host-level settings that are not entities — one-shot markers such as
+ * "the default agent was already seeded", which must survive the person
+ * deleting every agent (an empty roster alone cannot tell first launch from
+ * a deliberate clear-out).
+ */
+const V8_STATEMENTS: string[] = [entityTable('host_settings')];
+
 /**
  * Every statement the current schema consists of, newest last.
  *
  * Useful for inspection and for a test that proves the frozen versions add up to
  * this list; it is not what `open()` runs.
  */
-export const DDL: string[] = [...V1_STATEMENTS, ...V2_STATEMENTS, ...V3_STATEMENTS, ...V4_STATEMENTS, ...V5_STATEMENTS, ...V6_STATEMENTS, ...V7_STATEMENTS];
+export const DDL: string[] = [
+  ...V1_STATEMENTS, ...V2_STATEMENTS, ...V3_STATEMENTS, ...V4_STATEMENTS,
+  ...V5_STATEMENTS, ...V6_STATEMENTS, ...V7_STATEMENTS, ...V8_STATEMENTS,
+];
 
 export interface Migration {
   version: number;
@@ -150,4 +163,5 @@ export const MIGRATIONS: Migration[] = [
   { version: 5, name: 'persist plugin bindings', statements: V5_STATEMENTS },
   { version: 6, name: 'persist mcp servers', statements: V6_STATEMENTS },
   { version: 7, name: 'persist mcp tool call audit', statements: V7_STATEMENTS },
+  { version: 8, name: 'persist host settings markers', statements: V8_STATEMENTS },
 ];

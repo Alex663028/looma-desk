@@ -31,8 +31,9 @@ and control what they remember — with hard cost caps, local storage, and a ful
 audit trail. The application owns orchestration, storage and UI; it delegates only
 single-agent inference to interchangeable adapters.
 
-> **Status: M7 + hardening.** A real desktop application with a phone companion.
-> `pnpm run dist:release` produces a one-click NSIS installer plus zip and portable
+> **Status: M7 + hardening (0.8.2).** A real desktop application with a phone companion.
+> `pnpm run dist:release` produces an assisted NSIS installer (with an
+> install-directory page) plus zip and portable
 > Windows x64 artifacts, each self-contained with the Electron runtime; the renderer,
 > main process and TLS remote gateway are all inside the package. Real model integration (any OpenAI/Anthropic-compatible endpoint), durable
 > local SQLite, and device-level remote security (Ed25519 identities, mutual
@@ -40,6 +41,36 @@ single-agent inference to interchangeable adapters.
 > host, gateways and renderer view-models. The 2026-12-17 pass adds MCP tool servers,
 > a task board and expanded memory management.
 
+> **0.8.2** fixes the tab bar scrolling the whole page on re-render (clicking
+> "check for updates" in Settings jumped back to the top) and seeds a default
+> **Hermes** agent on first launch: it appears in the roster ready to bind a
+> model, and answers as the offline mock until you do. Nous Research's
+> Hermes Agent (MIT) is also listed in the Agent Store as a manual entry with
+> its official install command — looma does not bundle it (its installer is
+> hundreds of MB and it needs your own model key via `hermes setup`), and
+> deleting the seeded agent never brings it back.
+>
+> **0.8.1** verifies the Electron fuses in the shipped executable, gives the
+> NSIS installer an install-directory page (still per-user, no admin; data
+> stays in `%APPDATA%`), and adds launch tracing to `startup.log`. Honest
+> status: on the maintainer's Windows machine, double-clicking the installed
+> app still does not reliably open a window; the shipped
+> `Start Looma Desk (compatibility).cmd` launcher works, and the startup log
+> now shows where a double-click dies. See
+> [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+>
+> **0.8.0** is the single-sidebar shell: navigation and the conversation list
+> live in one sidebar, like ZCode / DSH / WorkBuddy, instead of a rail plus a
+> separate list column.
+>
+> **0.7.11** discovers updates via the github.com `releases/latest` redirect,
+> with the GitHub API only as fallback; **0.7.10** flips the Electron
+> `RunAsNode` fuse off so an inherited `ELECTRON_RUN_AS_NODE=1` cannot turn a
+> double-click into a silent exit; **0.7.7–0.7.9** turn the Windows renderer
+> sandbox off by default, widen the conversation pane, fix the
+> simulated-human test findings, and make a manual update check always
+> report back.
+>
 > **0.7.6** is a security-fix release from the 2026-12-28 audit: sandboxed
 > MCP servers/plugins without an explicit workdir now get a private
 > per-instance directory instead of the whole temp folder, the updater keeps
@@ -110,18 +141,20 @@ trust. The Windows installer is still unsigned (SmartScreen guidance below).
 
 ## Try it in 30 seconds
 
-1. Download `Looma.Desk-0.7.6-x64.exe` from
+1. Download `Looma.Desk-0.8.2-x64.exe` from
    [Releases](https://github.com/Alex663028/looma-desk/releases) (Windows x64,
    per-user install, no admin needed; zip and portable builds are there too).
 2. The build is unsigned, so SmartScreen will warn. Verify first, then run:
-   `Get-FileHash ".\Looma.Desk-0.7.6-x64.exe" -Algorithm SHA256` and compare
+   `Get-FileHash ".\Looma.Desk-0.8.2-x64.exe" -Algorithm SHA256` and compare
    with `SHA256SUMS.txt` from the same Release; if it matches, choose
    **More info → Run anyway**.
-3. Open **Models**, add a provider (presets include OpenAI, Anthropic, DeepSeek,
+3. First launch seeds a **Hermes** agent so the roster is not empty. Open
+   **Models**, add a provider (presets include OpenAI, Anthropic, DeepSeek,
    Moonshot, OpenRouter, Ollama, LM Studio), save a key, add a model, press
    **Test**.
-4. Bind an agent to the model and send the first group message. Unbound agents
-   use an offline mock, so you can explore the UI without spending anything.
+4. Bind Hermes (or any agent) to the model and send the first message.
+   Unbound agents use an offline mock, so you can explore the UI without
+   spending anything.
 
 ## Install (end users)
 
@@ -129,27 +162,40 @@ No Node.js, pnpm or other runtime is needed: the Windows x64 installer bundles t
 Electron runtime (Chromium + Node 24), the host, the renderer and the built-in SQLite
 engine.
 
-1. Download `Looma Desk-0.7.6-x64.exe` (the NSIS installer) from the GitHub Release
-   for the version you want, or use `Looma Desk-0.7.6-x64.zip` / the
+1. Download `Looma Desk-0.8.2-x64.exe` (the NSIS installer) from the GitHub Release
+   for the version you want, or use `Looma Desk-0.8.2-x64.zip` / the
    `-portable.exe` when you prefer no installation.
-2. Double-click the installer. It installs for the current user without admin
-   elevation, creates Desktop and Start-menu shortcuts and launches Looma Desk.
+2. Double-click the installer. Since 0.8.1 it is an assisted wizard with an
+   install-directory page, so you can choose which drive it lives on; it still
+   installs for the current user without admin elevation, creates Desktop and
+   Start-menu shortcuts and launches Looma Desk. Your data stays in
+   `%APPDATA%\Looma Desk\` whichever directory you pick.
 3. The build is unsigned, so Windows SmartScreen may show "Windows protected your PC";
    check the SHA-256 against `SHA256SUMS.txt` from the same Release, then choose
    **More info → Run anyway**. GitHub replaces spaces in release attachment names
-   with dots, so the downloaded installer is named `Looma.Desk-0.7.6-x64.exe` while
-   `SHA256SUMS.txt` lists the same bytes as `Looma Desk-0.7.6-x64.exe`; hash the file
+   with dots, so the downloaded installer is named `Looma.Desk-0.8.2-x64.exe` while
+   `SHA256SUMS.txt` lists the same bytes as `Looma Desk-0.8.2-x64.exe`; hash the file
    you actually downloaded:
-   `Get-FileHash ".\Looma.Desk-0.7.6-x64.exe" -Algorithm SHA256`.
-4. On first launch open **Models** to add an API provider/key; the app itself starts
-   offline and stores its data in `%APPDATA%\Looma Desk\`.
+   `Get-FileHash ".\Looma.Desk-0.8.2-x64.exe" -Algorithm SHA256`.
+4. On first launch a default **Hermes** agent is seeded (unbound — offline
+   mock until you bind a model). Open **Models** to add an API provider/key;
+   the app itself starts offline and stores its data in
+   `%APPDATA%\Looma Desk\`.
+5. If double-clicking the installed app does nothing on your machine, use the
+   shipped `Start Looma Desk (compatibility).cmd` beside the executable, and
+   check `startup.log` in the data folder — since 0.8.1 it records each
+   launch step. This is a known, not-yet-fixed issue on the maintainer's
+   machine; see [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
 Optional features fetch their own external pieces on demand: the Agent Store installs
-external agent CLIs, MCP servers are external processes you register, and model calls
-go to the provider you configure.
+external agent CLIs (Hermes Agent is the exception — a manual entry pointing at
+Nous Research's official installer, because that installer is hundreds of MB
+and needs your own model key), MCP servers are external processes you register,
+and model calls go to the provider you configure.
 
-**Updates:** after launch the client asks GitHub's Releases API once whether a newer
-version exists (turn this off in **Settings → About / Update**, or set
+**Updates:** after launch the client follows the github.com `releases/latest`
+redirect once to learn whether a newer version exists (the GitHub Releases
+API is only a fallback when the redirect cannot answer) (turn this off in **Settings → About / Update**, or set
 `LOOMA_DISABLE_UPDATE_CHECK=1`); a newer release lights up the status bar, and from
 Settings you can download it in-client — the installer is verified against the
 release's `SHA256SUMS.txt` before the **Install and restart** button appears. The
@@ -181,8 +227,8 @@ Desktop / installer (all three targets bundle the Electron runtime):
 
 ```sh
 pnpm run dist:dir          # unpacked app in release/win-unpacked (build output, git-ignored)
-pnpm run dist              # one-click NSIS installer + portable .exe + .zip
-pnpm run dist:nsis         # one-click NSIS installer (needs an interactive desktop)
+pnpm run dist              # assisted NSIS installer + portable .exe + .zip
+pnpm run dist:nsis         # assisted NSIS installer (needs an interactive desktop)
 pnpm run dist:release      # all three: NSIS installer, zip, portable .exe
 ```
 
@@ -212,7 +258,7 @@ pnpm run verify            # compliance + runtime + quality gate + golden journe
 | F2 group chat — turn policies, idempotent send, hard budget stop | implemented + tested + UI |
 | F3 skills — parse, install, enable/revoke, version, global/agent/group bindings, persisted injection | implemented + tested + UI |
 | Adapter plugins — separate process per turn, manifest contract, per-agent routing | implemented + tested + UI (management and routing; a plugin is isolated by process, not sandboxed) |
-| Agent store — install/update/remove external agent CLIs, private Node runtime | implemented + tested + UI (management only; not an inference backend) |
+| Agent store — install/update/remove external agent CLIs, private Node runtime; Hermes Agent listed as a manual MIT entry (official installer + `hermes setup` key, not bundled) | implemented + tested + UI (management only; not an inference backend) |
 | F4 memory — 4 scopes, retrieval, injection audit, edit/forget/scoped clear/export, expiry pruning on restore/save/recall | implemented + tested + UI |
 | Tasks — per-group tasks with owners, dependencies, dispatch attempts, escalation and a task panel | implemented + tested + UI |
 | MCP tool servers — manifest install (starts disabled)/enable/remove, per-agent tool grants (default-deny), human approval for destructive calls, optional OS sandbox per server/plugin (bubblewrap/Seatbelt; refused where none exists), per-turn tool schema discovery, model tool calls and bounded result loops, filtered env, Windows `.cmd`/`.bat` launch with metacharacter refusal | implemented + tested + UI |
@@ -364,8 +410,11 @@ every request afterwards is signed and replay-protected.
 
 ## Using it
 
-The window is a sidebar plus a work area. The sidebar switches panes; the work area
-shows the selected one. The menu button at the top of the sidebar opens the app menu
+The window is a single sidebar plus a work area (0.8.0). The sidebar switches
+panes and hosts the contextual list — on the conversations pane that is the
+conversation list itself, not a second column; the work area shows the
+selected pane, with open panes as tabs that scroll sideways inside their own
+tab bar. The menu button at the top of the sidebar opens the app menu
 (new, settings, refresh, reload, zoom, full screen, DevTools, minimize, close, quit);
 the app has no native menu bar.
 
@@ -486,7 +535,7 @@ Two GitHub Actions workflows do this automatically:
 To cut a release:
 
 ```bash
-git tag v0.7.6 && git push origin v0.7.6
+git tag v0.8.2 && git push origin v0.8.2
 ```
 
 Both release and packaging jobs run on `windows-latest`, not Linux: the test suite
@@ -529,8 +578,10 @@ produce deliverables.
 ## Troubleshooting
 
 If the app does not start, or Windows shows "Windows protected your PC", see
-[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md). It includes a diagnostic script
-and a browser-only path that needs no Chromium sandbox.
+[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md). It includes the honest
+double-click status (compatibility launcher works; `startup.log` tracing
+since 0.8.1), a diagnostic script and a browser-only path that needs no
+Chromium sandbox.
 
 ## Security
 

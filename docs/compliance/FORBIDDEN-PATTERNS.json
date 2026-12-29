@@ -8,7 +8,6 @@
   ],
   "forbiddenPatterns": [
     "ekko",
-    "hermes",
     "sst1_",
     "PLUGIN_API",
     "/api/studio/",

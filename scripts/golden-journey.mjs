@@ -117,8 +117,10 @@ export async function runGoldenJourney(options = {}) {
 
     const initialAgents = await invoke(IPC_CHANNELS.agentList, undefined);
     const initialGroups = await invoke(IPC_CHANNELS.groupList, undefined);
-    check('empty-catalogues', 'first run starts with no agents and no groups',
-      Array.isArray(initialAgents) && initialAgents.length === 0
+    // First run seeds exactly one default agent (Hermes, unbound); no groups.
+    check('empty-catalogues', 'first run starts with the seeded Hermes and no groups',
+      Array.isArray(initialAgents) && initialAgents.length === 1
+        && initialAgents[0].displayName === 'Hermes'
         && Array.isArray(initialGroups) && initialGroups.length === 0,
       `agents=${Array.isArray(initialAgents) ? initialAgents.length : '?'} `
         + `groups=${Array.isArray(initialGroups) ? initialGroups.length : '?'}`);
@@ -145,7 +147,7 @@ export async function runGoldenJourney(options = {}) {
     });
     const createdAgents = await invoke(IPC_CHANNELS.agentList, undefined);
     summary.agents = Array.isArray(createdAgents) ? createdAgents.length : 0;
-    check('agents-created', 'two agents exist after configuration', summary.agents === 2
+    check('agents-created', 'seeded Hermes plus two created agents exist', summary.agents === 3
       && Array.isArray(createdAgents)
       && createdAgents.some((a) => a.id === first.id && a.displayName === 'Quill')
       && createdAgents.some((a) => a.id === second.id && a.displayName === 'Ember'),
@@ -212,7 +214,7 @@ export async function runGoldenJourney(options = {}) {
     const archiveMessages = archive && archive.data && archive.data.messages ? archive.data.messages : {};
     check('backup-content', 'the backup archive reflects the configured team, round and redactions',
       Boolean(archive) && archive.schema === BACKUP_SCHEMA
-        && archiveCounts.agents === 2 && archiveCounts.groups === 1
+        && archiveCounts.agents === 3 && archiveCounts.groups === 1
         && archiveCounts.messages === historyList.length
         && archiveAgents.some((a) => a.id === first.id && a.displayName === 'Quill')
         && archiveAgents.some((a) => a.id === second.id && a.displayName === 'Ember')

@@ -37,6 +37,9 @@ The threat model, and the reasoning behind each of those choices, is in
 - Remote access is off until a person enables it; when on, it is TLS with a mutual
   Ed25519 handshake and per-request signatures.
 - No network listener is opened by default.
+- The packaged executable has the Electron `RunAsNode`, `NODE_OPTIONS` and
+  CLI-inspect fuses flipped off (0.7.10, verified in the shipped exe since
+  0.8.1), so inherited developer-shell variables cannot change how it starts.
 - MCP tool annotations (`readOnlyHint` and friends) are a server's declaration
   about itself, not a verified fact. Local policy outranks them: a write-named
   tool waits for the person's approval even when it claims to be read-only,

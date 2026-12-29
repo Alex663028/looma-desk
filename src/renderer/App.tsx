@@ -28,6 +28,7 @@ import { makeToast, pushToast, type Toast } from './view-model/toasts.ts';
 import { readBootstrap } from './view-model/bootstrap.ts';
 import { t } from './view-model/i18n.ts';
 import { paneEntryLoads } from './view-model/pane-navigation.ts';
+import { tabBarScrollLeft } from './view-model/tab-scroll.ts';
 import { buildAppMenu, detectDesktopShell, type AppMenuItem, type AppMenuSection } from './view-model/app-menu.ts';
 import { changeLocale, useLocale } from './view-model/use-locale.ts';
 import { browserStorage } from './view-model/browser-storage.ts';
@@ -75,6 +76,7 @@ export function App(): React.ReactElement {
   const [paletteOpen, setPaletteOpen] = React.useState(false);
   const [menuOpen, setMenuOpen] = React.useState(false);
   const menuButtonRef = React.useRef<HTMLButtonElement | null>(null);
+  const tabBarRef = React.useRef<HTMLDivElement | null>(null);
   const [toasts, setToasts] = React.useState<Toast[]>([]);
   const [railCollapsed, setRailCollapsed] = React.useState(false);
   // Conversations get the full width (like ZCode / Muse): the inspector starts
@@ -89,6 +91,22 @@ export function App(): React.ReactElement {
       ? window.matchMedia('(prefers-color-scheme: dark)').matches
       : false,
   );
+
+  // Keep the active tab visible by scrolling the tab bar sideways — and only
+  // the tab bar. scrollIntoView would also scroll every scrollable ancestor
+  // (the page body included) on each render, which is how clicking a button
+  // in Settings used to jump the page back to the top. See tab-scroll.ts.
+  React.useEffect(() => {
+    const bar = tabBarRef.current;
+    const tab = bar?.querySelector<HTMLElement>('.tab--on');
+    if (!bar || !tab) return;
+    bar.scrollLeft = tabBarScrollLeft({
+      scrollLeft: bar.scrollLeft,
+      clientWidth: bar.clientWidth,
+      tabLeft: tab.offsetLeft,
+      tabWidth: tab.offsetWidth,
+    });
+  }, [pane, openPanes]);
 
   const notify = React.useCallback((tone: Toast['tone'], message: string) => {
     setToasts((queue) => pushToast(queue, makeToast(`t-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, tone, message, Date.now())));
@@ -591,13 +609,10 @@ export function App(): React.ReactElement {
 
       <div className="main">
         <header className="main__head">
-          <div className="tabbar" role="tablist" aria-label={t('app.openPanes')}>
+          <div className="tabbar" role="tablist" aria-label={t('app.openPanes')} ref={tabBarRef}>
             {openPanes.map((id) => (
               <span
                 key={id}
-                ref={pane === id
-                  ? (el) => el?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-                  : undefined}
                 className={`tab${pane === id ? ' tab--on' : ''}`}
               >
                 <button

@@ -19,6 +19,7 @@ const ALLOWED_TABLES = new Set([
   'providers', 'models', 'model_bindings', 'worktrees',
   'agent_sessions', 'tasks', 'task_dispatches', 'agent_status', 'triggers',
   'provider_rate_limits', 'plugins', 'plugin_bindings', 'mcp_servers', 'tool_call_audit',
+  'host_settings',
 ]);
 
 function assertTable(table: string): void {

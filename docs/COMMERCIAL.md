@@ -22,6 +22,10 @@ Ekko Studio（原 Hermes Studio）用的是 **BSL-1.1**，而 BSL 的关键点�
 
 所以真正的分界线不是"像不像"，而是**产物里有没有上游的东西**。
 
+注意区分同名不同项目：Nous Research 的 Hermes Agent 是 MIT 许可的独立项目，
+与 Ekko（原 Hermes Studio）无关；本仓库仅在第三方 agent 目录中引用其名称，
+不打包、不分发其代码，门禁继续禁 `hermes-web-ui` / `hermes-studio` / `ekko` 等上游标识。
+
 ## 1. 风险分层：先对号入座
 
 这决定了你要不要找律师、以及找律师时说什么。
@@ -49,7 +53,7 @@ Ekko Studio（原 Hermes Studio）用的是 **BSL-1.1**，而 BSL 的关键点�
 |---|---|---|---|
 | 1 | 产物里没有上游代码、标识、资产 | **已自动** | `node scripts/compliance-check.mjs`（禁上游标识/依赖）+ `node scripts/similarity-check.mjs --against <upstream>`（逐文件哈希 + 7-token 重叠） |
 | 2 | 不替上游分发它的运行时 | **已自动** | 合规门新增"内置 agent 目录不得出现上游包"检查；`src/core/agents/catalog.ts` 只列出可自由分发的 CLI（Claude Code、Codex、Gemini、OpenCode、Qwen、Kimi、Pi、CodeBuddy，均为 MIT/Apache-2.0 或厂商自有许可） |
-| 3 | 不出现上游品牌字样 | **已自动** | 同一道门禁：`ekko` / `hermes` / `ekkostudio.xyz` / `hermes-web-ui` 等全库禁字，含文档 |
+| 3 | 不出现上游品牌字样 | **已自动** | 同一道门禁：`ekko` / `ekkostudio.xyz` / `hermes-web-ui` / `hermes-studio` 等全库禁字，含文档（裸词 Hermes 已放行，理由见上） |
 | 4 | 商标清关 + 视觉/文案不相似 | **未做，需人工** | 见第 3 节 |
 
 第 2 条容易漏，值得展开：产品本身不复制上游代码不等于安全——如果它的"商店"推荐

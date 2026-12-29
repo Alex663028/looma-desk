@@ -21,7 +21,7 @@ test('golden journey: canonical path completes in-process', async () => {
   assert.equal(result.ok, true, result.failures.join('; '));
   assert.deepEqual(result.checks.map((c) => c.id), EXPECTED_CHECKS);
   assert.ok(result.checks.every((c) => c.ok), result.failures.join('; '));
-  assert.equal(result.summary.agents, 2);
+  assert.equal(result.summary.agents, 3, "seeded Hermes plus the two created agents");
   assert.equal(result.summary.groups, 1);
   assert.equal(result.summary.agentReplies, 2);
   assert.ok(result.summary.messages >= 3, `messages=${result.summary.messages}`);

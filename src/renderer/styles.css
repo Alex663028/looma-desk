@@ -649,7 +649,9 @@ button.statusbar__item {
 
 /* ==== editor-style tab bar ================================================= */
 .main__head { padding-left: var(--space-3); }
-.tabbar { display: flex; align-items: flex-end; gap: 2px; flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+/* position: relative so a tab's offsetLeft is measured inside the bar itself,
+   which is what the sideways-only scroll adjustment in App.tsx relies on. */
+.tabbar { position: relative; display: flex; align-items: flex-end; gap: 2px; flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .tabbar::-webkit-scrollbar { display: none; }
 .tab {
   display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0;
