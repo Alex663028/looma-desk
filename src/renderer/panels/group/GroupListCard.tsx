@@ -56,7 +56,7 @@ export function GroupListCard({
     <>
       <Card title={t('groups.new')}>
         {!createOpen ? (
-          <Button variant="primary" onClick={() => setCreateOpen(true)}>
+          <Button variant="primary" className="conv-new-btn" onClick={() => setCreateOpen(true)}>
             + {t('groups.new')}
           </Button>
         ) : available.length === 0 ? (

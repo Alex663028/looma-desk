@@ -16,6 +16,7 @@ export function Button({
   type = 'button',
   /** Shown as a tooltip; also the only way a disabled button can say why. */
   title,
+  className,
   children,
 }: {
   variant?: 'primary' | 'secondary' | 'danger' | 'ghost';
@@ -23,10 +24,11 @@ export function Button({
   onClick?: () => void;
   type?: 'button' | 'submit';
   title?: string;
+  className?: string;
   children: React.ReactNode;
 }): React.ReactElement {
   return (
-    <button className={`btn btn--${variant}`} disabled={disabled} onClick={onClick} type={type} title={title}>
+    <button className={`btn btn--${variant}${className ? ` ${className}` : ''}`} disabled={disabled} onClick={onClick} type={type} title={title}>
       {children}
     </button>
   );

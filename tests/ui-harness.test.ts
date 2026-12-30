@@ -387,3 +387,19 @@ test('shell: one sidebar hosts nav + contextual list, conversation list not dupl
   const tokens = read('../src/renderer/tokens.css');
   assert.match(tokens, /--rail-width: 264px;/);
 });
+
+// --- 0.8.3: new-conversation button clipped in the single sidebar ---
+test('sidebar: create card cannot shrink, new button is a full-width row', async () => {
+  const { readFileSync } = await import('node:fs');
+  const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+  const css = read('../src/renderer/styles.css');
+  // Fixed head/foot, one scrolling middle: the list scrolls, nothing overlaps.
+  assert.match(css, /\.rail__brand, \.rail__nav, \.rail__foot \{ flex-shrink: 0; \}/);
+  assert.match(css, /\.rail__convlist \{ flex: 1; min-height: 0; overflow-y: auto;/);
+  // Regression: flex children shrink by default, so the create card was
+  // compressed and its button cut in half on short windows.
+  assert.match(css, /\.rail__convlist > \.card \{ flex-shrink: 0; \}/);
+  assert.match(css, /\.conv-new-btn \{\s+width: 100%; height: var\(--btn-height-lg\); flex-shrink: 0;/);
+  const list = read('../src/renderer/panels/group/GroupListCard.tsx');
+  assert.match(list, /className="conv-new-btn"/);
+});

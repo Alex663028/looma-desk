@@ -948,3 +948,22 @@ button.statusbar__item {
 /* conversation detail is the whole pane now that the list lives in the sidebar */
 .panel--conversation-solo { grid-template-columns: minmax(0, 1fr); }
 .panel--conversation-solo .panel__detail--conversation { padding: var(--space-4) var(--space-6) var(--space-5); }
+
+/* ==== 0.8.3: new-conversation button must never be clipped ================
+   The sidebar stacks brand + 11 nav items + context list + foot toggles in
+   one column. Flex children shrink by default, so on a short window the
+   create card was compressed and its button cut in half instead of the
+   list scrolling. Like ZCode/DSH: fixed head/foot, one scrolling middle,
+   and a full-width prominent "+ New conversation" row at its top. */
+.rail__brand, .rail__nav, .rail__foot { flex-shrink: 0; }
+.rail__item { min-height: 28px; }
+.rail__group { padding-top: var(--space-3); }
+.rail__context { overflow: hidden; }
+.rail__context .sidebar__head { flex-shrink: 0; }
+.rail__context .sidebar__list { flex: 1; min-height: 0; overflow-y: auto; }
+.rail__convlist > .card { flex-shrink: 0; }
+.conv-new-btn {
+  width: 100%; height: var(--btn-height-lg); flex-shrink: 0;
+  justify-content: center; font-weight: var(--weight-semibold);
+  border-radius: var(--radius-md);
+}
