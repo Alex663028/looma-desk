@@ -43,7 +43,10 @@ export function makeEventId(prefix = 'ui'): string {
 // across retries, so a retried send can never duplicate a message.
 export function beginSend(state: ComposerState, makeEventId: () => string): ComposerState {
   if (!canSend(state)) return state;
-  const eventId = state.eventId ?? state.lastSentEventId ?? makeEventId();
+  // Only an in-flight/failed attempt reuses its key; a NEW message after a
+  // success must get a fresh key or the host dedupes it as the previous round
+  // (second Enter did nothing).
+  const eventId = state.eventId ?? makeEventId();
   return { ...state, status: 'sending', eventId, error: null };
 }
 

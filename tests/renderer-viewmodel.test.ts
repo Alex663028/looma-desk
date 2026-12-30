@@ -220,6 +220,15 @@ test('composer: success clears the draft and remembers the sent id', () => {
   assert.equal(done.lastSentEventId, 'evt-9');
 });
 
+test('composer: second message after success gets a fresh event id', () => {
+  let n = 0; const make = () => `evt-${++n}`;
+  const first = beginSend(updateText(EMPTY_COMPOSER, 'one'), make);
+  const done = sendSucceeded(first);
+  const second = beginSend(updateText(done, 'two'), make);
+  assert.equal(second.eventId, 'evt-2');
+  assert.notEqual(second.eventId, first.eventId);
+});
+
 test('composer: mention toggles and detection', () => {
   const s = toggleMention(EMPTY_COMPOSER, 'agent-1');
   assert.deepEqual(s.mentions, ['agent-1']);
