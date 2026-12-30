@@ -967,3 +967,8 @@ button.statusbar__item {
   justify-content: center; font-weight: var(--weight-semibold);
   border-radius: var(--radius-md);
 }
+
+/* 0.8.4: left menu fixed, new-conversation always visible */
+.rail { position: sticky; top: 0; height: 100vh; max-height: 100vh; overflow: hidden; flex-shrink: 0; }
+.rail__new { flex-shrink: 0; margin: var(--space-2) 0; background: var(--status-accent); color: #fff; border: 0; cursor: pointer; }
+.rail__convlist > .card:first-child { position: sticky; top: 0; z-index: 2; background: var(--bg-inset); }

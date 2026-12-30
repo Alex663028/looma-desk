@@ -79,6 +79,7 @@ export function App(): React.ReactElement {
   const tabBarRef = React.useRef<HTMLDivElement | null>(null);
   const [toasts, setToasts] = React.useState<Toast[]>([]);
   const [railCollapsed, setRailCollapsed] = React.useState(false);
+  const [newConvSignal, setNewConvSignal] = React.useState(0);
   // Conversations get the full width (like ZCode / Muse): the inspector starts
   // closed there and open on other panes. Switching panes resets it; the
   // toggle still works within a pane.
@@ -506,6 +507,17 @@ export function App(): React.ReactElement {
             {!railCollapsed && <span className="rail__name">{t('app.name')}</span>}
           </button>
         </div>
+        <button
+          type="button"
+          className="conv-new-btn rail__new"
+          onClick={() => {
+            setRailCollapsed(false);
+            navigate('conversations');
+            setNewConvSignal((v) => v + 1);
+          }}
+        >
+          + {!railCollapsed && t('groups.new')}
+        </button>
         <nav className="rail__nav" aria-label={t('app.mainNav')}>
           {PANES.map((p, index) => (
             <React.Fragment key={p.id}>
@@ -550,6 +562,7 @@ export function App(): React.ReactElement {
                   busy={state.roundBusy || state.busy}
                   onSelect={(id) => { void store.selectGroup(id); }}
                   onCreate={(t, ids) => { void store.createGroup(t, ids); }}
+                  createSignal={newConvSignal}
                 />
               </div>
             ) : (

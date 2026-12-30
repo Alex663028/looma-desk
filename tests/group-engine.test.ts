@@ -320,7 +320,7 @@ test('M6: an unbounded round still ends at the absolute turn ceiling', async () 
   const group = engine.createGroup({
     title: 'runaway',
     agentIds: agents,
-    turnPolicy: { kind: 'round-robin', maxTurnsPerRound: 10_000, maxRelayDepth: 10_000, hostAgentId: null },
+    turnPolicy: { kind: 'relay', maxTurnsPerRound: 10_000, maxRelayDepth: 10_000, hostAgentId: null },
     budget: { maxTokens: null, maxCost: null, maxTurns: null, timeoutMs: null },
   });
   const result = await engine.runRound(group.id, human);

@@ -18,7 +18,9 @@ export function selectNextSpeaker(input: SpeakerSelectionInput): Identifier | nu
 
   switch (policy.kind) {
     case 'round-robin':
-      if (turnIndex >= policy.maxTurnsPerRound) return null;
+      // Each member speaks at most once per round: a stale maxTurnsPerRound
+      // (e.g. 10) must not make a single agent answer ten times.
+      if (turnIndex >= Math.min(policy.maxTurnsPerRound, ids.length)) return null;
       return ids[turnIndex % ids.length] ?? null;
 
     case 'mention': {

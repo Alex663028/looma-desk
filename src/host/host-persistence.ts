@@ -368,6 +368,16 @@ export class HostPersistence {
       );
     }
     n += restoredPlugins.records;
+    // A configured model with an unbound agent used to mean silent offline-mock
+    // replies. Bind unbound agents to the first configured model on load.
+    const firstModel = h.registry.listModels()[0];
+    if (firstModel) {
+      for (const agent of h.roster.list()) {
+        if (!h.bindings.has(agent.id) && !h.plugins.adapterFor(agent.id)) {
+          h.bindings.set(agent.id, { providerId: firstModel.providerId, model: firstModel.model });
+        }
+      }
+    }
     // MCP servers are revalidated on the way in for the same reason plugins are: a
     // stored row must not be able to launch a command that an install would refuse.
     const mcpRows = h.db.entries<StoredMcpServerRecord>('mcp_servers');

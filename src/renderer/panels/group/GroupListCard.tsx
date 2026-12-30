@@ -16,6 +16,7 @@ export interface GroupListCardProps {
   busy: boolean;
   onSelect: (id: Identifier) => void;
   onCreate: (title: string, agentIds: Identifier[]) => void;
+  createSignal?: number;
 }
 
 export function GroupListCard({
@@ -29,12 +30,14 @@ export function GroupListCard({
   busy,
   onSelect,
   onCreate,
+  createSignal = 0,
 }: GroupListCardProps): React.ReactElement {
   const [title, setTitle] = React.useState('');
   // With conversations already present the create form collapses to a button
   // so the list gets the column; first run (no groups) shows it open.
   const [createOpen, setCreateOpen] = React.useState(groups.length === 0);
   const [search, setSearch] = React.useState('');
+  React.useEffect(() => { if (createSignal > 0) setCreateOpen(true); }, [createSignal]);
   const available = agents.filter((a) => a.state !== 'archived');
   // Preselect the first agent so "new conversation" is one click, like every
   // chat app; a single agent is a valid conversation.

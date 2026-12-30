@@ -198,7 +198,17 @@ export const modelHandlers: HandlerTable = {
       model,
       ...(label !== undefined ? { label } : {}),
     });
-    return { providerId: info.providerId, model: info.model };
+    // Configuring an API model is the intent to use it: bind every agent that
+    // has no model yet (e.g. the seeded Hermes) instead of silently leaving
+    // them on the offline mock until a second, easily missed binding step.
+    const autoBound: Identifier[] = [];
+    for (const agent of h.roster.list()) {
+      if (!h.bindings.has(agent.id) && !h.plugins.adapterFor(agent.id)) {
+        h.bindings.set(agent.id, { providerId: info.providerId, model: info.model });
+        autoBound.push(agent.id);
+      }
+    }
+    return { providerId: info.providerId, model: info.model, autoBound };
   },
 
   [IPC_CHANNELS.modelRemove]: (host, payload) => {

@@ -403,3 +403,14 @@ test('sidebar: create card cannot shrink, new button is a full-width row', async
   const list = read('../src/renderer/panels/group/GroupListCard.tsx');
   assert.match(list, /className="conv-new-btn"/);
 });
+
+test('sidebar fixed, new-conversation always visible (0.8.4)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+  const css = read('../src/renderer/styles.css');
+  assert.match(css, /\.rail \{ position: sticky; top: 0; height: 100vh;/);
+  assert.match(css, /\.rail__convlist > \.card:first-child \{ position: sticky; top: 0;/);
+  const app = read('../src/renderer/App.tsx');
+  assert.match(app, /conv-new-btn rail__new/);
+  assert.match(app, /createSignal=\{newConvSignal\}/);
+});
