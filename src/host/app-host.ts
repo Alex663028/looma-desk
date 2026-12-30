@@ -58,6 +58,7 @@ import {
   attemptsForAgent, priceForAgent as priceForAgentWith,
 } from './host-pricing.ts';
 import { callAgentTool as callMcpTool, exposedToolName, toolsForAgent as listAgentTools } from './host-tools.ts';
+import { builtinToolsForAgent, callBuiltinTool, isBuiltinTool } from './builtin-tools.ts';
 import type { McpToolRoute } from './host-tools.ts';
 import { runTask as runHostTask, type TaskRunResult } from './host-tasks.ts';
 import type {
@@ -466,20 +467,43 @@ export class AppHost {
    * advertised, so the model cannot discover them accidentally.
    */
   async toolsForAgent(agentId: Identifier, signal?: AbortSignal): Promise<ChatToolDefinition[]> {
-    return listAgentTools({
+    const denied = this.roster.get(agentId)?.tools.denied ?? [];
+    const mcpTools = await listAgentTools({
       mcp: this.mcp,
       roster: this.roster,
       routes: this.mcpToolRoutes,
       recordError: (message) => this.recordError(message),
     }, agentId, signal);
+    // Built-in tools come first and are on by default (denied selectors still
+    // win); MCP tools keep default-deny on top.
+    return [...builtinToolsForAgent(denied), ...mcpTools];
   }
 
-  /** Executes a model tool call through the MCP registry. */
+  /** Workspace root for an agent's built-in file/shell tools. */
+  agentWorkspace(agentId: Identifier): string {
+    const worktree = this.worktrees.list(agentId).at(-1)?.path;
+    if (worktree) return worktree;
+    const safe = agentId.replace(/[^A-Za-z0-9_-]/g, '_') || 'agent';
+    return this.dbPath === ':memory:'
+      ? join(tmpdir(), 'looma-agent-workspaces', String(process.pid), safe)
+      : join(dirname(this.dbPath), 'agent-workspaces', safe);
+  }
+
+  /** Executes a model tool call: built-in tools locally, the rest via MCP. */
   async callAgentTool(
     agentId: Identifier,
     call: ChatToolCall,
     signal?: AbortSignal,
   ): Promise<{ text: string; isError: boolean }> {
+    if (isBuiltinTool(call.name)) {
+      return callBuiltinTool({
+        fetchImpl: this.fetchImpl,
+        workspaceFor: (id) => this.agentWorkspace(id),
+        denied: this.roster.get(agentId)?.tools.denied ?? [],
+        auditToolCall: (input) => { this.toolAudit.record(input); },
+        approveToolCall: (input, sig) => this.toolApprovals.request(input, sig),
+      }, agentId, call, signal);
+    }
     return callMcpTool({
       mcp: this.mcp,
       roster: this.roster,

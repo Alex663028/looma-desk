@@ -15,6 +15,10 @@ A local-first desktop control plane for a team of AI agents.
   (any OpenAI/Anthropic-compatible endpoint, including local Ollama / LM Studio);
   hard budget caps stop a call *before* it spends. API keys are sealed by the OS
   keystore and never enter the UI, logs or exports.
+- **Agents can work out of the box** — built-in tools give every bound agent
+  web search, web fetch, and workspace file list/read by default; file write
+  and shell commands in the agent workspace wait for your approval. Any of
+  them can be denied per agent (`builtin/*`).
 - **Tool access is default-deny** — MCP servers install disabled and are granted
   per agent, per tool; destructive calls need human approval; every call lands in
   an audit log (arguments stored as hashes only); an optional OS sandbox can wrap

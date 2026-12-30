@@ -1,0 +1,376 @@
+// Built-in agent tools: every bound agent can actually work out of the box —
+// search and fetch the web, read/write files in its workspace, and run shell
+// commands there — without first installing and granting an MCP server.
+//
+// Default grant is deliberately split: read-only tools (web_search, web_fetch,
+// file_list, file_read) are advertised to every agent unless its denied list
+// names them (`builtin/<name>`, the bare name, or `builtin/*`). Mutating tools
+// (file_write, shell_exec) are also advertised, but every call waits for the
+// person's approval through the same queue destructive MCP calls use; no
+// approval channel means refusal. MCP tools keep their stricter default-deny.
+//
+// Files and shell are confined to the agent workspace (its latest worktree, or
+// a per-agent folder under the app data directory): paths escaping the root —
+// including through symlinks — are refused. web_fetch refuses non-http(s) URLs
+// and private/loopback hosts so a prompt injection cannot turn it into an SSRF
+// probe of the LAN or the host's own local API.
+import { spawn } from 'node:child_process';
+import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isIP } from 'node:net';
+import type { ChatToolCall, ChatToolDefinition } from '../core/models/types.ts';
+import { childEnvironment } from '../core/child-env.ts';
+import { HostError } from './host-error.ts';
+
+export const BUILTIN_SERVER_ID = 'builtin';
+
+export interface BuiltinToolContext {
+  fetchImpl: typeof fetch;
+  /** Absolute workspace root for this agent; created on first use. */
+  workspaceFor: (agentId: string) => string;
+  denied: readonly string[];
+  auditToolCall?: (input: {
+    actor: string; serverId: string; tool: string;
+    outcome: 'ok' | 'error' | 'denied' | 'cancelled' | 'approval-denied';
+    durationMs: number; args: unknown;
+  }) => void;
+  approveToolCall?: (input: {
+    agentId: string; serverId: string; tool: string; args: unknown;
+    destructive: boolean; openWorld: boolean;
+  }, signal?: AbortSignal) => Promise<boolean>;
+}
+
+interface BuiltinTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  mutating: boolean;
+}
+
+export const BUILTIN_TOOLS: BuiltinTool[] = [
+  {
+    name: 'web_search',
+    description: 'Search the web. Returns result titles, URLs and snippets. Use before answering questions that need current information.',
+    inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+    mutating: false,
+  },
+  {
+    name: 'web_fetch',
+    description: 'Fetch a public http(s) URL and return its readable text (HTML stripped).',
+    inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
+    mutating: false,
+  },
+  {
+    name: 'file_list',
+    description: 'List files in your workspace (relative path, default ".").',
+    inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
+    mutating: false,
+  },
+  {
+    name: 'file_read',
+    description: 'Read a text file from your workspace by relative path.',
+    inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+    mutating: false,
+  },
+  {
+    name: 'file_write',
+    description: 'Write a text file in your workspace by relative path, creating folders. Requires the person\'s approval.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string' }, content: { type: 'string' } },
+      required: ['path', 'content'],
+    },
+    mutating: true,
+  },
+  {
+    name: 'shell_exec',
+    description: 'Run a shell command in your workspace and return stdout/stderr and the exit code. Requires the person\'s approval. Timeout 60s.',
+    inputSchema: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
+    mutating: true,
+  },
+];
+
+const BY_NAME = new Map(BUILTIN_TOOLS.map((t) => [t.name, t]));
+
+export function isBuiltinTool(name: string): boolean {
+  return BY_NAME.has(name);
+}
+
+function deniedBuiltin(denied: readonly string[], name: string): boolean {
+  return denied.some((s) => s === 'builtin/*' || s === `builtin/${name}` || s === name);
+}
+
+/** Built-in tools advertised to this agent (denied selectors still win). */
+export function builtinToolsForAgent(denied: readonly string[]): ChatToolDefinition[] {
+  return BUILTIN_TOOLS
+    .filter((t) => !deniedBuiltin(denied, t.name))
+    .map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }));
+}
+
+const MAX_TEXT = 20_000;
+const FETCH_TIMEOUT_MS = 20_000;
+const SHELL_TIMEOUT_MS = 60_000;
+
+function clip(text: string, max = MAX_TEXT): string {
+  return text.length > max ? `${text.slice(0, max)}\n…[truncated ${text.length - max} chars]` : text;
+}
+
+/** True for loopback/private/link-local literal IPs and obvious local names. */
+export function isPrivateHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return true;
+  const kind = isIP(host);
+  if (kind === 4) {
+    const [a = 0, b = 0] = host.split('.').map(Number);
+    return a === 10 || a === 127 || a === 0
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168)
+      || (a === 169 && b === 254)
+      || (a === 100 && b >= 64 && b <= 127);
+  }
+  if (kind === 6) {
+    return host === '::1' || host === '::'
+      || host.startsWith('fe8') || host.startsWith('fe9')
+      || host.startsWith('fea') || host.startsWith('feb')
+      || host.startsWith('fc') || host.startsWith('fd');
+  }
+  return false;
+}
+
+function publicHttpUrl(raw: string): URL {
+  let url: URL;
+  try { url = new URL(raw); } catch { throw new HostError(`Not a valid URL: ${raw}`); }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new HostError('Only http(s) URLs can be fetched');
+  }
+  if (url.username || url.password) throw new HostError('URLs with embedded credentials are refused');
+  if (isPrivateHost(url.hostname)) throw new HostError('Private or loopback addresses are refused');
+  return url;
+}
+
+async function fetchText(
+  fetchImpl: typeof fetch, url: URL, signal?: AbortSignal,
+): Promise<{ text: string; contentType: string; finalUrl: string }> {
+  let current = url;
+  for (let hop = 0; hop <= 5; hop += 1) {
+    const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+    const res = await fetchImpl(current, {
+      redirect: 'manual',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      headers: { 'user-agent': 'LoomaDesk/0.8.6 (+agent web_fetch)', accept: 'text/html,text/plain,application/json,*/*' },
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (!location) throw new HostError(`Redirect without location (HTTP ${res.status})`);
+      current = publicHttpUrl(new URL(location, current).toString());
+      continue;
+    }
+    if (!res.ok) throw new HostError(`Fetch failed: HTTP ${res.status} for ${current}`);
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength > 2_000_000) throw new HostError('Response too large (>2MB)');
+    return {
+      text: new TextDecoder('utf-8', { fatal: false }).decode(buf),
+      contentType: res.headers.get('content-type') ?? '',
+      finalUrl: current.toString(),
+    };
+  }
+  throw new HostError('Too many redirects');
+}
+
+export function htmlToText(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n\s*\n+/g, '\n\n')
+    .trim();
+}
+
+function decodeEntities(s: string): string {
+  return s.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").trim();
+}
+
+/** Parse DuckDuckGo lite/html result pages into title/url/snippet rows. */
+export function parseSearchResults(html: string): { title: string; url: string; snippet: string }[] {
+  const rows: { title: string; url: string; snippet: string }[] = [];
+  const linkRe = /<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  const snippetRe = /class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\//gi;
+  const snippets = [...html.matchAll(snippetRe)].map((m) => decodeEntities(m[1] ?? ''));
+  for (const m of html.matchAll(linkRe)) {
+    let url = decodeEntities(m[1] ?? '');
+    const uddg = /[?&]uddg=([^&]+)/.exec(url);
+    if (uddg) { try { url = decodeURIComponent(uddg[1] ?? ''); } catch { /* keep raw */ } }
+    if (url.startsWith('//')) url = `https:${url}`;
+    rows.push({ title: decodeEntities(m[2] ?? ''), url, snippet: snippets[rows.length] ?? '' });
+    if (rows.length >= 8) break;
+  }
+  return rows;
+}
+
+async function webSearch(ctx: BuiltinToolContext, query: string, signal?: AbortSignal): Promise<string> {
+  const url = new URL('https://html.duckduckgo.com/html/');
+  url.searchParams.set('q', query);
+  const { text } = await fetchText(ctx.fetchImpl, url, signal);
+  const rows = parseSearchResults(text);
+  if (rows.length === 0) return `No results for: ${query}`;
+  return rows.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}${r.snippet ? `\n   ${r.snippet}` : ''}`).join('\n');
+}
+
+/** Resolve a workspace-relative path, refusing escapes and symlink escapes. */
+export async function confinedPath(root: string, rel: string): Promise<string> {
+  if (!rel || rel.includes('\0')) throw new HostError('A relative path is required');
+  if (isAbsolute(rel)) throw new HostError('Only workspace-relative paths are allowed');
+  await mkdir(root, { recursive: true });
+  const realRoot = await realpath(root);
+  const target = resolve(realRoot, rel);
+  const relToRoot = relative(realRoot, target);
+  if (relToRoot.startsWith(`..${sep}`) || relToRoot === '..' || isAbsolute(relToRoot)) {
+    throw new HostError('Path escapes the workspace');
+  }
+  // If any existing prefix is a symlink out of the root, refuse.
+  let probe = target;
+  for (;;) {
+    try {
+      const real = await realpath(probe);
+      const relReal = relative(realRoot, real);
+      if (relReal.startsWith(`..${sep}`) || relReal === '..' || isAbsolute(relReal)) {
+        throw new HostError('Path escapes the workspace through a symlink');
+      }
+      break;
+    } catch (e) {
+      if (e instanceof HostError) throw e;
+      const parent = dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+    }
+  }
+  return target;
+}
+
+async function fileList(root: string, rel: string): Promise<string> {
+  const dir = await confinedPath(root, rel || '.');
+  const entries = await readdir(dir, { withFileTypes: true });
+  if (entries.length === 0) return '(empty)';
+  const lines: string[] = [];
+  for (const e of entries.slice(0, 200)) {
+    let size = '';
+    if (e.isFile()) {
+      try { size = ` ${(await stat(join(dir, e.name))).size}B`; } catch { /* race */ }
+    }
+    lines.push(`${e.isDirectory() ? 'dir ' : 'file'} ${e.name}${size}`);
+  }
+  return lines.join('\n');
+}
+
+function shellExec(root: string, command: string, signal?: AbortSignal): Promise<string> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(command, {
+      cwd: root,
+      shell: true,
+      env: childEnvironment(process.env),
+      signal,
+      timeout: SHELL_TIMEOUT_MS,
+      windowsHide: true,
+    });
+    let out = '';
+    const append = (chunk: Buffer): void => { if (out.length < MAX_TEXT * 2) out += chunk.toString('utf8'); };
+    child.stdout?.on('data', append);
+    child.stderr?.on('data', append);
+    child.on('error', reject);
+    child.on('close', (code, sig) => {
+      resolvePromise(clip(`exit ${code ?? `signal ${sig}`}\n${out}`.trim()));
+    });
+  });
+}
+
+function stringArg(args: Record<string, unknown>, key: string): string {
+  const value = args[key];
+  if (typeof value !== 'string' || !value.trim()) throw new HostError(`Argument "${key}" must be a non-empty string`);
+  return value;
+}
+
+/** Execute one built-in tool call with audit + approval for mutating tools. */
+export async function callBuiltinTool(
+  ctx: BuiltinToolContext,
+  agentId: string,
+  call: ChatToolCall,
+  signal?: AbortSignal,
+): Promise<{ text: string; isError: boolean }> {
+  const started = Date.now();
+  const tool = BY_NAME.get(call.name);
+  const audit = (outcome: 'ok' | 'error' | 'denied' | 'cancelled' | 'approval-denied', args: unknown): void => {
+    ctx.auditToolCall?.({
+      actor: agentId, serverId: BUILTIN_SERVER_ID, tool: call.name,
+      outcome, durationMs: Date.now() - started, args,
+    });
+  };
+  if (!tool) { audit('denied', call.arguments); throw new HostError(`Unknown tool: ${call.name}`); }
+  if (deniedBuiltin(ctx.denied, tool.name)) {
+    audit('denied', call.arguments);
+    throw new HostError('This agent is not allowed to call that tool');
+  }
+  let args: Record<string, unknown> = {};
+  if (call.arguments.trim()) {
+    const parsed: unknown = JSON.parse(call.arguments);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      audit('error', call.arguments);
+      throw new HostError('Tool arguments must be a JSON object');
+    }
+    args = parsed as Record<string, unknown>;
+  }
+  if (tool.mutating) {
+    const approved = ctx.approveToolCall
+      ? await ctx.approveToolCall({
+        agentId, serverId: BUILTIN_SERVER_ID, tool: tool.name, args,
+        destructive: true, openWorld: tool.name === 'shell_exec',
+      }, signal)
+      : false;
+    if (!approved) {
+      audit(signal?.aborted ? 'cancelled' : 'approval-denied', args);
+      throw new HostError(signal?.aborted ? 'The turn was cancelled' : 'The person did not approve this tool call');
+    }
+  }
+  try {
+    const root = ctx.workspaceFor(agentId);
+    let text: string;
+    switch (tool.name) {
+      case 'web_search': text = await webSearch(ctx, stringArg(args, 'query'), signal); break;
+      case 'web_fetch': {
+        const fetched = await fetchText(ctx.fetchImpl, publicHttpUrl(stringArg(args, 'url')), signal);
+        const body = fetched.contentType.includes('html') || /<html[\s>]/i.test(fetched.text)
+          ? htmlToText(fetched.text) : fetched.text;
+        text = clip(`${fetched.finalUrl}\n\n${body}`);
+        break;
+      }
+      case 'file_list': text = await fileList(root, typeof args.path === 'string' ? args.path : '.'); break;
+      case 'file_read': {
+        const path = await confinedPath(root, stringArg(args, 'path'));
+        text = clip(await readFile(path, 'utf8'));
+        break;
+      }
+      case 'file_write': {
+        const path = await confinedPath(root, stringArg(args, 'path'));
+        const content = typeof args.content === 'string' ? args.content : '';
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, content, 'utf8');
+        text = `Wrote ${Buffer.byteLength(content)} bytes to ${args.path}`;
+        break;
+      }
+      case 'shell_exec': {
+        await mkdir(root, { recursive: true });
+        text = await shellExec(root, stringArg(args, 'command'), signal);
+        break;
+      }
+      default: throw new HostError(`Unknown tool: ${call.name}`);
+    }
+    audit('ok', args);
+    return { text, isError: false };
+  } catch (e) {
+    audit(signal?.aborted ? 'cancelled' : 'error', args);
+    throw e;
+  }
+}
