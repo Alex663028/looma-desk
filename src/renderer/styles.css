@@ -972,3 +972,39 @@ button.statusbar__item {
 .rail { position: sticky; top: 0; height: 100vh; max-height: 100vh; overflow: hidden; flex-shrink: 0; }
 .rail__new { flex-shrink: 0; margin: var(--space-2) 0; background: var(--status-accent); color: #fff; border: 0; cursor: pointer; }
 .rail__convlist > .card:first-child { position: sticky; top: 0; z-index: 2; background: var(--bg-inset); }
+
+/* ==== 0.8.8: left menu truly fixed, conversation scrolls alone ===========
+   0.8.4 made .rail sticky/100vh, but .app had no bounded grid row:
+   grid items default to min-height:auto, so a long conversation stretched
+   the single row past the viewport, the document scrolled, and sticky was
+   clipped by the .app box (height:100%) — the menu scrolled away and only
+   came back at the very top. Fix the frame, not just the rail: the document
+   never scrolls, the grid row is capped at the viewport, and every column
+   is min-height:0 with its own internal scroller (.rail__convlist in the
+   sidebar, .main__body / conversation timeline in the main pane). */
+html, body, #root { height: 100dvh; overflow: hidden; }
+.app {
+  height: 100dvh; max-height: 100dvh;
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+}
+.rail {
+  position: sticky; top: 0; align-self: stretch;
+  height: 100dvh; max-height: 100dvh; min-height: 0;
+  overflow: hidden;
+}
+.main {
+  height: 100dvh; max-height: 100dvh; min-height: 0;
+  overflow: hidden;
+}
+.main__head, .statusbar { flex-shrink: 0; }
+.main__body {
+  flex: 1; min-height: 0;
+  overflow-y: auto; overscroll-behavior: contain;
+}
+.inspector {
+  height: 100dvh; max-height: 100dvh; min-height: 0;
+  overflow: hidden;
+}
+.inspector__body { min-height: 0; overscroll-behavior: contain; }
+.rail__convlist, .rail__context .sidebar__list { overscroll-behavior: contain; }

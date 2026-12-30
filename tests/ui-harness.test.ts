@@ -414,3 +414,19 @@ test('sidebar fixed, new-conversation always visible (0.8.4)', async () => {
   assert.match(app, /conv-new-btn rail__new/);
   assert.match(app, /createSignal=\{newConvSignal\}/);
 });
+
+// --- 0.8.8: left menu scrolled away as the conversation grew ---
+test('frame: document never scrolls, rail fixed full-height, main scrolls alone', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync(new URL('../src/renderer/styles.css', import.meta.url), 'utf8');
+  // Regression: .app had no bounded grid row, so long content stretched the
+  // row past the viewport, the document scrolled, and the sticky rail was
+  // clipped by the .app box — menu only visible back at the very top.
+  assert.match(css, /html, body, #root \{ height: 100dvh; overflow: hidden; \}/);
+  assert.match(css, /\.app \{\s+height: 100dvh; max-height: 100dvh;\s+grid-template-rows: minmax\(0, 1fr\);\s+overflow: hidden;\s+\}/);
+  assert.match(css, /\.rail \{\s+position: sticky; top: 0; align-self: stretch;\s+height: 100dvh; max-height: 100dvh; min-height: 0;\s+overflow: hidden;\s+\}/);
+  assert.match(css, /\.main \{\s+height: 100dvh; max-height: 100dvh; min-height: 0;\s+overflow: hidden;\s+\}/);
+  // The conversation/main pane is the only scroller; wheel does not chain out.
+  assert.match(css, /\.main__body \{\s+flex: 1; min-height: 0;\s+overflow-y: auto; overscroll-behavior: contain;\s+\}/);
+  assert.match(css, /\.rail__convlist, \.rail__context \.sidebar__list \{ overscroll-behavior: contain; \}/);
+});
