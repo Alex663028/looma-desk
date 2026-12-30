@@ -7,7 +7,8 @@ import { mkdtemp, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  builtinToolsForAgent, callBuiltinTool, isPrivateHost, parseSearchResults,
+  builtinToolsForAgent, callBuiltinTool, isPrivateHost, parseBaiduResults,
+  parseBingResults, parseDdgLiteResults, parseSearchResults,
   type BuiltinToolContext,
 } from '../src/host/builtin-tools.ts';
 
@@ -90,6 +91,62 @@ test('builtin: web_search parses results', async () => {
   assert.match(r.text, /Example/);
   assert.match(r.text, /https:\/\/example\.com\//);
   assert.equal(parseSearchResults(html)[0].snippet, 'A snippet');
+});
+
+test('builtin: web_search falls back across engines, Bing first', async () => {
+  const target = Buffer.from('https://muse.ai/').toString('base64url');
+  const bing = `<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&amp;&amp;u=a1${target}&amp;ntb=1">Meta <strong>Muse</strong></a></h2>`
+    + '<div class="b_caption"><p class="b_lineclamp2">Personal AI agent</p></div></li>';
+  assert.deepEqual(parseBingResults(bing), [
+    { title: 'Meta Muse', url: 'https://muse.ai/', snippet: 'Personal AI agent' },
+  ]);
+  const seen: string[] = [];
+  const c = await ctx({
+    fetchImpl: (async (url: URL) => {
+      seen.push(url.hostname);
+      return new Response(bing, { headers: { 'content-type': 'text/html' } });
+    }) as typeof fetch,
+  });
+  const r = await callBuiltinTool(c, 'a1', call('web_search', { query: 'Meta Muse' }));
+  assert.deepEqual(seen, ['www.bing.com']);
+  assert.match(r.text, /Results via Bing/);
+  assert.match(r.text, /https:\/\/muse\.ai\//);
+});
+
+test('builtin: web_search uses Baidu when Bing is blocked, DDG lite parses too', async () => {
+  const baidu = '<h3 class="c-title t"><a href="http://www.baidu.com/link?url=abc" target="_blank"><em>Muse</em> - 百度百科</a></h3>';
+  assert.equal(parseBaiduResults(baidu)[0].title, 'Muse - 百度百科');
+  const lite = '<a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fmuse.ai%2F" class="result-link">Muse</a>'
+    + '<td class="result-snippet">Agent</td>';
+  assert.deepEqual(parseDdgLiteResults(lite), [{ title: 'Muse', url: 'https://muse.ai/', snippet: 'Agent' }]);
+  const c = await ctx({
+    fetchImpl: (async (url: URL) => new Response(
+      url.hostname.includes('baidu') ? baidu : '<html>challenge</html>',
+      { status: url.hostname.includes('duckduckgo') ? 202 : 200, headers: { 'content-type': 'text/html' } },
+    )) as typeof fetch,
+  });
+  const r = await callBuiltinTool(c, 'a1', call('web_search', { query: 'Meta Muse' }));
+  assert.match(r.text, /Results via Baidu/);
+  assert.match(r.text, /百度百科/);
+});
+
+test('builtin: web_search all engines failing is an explicit error, never empty', async () => {
+  const c = await ctx({
+    fetchImpl: (async () => new Response('<html>bot check</html>', {
+      status: 202, headers: { 'content-type': 'text/html' },
+    })) as typeof fetch,
+  });
+  await assert.rejects(
+    callBuiltinTool(c, 'a1', call('web_search', { query: 'Meta Muse' })),
+    /Web search failed.*Bing:.*Baidu:.*DuckDuckGo/s,
+  );
+  const offline = await ctx({
+    fetchImpl: (async () => { throw new Error('fetch failed'); }) as typeof fetch,
+  });
+  await assert.rejects(
+    callBuiltinTool(offline, 'a1', call('web_search', { query: 'x' })),
+    /every engine failed.*fetch failed/s,
+  );
 });
 
 test('builtin: denied tool cannot be called even when named directly', async () => {

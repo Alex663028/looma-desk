@@ -150,14 +150,19 @@ function publicHttpUrl(raw: string): URL {
 
 async function fetchText(
   fetchImpl: typeof fetch, url: URL, signal?: AbortSignal,
-): Promise<{ text: string; contentType: string; finalUrl: string }> {
+  opts: { headers?: Record<string, string>; timeoutMs?: number } = {},
+): Promise<{ text: string; contentType: string; finalUrl: string; status: number }> {
   let current = url;
   for (let hop = 0; hop <= 5; hop += 1) {
-    const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(opts.timeoutMs ?? FETCH_TIMEOUT_MS);
     const res = await fetchImpl(current, {
       redirect: 'manual',
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      headers: { 'user-agent': 'LoomaDesk/0.8.6 (+agent web_fetch)', accept: 'text/html,text/plain,application/json,*/*' },
+      headers: {
+        'user-agent': 'LoomaDesk/0.8.7 (+agent web_fetch)',
+        accept: 'text/html,text/plain,application/json,*/*',
+        ...opts.headers,
+      },
     });
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location');
@@ -172,6 +177,7 @@ async function fetchText(
       text: new TextDecoder('utf-8', { fatal: false }).decode(buf),
       contentType: res.headers.get('content-type') ?? '',
       finalUrl: current.toString(),
+      status: res.status,
     };
   }
   throw new HostError('Too many redirects');
@@ -190,34 +196,145 @@ export function htmlToText(html: string): string {
 }
 
 function decodeEntities(s: string): string {
-  return s.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<')
+  return s.replace(/<[^>]+>/g, '')
+    .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d: string) => String.fromCodePoint(Number(d)))
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").trim();
 }
 
-/** Parse DuckDuckGo lite/html result pages into title/url/snippet rows. */
-export function parseSearchResults(html: string): { title: string; url: string; snippet: string }[] {
-  const rows: { title: string; url: string; snippet: string }[] = [];
-  const linkRe = /<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+export interface SearchResult { title: string; url: string; snippet: string }
+
+function unwrapDdg(url: string): string {
+  const uddg = /[?&]uddg=([^&]+)/.exec(url);
+  if (uddg) { try { url = decodeURIComponent(uddg[1] ?? ''); } catch { /* keep raw */ } }
+  return url.startsWith('//') ? `https:${url}` : url;
+}
+
+/** Parse DuckDuckGo html result pages into title/url/snippet rows. */
+export function parseSearchResults(html: string): SearchResult[] {
+  const rows: SearchResult[] = [];
   const snippetRe = /class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\//gi;
   const snippets = [...html.matchAll(snippetRe)].map((m) => decodeEntities(m[1] ?? ''));
-  for (const m of html.matchAll(linkRe)) {
-    let url = decodeEntities(m[1] ?? '');
-    const uddg = /[?&]uddg=([^&]+)/.exec(url);
-    if (uddg) { try { url = decodeURIComponent(uddg[1] ?? ''); } catch { /* keep raw */ } }
-    if (url.startsWith('//')) url = `https:${url}`;
-    rows.push({ title: decodeEntities(m[2] ?? ''), url, snippet: snippets[rows.length] ?? '' });
+  for (const m of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
+    if (!/class="[^"]*result__a/.test(m[1] ?? '')) continue;
+    const href = /href="([^"]+)"/.exec(m[1] ?? '')?.[1] ?? '';
+    rows.push({
+      title: decodeEntities(m[2] ?? ''),
+      url: unwrapDdg(decodeEntities(href)),
+      snippet: snippets[rows.length] ?? '',
+    });
     if (rows.length >= 8) break;
   }
   return rows;
 }
 
+/** Parse DuckDuckGo lite result pages (a.result-link + td.result-snippet). */
+export function parseDdgLiteResults(html: string): SearchResult[] {
+  const rows: SearchResult[] = [];
+  const snippets = [...html.matchAll(/class="[^"]*result-snippet[^"]*"[^>]*>([\s\S]*?)<\/td>/gi)]
+    .map((m) => decodeEntities(m[1] ?? ''));
+  for (const m of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
+    if (!/class="[^"]*result-link/.test(m[1] ?? '')) continue;
+    const href = /href="([^"]+)"/.exec(m[1] ?? '')?.[1] ?? '';
+    rows.push({
+      title: decodeEntities(m[2] ?? ''),
+      url: unwrapDdg(decodeEntities(href)),
+      snippet: snippets[rows.length] ?? '',
+    });
+    if (rows.length >= 8) break;
+  }
+  return rows;
+}
+
+/** Parse Bing HTML results; ck/a redirect hrefs carry the target as u=a1<base64url>. */
+export function parseBingResults(html: string): SearchResult[] {
+  const rows: SearchResult[] = [];
+  const snippets = [...html.matchAll(/<p[^>]+class="[^"]*b_lineclamp[^"]*"[^>]*>([\s\S]*?)<\/p>/gi)]
+    .map((m) => decodeEntities(m[1] ?? ''));
+  for (const m of html.matchAll(/<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)) {
+    let url = decodeEntities(m[1] ?? '');
+    const u = /[?&]u=a1([A-Za-z0-9_-]+)/.exec(url);
+    if (u) {
+      try { url = Buffer.from(u[1] ?? '', 'base64url').toString('utf8'); } catch { /* keep redirect */ }
+    }
+    const title = decodeEntities(m[2] ?? '');
+    if (!title || !/^https?:\/\//.test(url)) continue;
+    rows.push({ title, url, snippet: snippets[rows.length] ?? '' });
+    if (rows.length >= 8) break;
+  }
+  return rows;
+}
+
+/** Parse Baidu HTML results (h3.t > a); hrefs are baidu.com/link redirects web_fetch can follow. */
+export function parseBaiduResults(html: string): SearchResult[] {
+  const rows: SearchResult[] = [];
+  const seen = new Set<string>();
+  for (const m of html.matchAll(/<h3[^>]+class="[^"]*\bt\b[^"]*"[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)) {
+    const url = decodeEntities(m[1] ?? '');
+    const title = decodeEntities(m[2] ?? '').replace(/\s+/g, ' ');
+    if (!title || !/^https?:\/\//.test(url) || seen.has(title)) continue;
+    seen.add(title);
+    rows.push({ title, url, snippet: '' });
+    if (rows.length >= 8) break;
+  }
+  return rows;
+}
+
+// Search engines block or challenge datacenter/proxy IPs unevenly (DuckDuckGo
+// answers 202 + a bot-check page from many networks, and is unreachable from
+// mainland China without a proxy), so try several and use the first that
+// returns parseable results. A browser-like UA avoids the cheapest blocks.
+const SEARCH_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const SEARCH_ENGINES: { name: string; url: (q: string) => string; parse: (html: string) => SearchResult[] }[] = [
+  {
+    name: 'Bing',
+    url: (q) => `https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=zh-CN`,
+    parse: parseBingResults,
+  },
+  {
+    name: 'Baidu',
+    url: (q) => `https://www.baidu.com/s?wd=${encodeURIComponent(q)}`,
+    parse: parseBaiduResults,
+  },
+  {
+    name: 'DuckDuckGo Lite',
+    url: (q) => `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(q)}`,
+    parse: parseDdgLiteResults,
+  },
+  {
+    name: 'DuckDuckGo',
+    url: (q) => `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`,
+    parse: parseSearchResults,
+  },
+];
+
 async function webSearch(ctx: BuiltinToolContext, query: string, signal?: AbortSignal): Promise<string> {
-  const url = new URL('https://html.duckduckgo.com/html/');
-  url.searchParams.set('q', query);
-  const { text } = await fetchText(ctx.fetchImpl, url, signal);
-  const rows = parseSearchResults(text);
-  if (rows.length === 0) return `No results for: ${query}`;
-  return rows.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}${r.snippet ? `\n   ${r.snippet}` : ''}`).join('\n');
+  const failures: string[] = [];
+  for (const engine of SEARCH_ENGINES) {
+    if (signal?.aborted) throw new HostError('The turn was cancelled');
+    try {
+      const { text, status } = await fetchText(ctx.fetchImpl, new URL(engine.url(query)), signal, {
+        headers: { 'user-agent': SEARCH_UA, 'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8' },
+        timeoutMs: 12_000,
+      });
+      const rows = engine.parse(text);
+      if (rows.length > 0) {
+        return `Results via ${engine.name}:\n`
+          + rows.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}${r.snippet ? `\n   ${r.snippet}` : ''}`).join('\n');
+      }
+      failures.push(`${engine.name}: no results parsed (HTTP ${status}, likely blocked/challenged)`);
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      failures.push(`${engine.name}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  // Never report a silent empty result: the agent (and person) must see that
+  // search itself failed, and why, instead of concluding nothing exists.
+  throw new HostError(
+    `Web search failed for "${query}" — every engine failed: ${failures.join('; ')}. `
+    + 'This is a search/network failure, not evidence that nothing matches; check the network or proxy and retry.',
+  );
 }
 
 /** Resolve a workspace-relative path, refusing escapes and symlink escapes. */
