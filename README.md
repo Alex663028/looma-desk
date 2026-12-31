@@ -650,6 +650,10 @@ persistence layer or the remote surface.
 - `node_modules/`, `dist/`, `release/` and `data/` are build or local state and stay
   untracked by design.
 
+## Support
+
+开发日志与赞助：https://ifdian.net/a/looma
+
 ## License
 
 Apache-2.0. See `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES.md`.
