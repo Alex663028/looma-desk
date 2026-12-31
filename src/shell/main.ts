@@ -180,6 +180,11 @@ async function startServices(): Promise<AppContext> {
     }),
   });
   host.restore();
+  // Agents installed from the store in an older version get their roster
+  // entry now, so the agents page is right without opening the store first.
+  void host.syncInstalledCatalogAgents().catch((e: unknown) => {
+    note('catalog agent sync', e instanceof Error ? e.message : String(e));
+  });
   // The schedule runs whether or not a window is open: a trigger is about the
   // conversation, not about the interface being visible.
   host.startTriggers();

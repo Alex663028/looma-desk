@@ -165,3 +165,49 @@ test('agents channels: runtime status, install and remove use the manager and re
     h.close();
   }
 });
+
+test('catalog: an installed package gets a roster agent, deletion sticks, reinstall restores', async () => {
+  // The reported bug: Pi installed from the store, but the agents page still
+  // showed only the seeded Hermes — the store put the CLI on disk and never
+  // created the roster entry.
+  const piPkg: AgentPackage = {
+    ...testPkg, id: 'pi', name: 'Pi', packageName: '@mariozechner/pi-coding-agent', binary: 'pi',
+  };
+  const hermesPkg: AgentPackage = {
+    ...testPkg, id: 'hermes-agent', name: 'Hermes Agent', kind: 'manual', packageName: null, binary: 'hermes',
+  };
+  const installer = new AgentInstaller({ runner: fakeRunner(), catalog: [piPkg, hermesPkg], env: {} });
+  const h = new AppHost({ dbPath: ':memory:', agentInstaller: installer });
+  try {
+    h.restore();
+    assert.deepEqual(h.roster.list().map((a) => a.displayName), ['Hermes'], 'seeded default only');
+
+    // Startup sync (and store listing) backfills Pi; Hermes is not duplicated.
+    const created = await h.syncInstalledCatalogAgents();
+    assert.deepEqual(created, ['Pi']);
+    assert.deepEqual(
+      h.roster.list().map((a) => a.displayName).sort(),
+      ['Hermes', 'Pi'],
+    );
+    const pi = h.roster.list().find((a) => a.displayName === 'Pi')!;
+    assert.match(pi.persona, /Pi/);
+
+    // Idempotent, and deleting Pi is respected by both sync and listing.
+    assert.deepEqual(await h.syncInstalledCatalogAgents(), []);
+    await h.dispatch(IPC_CHANNELS.agentRemove, { agentId: pi.id });
+    assert.deepEqual(await h.syncInstalledCatalogAgents(), [], 'deleted Pi stays deleted');
+    await h.dispatch(IPC_CHANNELS.agentCatalogList, undefined);
+    assert.deepEqual(h.roster.list().map((a) => a.displayName), ['Hermes']);
+
+    // An explicit install click is asking for the agent again.
+    const installed = await h.dispatch(IPC_CHANNELS.agentCatalogInstall, { id: 'pi', confirm: true }) as { ok: boolean };
+    assert.equal(installed.ok, true);
+    assert.deepEqual(
+      h.roster.list().map((a) => a.displayName).sort(),
+      ['Hermes', 'Pi'],
+      'install puts Pi back in the agents list',
+    );
+  } finally {
+    h.close();
+  }
+});

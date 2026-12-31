@@ -19,6 +19,17 @@ const zh = {
   'catalog.desc.grok': 'xAI 的 Grok 命令行客户端。',
   'catalog.desc.dsh': '本机正在使用的智能体运行时。',
   'catalog.desc.hermesAgent': 'Nous Research 的开源智能体（MIT），自带工具与记忆，需自备模型服务商的 key。',
+  'catalog.desc.copilot': 'GitHub 的终端编码智能体，需 Copilot 订阅或自备模型服务商。',
+  'catalog.desc.cline': '开源终端编码智能体，可接多种模型服务商。',
+  'catalog.desc.kiloCode': '开源终端编码智能体（OpenCode 的分支），可接多种模型。',
+  'catalog.desc.crush': 'Charm 出品的终端编码智能体，可接多种模型服务商。',
+  'catalog.desc.amp': 'Amp 的终端编码智能体，需 Amp 账号。',
+  'catalog.desc.auggie': 'Augment 的终端编码智能体，带代码库上下文引擎。',
+  'catalog.desc.stepCode': '阶跃星辰的终端编码智能体（命令 step），接 Step 模型。',
+  'catalog.desc.zcode': '智谱 ZCode 桌面端智能体开发环境，没有官方 npm 包。',
+  'catalog.desc.aider': '开源终端结对编程智能体，直接改 git 仓库里的文件。',
+  'catalog.desc.goose': '开源通用智能体（原 Block 出品），支持 MCP 扩展。',
+  'catalog.desc.antigravity': 'Google Antigravity 的终端编码智能体（命令 agy）。',
   'catalog.license.unknown': '未知',
   'catalog.license.releaseNotes': '见发行说明',
   'catalog.notes.hermesAgent':
@@ -28,8 +39,30 @@ const zh = {
   'seed.hermes.persona':
     '你是 Hermes，looma 预置的默认智能体。绑定模型（设置 → 模型）后即可真实对话；未绑定时为离线模拟。'
     + '也可以按 Agent 商店里 Hermes Agent 的说明安装官方 Hermes CLI 并运行 hermes setup 配置模型 key。',
+  'catalog.agentPersona':
+    '你是 {name}，通过 looma 的 Agent 商店安装（本机命令 {binary}）。'
+    + '在 looma 里对话时由绑定的模型驱动，并非直接调用 {name} 的 CLI；未绑定模型时为离线模拟，'
+    + '在设置 → 模型里添加模型后会自动绑定。',
   'catalog.notes.grok': '未找到 xAI 官方发布的 npm 包。请先核对官方文档，确认安装方式后再手动安装。',
   'catalog.notes.dsh': '通常随桌面版一起安装，不需要单独装。这里只做检测与版本显示。',
+  'catalog.notes.stepCode':
+    '官方安装器（不是 npm）：macOS/Linux/WSL 用 curl -fsSL https://static-openapi.stepfun.com/stepcode/install.sh | bash；'
+    + 'Windows PowerShell 用 irm https://static-openapi.stepfun.com/stepcode/install.ps1 | iex（官方标注 Windows 仍为 beta，推荐 WSL）。'
+    + '装完重开终端，step --version 验证，升级用 step update。这里只做检测与版本显示。',
+  'catalog.notes.zcode':
+    '桌面端应用，从官方安装页下载 macOS/Windows/Linux 安装包，没有官方 npm 包，looma 不硬编包名。'
+    + '这里用 zcode 命令做检测；Windows 桌面版通常不在 PATH 里，装了也可能显示为手动条目。',
+  'catalog.notes.aider':
+    '官方安装（Python 生态，不是 npm）：python -m pip install aider-install 后运行 aider-install，'
+    + '它会自备合适的 Python（3.10–3.12）。装完 aider --version 验证。这里只做检测与版本显示。',
+  'catalog.notes.goose':
+    '官方安装（不是 npm）：macOS/Linux 用 curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash，'
+    + '或 brew install block-goose-cli；Windows 用 Git Bash/MSYS2 或官方 PowerShell 安装器。'
+    + '装完 goose configure 选模型服务商。这里只做检测与版本显示。',
+  'catalog.notes.antigravity':
+    '官方安装（不是 npm）：macOS/Linux 用 curl -fsSL https://antigravity.google/cli/install.sh | bash；'
+    + 'Windows PowerShell 用 irm https://antigravity.google/cli/install.ps1 | iex。'
+    + '装完 agy --version 验证，首次运行 agy 登录 Google 账号。这里只做检测与版本显示。',
   'catalog.err.notObject': '目录项必须是一个对象',
   'catalog.err.missingId': '缺少 id',
   'catalog.err.badId': 'id「{id}」只能用小写字母、数字和连字符',
@@ -167,6 +200,17 @@ const en: Record<CoreMessageKey, string> = {
   'catalog.desc.hermesAgent':
     "Nous Research's open-source agent (MIT) with its own tools and memory; "
     + 'bring your own model provider key.',
+  'catalog.desc.copilot': "GitHub's terminal coding agent; needs a Copilot subscription or your own model provider.",
+  'catalog.desc.cline': 'Open-source terminal coding agent that works with many model providers.',
+  'catalog.desc.kiloCode': 'Open-source terminal coding agent (an OpenCode fork) that works with many models.',
+  'catalog.desc.crush': "Charm's terminal coding agent that works with many model providers.",
+  'catalog.desc.amp': "Amp's terminal coding agent; needs an Amp account.",
+  'catalog.desc.auggie': "Augment's terminal coding agent with a codebase context engine.",
+  'catalog.desc.stepCode': "StepFun's terminal coding agent (the step command), powered by Step models.",
+  'catalog.desc.zcode': "Zhipu's ZCode desktop agentic development environment; no official npm package.",
+  'catalog.desc.aider': 'Open-source terminal pair-programming agent that edits files in your git repo.',
+  'catalog.desc.goose': 'Open-source general-purpose agent (originally from Block) with MCP extensions.',
+  'catalog.desc.antigravity': "Google Antigravity's terminal coding agent (the agy command).",
   'catalog.license.unknown': 'Unknown',
   'catalog.license.releaseNotes': 'See release notes',
   'catalog.notes.hermesAgent':
@@ -179,10 +223,33 @@ const en: Record<CoreMessageKey, string> = {
     + 'Bind a model (Settings -> Models) for real replies; unbound, you are an offline mock. '
     + 'You can also install the official Hermes CLI from the Agent Store entry '
     + 'and run hermes setup to configure a model key.',
+  'catalog.agentPersona':
+    'You are {name}, installed through the looma Agent Store (local command {binary}). '
+    + 'Conversations in looma are driven by the bound model, not by calling the {name} CLI directly; '
+    + 'unbound, you are an offline mock, and adding a model in Settings -> Models binds you automatically.',
   'catalog.notes.grok':
     'No official xAI npm package was found. Check the official documentation before installing manually.',
   'catalog.notes.dsh':
     'Usually installed with the desktop app; no separate install is needed. This only detects it and shows its version.',
+  'catalog.notes.stepCode':
+    'Official installer (not npm): macOS/Linux/WSL: curl -fsSL https://static-openapi.stepfun.com/stepcode/install.sh | bash; '
+    + 'Windows PowerShell: irm https://static-openapi.stepfun.com/stepcode/install.ps1 | iex (Windows is beta; WSL is recommended). '
+    + 'Reopen the terminal, verify with step --version, upgrade with step update. This only detects it and shows its version.',
+  'catalog.notes.zcode':
+    'A desktop app: download the macOS/Windows/Linux installer from the official install page. '
+    + 'There is no official npm package, so looma does not invent one. Detection uses the zcode command; '
+    + 'the Windows desktop app is usually not on PATH, so it may still show as a manual entry when installed.',
+  'catalog.notes.aider':
+    'Official install (Python ecosystem, not npm): python -m pip install aider-install, then run aider-install; '
+    + 'it sets up a suitable Python (3.10-3.12) itself. Verify with aider --version. This only detects it and shows its version.',
+  'catalog.notes.goose':
+    'Official install (not npm): macOS/Linux: curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash, '
+    + 'or brew install block-goose-cli; on Windows use Git Bash/MSYS2 or the official PowerShell installer. '
+    + 'Then run goose configure to pick a model provider. This only detects it and shows its version.',
+  'catalog.notes.antigravity':
+    'Official install (not npm): macOS/Linux: curl -fsSL https://antigravity.google/cli/install.sh | bash; '
+    + 'Windows PowerShell: irm https://antigravity.google/cli/install.ps1 | iex. '
+    + 'Verify with agy --version and sign in with a Google account on first run. This only detects it and shows its version.',
   'catalog.err.notObject': 'A catalog entry must be an object',
   'catalog.err.missingId': 'Missing id',
   'catalog.err.badId': 'id "{id}" may only contain lowercase letters, digits and hyphens',

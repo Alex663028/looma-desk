@@ -113,6 +113,9 @@ const host = new AppHost({
   log: (step, detail) => console.log(`[catalog] ${step}${detail ? ` ${detail}` : ''}`),
 });
 host.restore();
+void host.syncInstalledCatalogAgents().catch((e: unknown) => {
+  console.log(`[catalog] agent sync failed: ${e instanceof Error ? e.message : String(e)}`);
+});
 // Schedules start with the host, not with the window: a headless run and a desktop
 // run must fire the same triggers on the same cadence.
 host.startTriggers();

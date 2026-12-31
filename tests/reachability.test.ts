@@ -170,6 +170,11 @@ for (const failure of storeFailures) {
       IPC_CHANNELS.runtimeStatus,
       IPC_CHANNELS.agentCatalogList,
       IPC_CHANNELS.toolchainStatus,
+      // A successful catalog list backfills roster agents, so the roster is
+      // re-read; a failed list creates nothing and skips the re-read.
+      ...(failure.channel === IPC_CHANNELS.agentCatalogList
+        ? []
+        : [IPC_CHANNELS.agentList, IPC_CHANNELS.agentBindings]),
     ]);
     assert.ok(calls.every((call) => call.payload === undefined));
     assert.equal(store.state.busy, false);

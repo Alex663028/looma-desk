@@ -31,6 +31,28 @@ export interface CatalogActions {
   setToolchainDirs(dirs: string[]): Promise<void>;
 }
 
+/**
+ * Re-reads the roster after catalog work: installing (or listing, which
+ * backfills agents installed by older versions) can create a roster agent,
+ * and without this the agents page kept showing only the seeded Hermes until
+ * a full refresh. Best-effort — the catalog result is the primary outcome.
+ */
+async function reloadAgents(store: AppStore): Promise<void> {
+  try {
+    const [agents, bindings] = await Promise.all([
+      store.invoke(IPC_CHANNELS.agentList, undefined),
+      store.invoke(IPC_CHANNELS.agentBindings, undefined),
+    ]);
+    const patch: Partial<AppState> = {};
+    if (Array.isArray(agents)) patch.agents = agents as AppState['agents'];
+    const map = (bindings as { bindings?: AppState['bindings'] } | undefined)?.bindings;
+    if (map && typeof map === 'object') patch.bindings = map;
+    if (Object.keys(patch).length > 0) store.set(patch);
+  } catch {
+    // A stale roster until the next refresh beats masking the catalog outcome.
+  }
+}
+
 type CatalogActionChannel =
   | typeof IPC_CHANNELS.agentCatalogInstall
   | typeof IPC_CHANNELS.agentCatalogUpdate
@@ -61,6 +83,7 @@ async function runCatalogAction(
     // Re-read first: loadCatalog() clears catalogError on success, so setting the
     // failure message before it would erase the very thing being reported.
     await store.loadCatalog();
+    await reloadAgents(store);
     store.set({
       busy: false,
       catalogBusyId: null,
@@ -87,6 +110,8 @@ export const catalogActions = {
       this.set({ busy: true, catalogError: null });
       const result = await this.invoke(IPC_CHANNELS.agentCatalogList, undefined) as { entries: AppState['catalog'] };
       this.set({ catalog: result.entries, busy: false });
+      // Listing backfills roster agents for already-installed packages.
+      await reloadAgents(this);
     } catch (e) {
       this.set({ catalogError: e instanceof Error ? e.message : String(e), busy: false });
     }

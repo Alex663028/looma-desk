@@ -9,6 +9,8 @@ import { IPC_CHANNELS, type IpcChannel } from '../contracts/ipc.ts';
 
 /**
  * `save` means the channel changes state held in SQLite and dispatch() must commit
+ * (the catalog channels count: listing/installing can create the roster agent for
+ * an installed package, and removing clears its marker)
  * the snapshot before reporting success. `none` covers reads and channels that own
  * their own persistence (credentials file, toolchain settings, disk-installed
  * catalogs) or only touch in-memory, expiring state (live remote grants).
@@ -114,10 +116,10 @@ export const CHANNEL_PERSISTENCE: Readonly<Record<IpcChannel, ChannelPersistence
   [IPC_CHANNELS.mcpTools]: 'none',
   [IPC_CHANNELS.mcpCall]: 'save',
   [IPC_CHANNELS.mcpProbe]: 'none',
-  [IPC_CHANNELS.agentCatalogList]: 'none',
-  [IPC_CHANNELS.agentCatalogInstall]: 'none',
+  [IPC_CHANNELS.agentCatalogList]: 'save',
+  [IPC_CHANNELS.agentCatalogInstall]: 'save',
   [IPC_CHANNELS.agentCatalogUpdate]: 'none',
-  [IPC_CHANNELS.agentCatalogRemove]: 'none',
+  [IPC_CHANNELS.agentCatalogRemove]: 'save',
   [IPC_CHANNELS.agentCatalogPlan]: 'none',
   [IPC_CHANNELS.agentCatalogPreflight]: 'none',
   [IPC_CHANNELS.runtimeStatus]: 'none',

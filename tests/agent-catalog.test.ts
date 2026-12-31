@@ -324,13 +324,31 @@ test('catalog: every entry is complete and honestly marked', () => {
 test('catalog: the store can install every official agent it lists', () => {
   // These are the agents the product promises to download or update to their
   // latest official release. Each must be an npm recipe, not a manual stub.
-  const required = ['claude-code', 'codex', 'gemini', 'opencode', 'qwen', 'kimi', 'pi', 'codebuddy'];
+  const required = [
+    'claude-code', 'codex', 'gemini', 'opencode', 'qwen', 'kimi', 'pi', 'codebuddy',
+    'copilot', 'cline', 'kilo-code', 'crush', 'amp', 'auggie',
+  ];
   for (const id of required) {
     const entry = findPackage(id);
     assert.ok(entry, `${id} is missing from the catalog`);
     assert.equal(entry!.kind, 'npm', `${id} must be installable`);
     assert.equal(entry!.verified, true, `${id} must have a confirmed recipe`);
     assert.ok(entry!.packageName, `${id} needs a package name`);
+  }
+});
+
+test('catalog: mainstream manual entries carry official install notes, no invented packages', () => {
+  // These have no official npm package (installer script, Python, or a
+  // desktop app), so they must stay manual and explain the official route.
+  for (const id of ['step-code', 'zcode', 'aider', 'goose', 'antigravity']) {
+    const entry = findPackage(id);
+    assert.ok(entry, `${id} is missing from the catalog`);
+    assert.equal(entry!.kind, 'manual', `${id} must not invent an npm package`);
+    assert.equal(entry!.packageName, null, `${id}`);
+    assert.equal(entry!.verified, true, `${id} route is confirmed against official docs`);
+    assert.ok(entry!.homepage, `${id} needs an official homepage`);
+    assert.ok(entry!.notes && entry!.notes.length > 0, `${id} must carry its install route`);
+    assert.equal(planInstall(entry!), null, `${id} has no automatic install plan`);
   }
 });
 

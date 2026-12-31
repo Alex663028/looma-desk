@@ -403,6 +403,9 @@ test('store: a failed runtime install survives successful follow-up reads', asyn
     IPC_CHANNELS.runtimeInstall,
     IPC_CHANNELS.runtimeStatus,
     IPC_CHANNELS.agentCatalogList,
+    // Listing the catalog backfills roster agents, so the roster is re-read.
+    IPC_CHANNELS.agentList,
+    IPC_CHANNELS.agentBindings,
   ]);
 });
 

@@ -52,7 +52,7 @@ import { ModelAgentAdapter } from '../core/models/model-adapter.ts';
 import type { ChatToolCall, ChatToolDefinition, CredentialStore } from '../core/models/types.ts';
 import { HostError } from './host-error.ts';
 import {
-  buildCredentialsStore, loadCatalog, loadToolchainDirs, seedDefaultAgent,
+  buildCredentialsStore, ensureCatalogAgent, loadCatalog, loadToolchainDirs, seedDefaultAgent,
 } from './host-bootstrap.ts';
 import {
   attemptsForAgent, priceForAgent as priceForAgentWith,
@@ -639,6 +639,40 @@ export class AppHost {
       this.writer.adopt('agents', this.roster.list(true).map((a) => a.id));
     }
     return restored;
+  }
+
+  /**
+   * Gives every already-installed catalog package its roster agent, once.
+   * The shell calls this after restore() so an agent installed from the store
+   * in an older version (Pi, say) is simply there on the agents page after an
+   * update, without first opening the store. Local binary probes only — no
+   * registry/latest-version traffic — and a deleted agent stays deleted (the
+   * marker in ensureCatalogAgent). Returns the names created.
+   */
+  async syncInstalledCatalogAgents(): Promise<string[]> {
+    const first = this.registry.listModels()[0];
+    const deps = {
+      db: this.db,
+      roster: this.roster,
+      bindings: this.bindings,
+      firstModel: first ? { providerId: first.providerId, model: first.model } : null,
+      clock: this.clock,
+    };
+    const created: string[] = [];
+    await Promise.all(this.agentInstaller.catalog.map(async (pkg) => {
+      try {
+        if (await this.agentInstaller.installedVersion(pkg) === null) return;
+        const name = ensureCatalogAgent(deps, pkg);
+        if (name) created.push(name);
+      } catch (e) {
+        this.log('catalog agent sync failed', `${pkg.id}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }));
+    if (created.length > 0) {
+      this.save();
+      this.log('catalog agents created', created.join(', '));
+    }
+    return created;
   }
 
   close(): void {

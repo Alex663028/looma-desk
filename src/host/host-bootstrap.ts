@@ -120,3 +120,77 @@ export function seedDefaultAgent(db: LocalDatabase, roster: AgentRoster, clock: 
   db.put('host_settings', SEEDED_DEFAULT_AGENT_KEY, { decidedAt: clock(), seededAgentId: seededId });
   return seededId !== null;
 }
+
+/** host_settings row prefix recording that a catalog package got its roster agent. */
+export const CATALOG_AGENT_KEY_PREFIX = 'catalog-agent:';
+
+/**
+ * Roster names a catalog package may already answer to. The seeded default is
+ * "Hermes" while its store entry is "Hermes Agent"; without the alias, opening
+ * the store on a machine with the Hermes CLI would create a second Hermes.
+ */
+const CATALOG_AGENT_ALIASES: Record<string, string[]> = {
+  'hermes-agent': ['Hermes'],
+};
+
+export interface CatalogAgentDeps {
+  db: LocalDatabase;
+  roster: AgentRoster;
+  bindings: Map<string, { providerId: string; model: string }>;
+  /** first configured model, so a store agent can answer right away; null = unbound */
+  firstModel: { providerId: string; model: string } | null;
+  clock: () => number;
+}
+
+/**
+ * Makes sure an installed catalog package has a roster agent.
+ *
+ * Installing from the Agent Store used to only put the CLI on disk: the agents
+ * page still showed just the seeded Hermes, so a successful Pi install looked
+ * like nothing happened. The store is where people add agents, so an installed
+ * package gets a same-named roster entry (bound to the first configured model
+ * when there is one, like every other unbound agent).
+ *
+ * Idempotent and deletion-respecting: a marker row records the decision the
+ * first time an installed package is seen, so deleting the agent afterwards
+ * never resurrects it on the next store open or launch. `force` is for an
+ * explicit install click, which is the person asking for the agent again.
+ * Returns the created agent's name, or null when nothing was created.
+ */
+export function ensureCatalogAgent(
+  deps: CatalogAgentDeps,
+  pkg: { id: string; name: string; binary: string },
+  force = false,
+): string | null {
+  const key = `${CATALOG_AGENT_KEY_PREFIX}${pkg.id}`;
+  if (!force && deps.db.get('host_settings', key) !== null) return null;
+  const names = [pkg.name, ...(CATALOG_AGENT_ALIASES[pkg.id] ?? [])]
+    .map((name) => name.toLowerCase());
+  const existing = deps.roster.list().find(
+    (agent) => names.includes(agent.displayName.toLowerCase()),
+  );
+  let created: string | null = null;
+  let agentId = existing?.id ?? null;
+  if (!existing) {
+    const agent = deps.roster.create({
+      displayName: pkg.name,
+      persona: t('catalog.agentPersona', { name: pkg.name, binary: pkg.binary }),
+      model: { provider: 'local', model: 'bundled-runtime', parameters: {} },
+    });
+    agentId = agent.id;
+    created = agent.displayName;
+    if (deps.firstModel) {
+      deps.bindings.set(agent.id, {
+        providerId: deps.firstModel.providerId,
+        model: deps.firstModel.model,
+      });
+    }
+  }
+  deps.db.put('host_settings', key, { decidedAt: deps.clock(), agentId, created: created !== null });
+  return created;
+}
+
+/** Forgets the marker after an uninstall, so a later reinstall starts clean. */
+export function forgetCatalogAgent(db: LocalDatabase, packageId: string): void {
+  db.delete('host_settings', `${CATALOG_AGENT_KEY_PREFIX}${packageId}`);
+}

@@ -6,8 +6,23 @@ import {
 import { canProceed as preflightCanProceed, summarize as summarizePreflight } from '../../core/agents/preflight.ts';
 import { t } from '../../core/i18n.ts';
 import { HostError } from '../app-host.ts';
+import { ensureCatalogAgent, forgetCatalogAgent } from '../host-bootstrap.ts';
 import { fieldsOf, optionalBoolean, optionalString, requireText, stringArray } from './fields.ts';
 import type { HandlerTable } from './registry.ts';
+
+type Host = Parameters<NonNullable<HandlerTable[typeof IPC_CHANNELS.agentCatalogList]>>[0];
+
+/** Deps for giving an installed catalog package its roster agent; see host-bootstrap. */
+function catalogAgentDeps(h: Host) {
+  const first = h.registry.listModels()[0];
+  return {
+    db: h.db,
+    roster: h.roster,
+    bindings: h.bindings,
+    firstModel: first ? { providerId: first.providerId, model: first.model } : null,
+    clock: h.clock,
+  };
+}
 
 export const agentsHandlers: HandlerTable = {
   // --- agent status ----------------------------------------------------------
@@ -17,6 +32,15 @@ export const agentsHandlers: HandlerTable = {
   [IPC_CHANNELS.agentCatalogList]: async (host) => {
     const h = host;
     const statuses = await h.agentInstaller.status();
+    // Packages installed before the store created roster agents (or installed
+    // outside looma) get their agent here, once: the marker inside
+    // ensureCatalogAgent keeps a later deletion deleted.
+    for (const entry of statuses) {
+      if (entry.state === 'installed' || entry.state === 'outdated' || entry.state === 'unreadable') {
+        const created = ensureCatalogAgent(catalogAgentDeps(h), entry.pkg);
+        if (created) h.log('catalog agent created', created);
+      }
+    }
     return {
       entries: statuses.map((entry) => ({
         id: entry.pkg.id,
@@ -81,6 +105,12 @@ export const agentsHandlers: HandlerTable = {
     const outcome = await h.agentInstaller.install(id);
     // The startup log is the only trail a packaged app has; record the outcome.
     h.log(`catalog install ${id}`, outcome.ok ? 'ok' : outcome.detail.slice(0, 200));
+    if (outcome.ok) {
+      // Installing an agent in the store must put it in the agents list, not
+      // just on disk. An explicit install re-creates it even after a deletion.
+      const created = ensureCatalogAgent(catalogAgentDeps(h), pkg, true);
+      if (created) h.log('catalog agent created', created);
+    }
     return outcome;
   },
 
@@ -107,6 +137,9 @@ export const agentsHandlers: HandlerTable = {
     }
     const outcome = await h.agentInstaller.remove(id);
     h.log(`catalog remove ${id}`, outcome.ok ? 'ok' : outcome.detail.slice(0, 200));
+    // The roster agent stays (it may own conversations); only the marker goes,
+    // so reinstalling later creates the agent again if it was deleted since.
+    if (outcome.ok) forgetCatalogAgent(h.db, id);
     return outcome;
   },
 
