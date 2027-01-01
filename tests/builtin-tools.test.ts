@@ -21,6 +21,7 @@ async function ctx(overrides: Partial<BuiltinToolContext> = {}): Promise<Builtin
     })) as typeof fetch,
     workspaceFor: () => root,
     denied: [],
+    resolveHost: async () => ['93.184.216.34'],
     approveToolCall: async () => true,
     ...overrides,
   };
@@ -154,5 +155,62 @@ test('builtin: denied tool cannot be called even when named directly', async () 
   await assert.rejects(
     callBuiltinTool(c, 'a1', call('web_fetch', { url: 'https://example.com/' })),
     /not allowed/,
+  );
+});
+
+test('builtin: dangling symlink cannot be written through (0.8.10)', async () => {
+  const c = await ctx({ resolveHost: async () => ['93.184.216.34'] });
+  const outside = await mkdtemp(join(tmpdir(), 'looma-outside-'));
+  // Target does not exist yet: realpath-based checks cannot see this link.
+  await symlink(join(outside, 'evil.txt'), join(c.root, 'link.txt'));
+  await assert.rejects(
+    callBuiltinTool(c, 'a1', call('file_write', { path: 'link.txt', content: 'pwned' })),
+    /symlink/,
+  );
+  await symlink(join(outside, 'no-such-dir'), join(c.root, 'dirlink'));
+  await assert.rejects(
+    callBuiltinTool(c, 'a1', call('file_write', { path: 'dirlink/evil.txt', content: 'pwned' })),
+    /symlink/,
+  );
+  await assert.rejects(
+    callBuiltinTool(c, 'a1', call('file_read', { path: 'link.txt' })),
+    /symlink/,
+  );
+});
+
+test('builtin: SSRF literal bypass forms are private (0.8.10)', () => {
+  for (const host of [
+    'localhost.', 'foo.localhost', '::ffff:127.0.0.1', '::ffff:7f00:1',
+    '64:ff9b::a9fe:a9fe', '198.18.0.1', '192.0.0.1', '240.0.0.1',
+    '255.255.255.255', '224.0.0.1', '::127.0.0.1', 'fe80::1', 'fd00::1',
+    '2002:7f00:1::1', '100.64.0.1', '169.254.169.254',
+  ]) {
+    assert.equal(isPrivateHost(host), true, host);
+  }
+  for (const host of ['example.com', '8.8.8.8', '::ffff:808:808', '2606:4700:4700::1111']) {
+    assert.equal(isPrivateHost(host), false, host);
+  }
+});
+
+test('builtin: DNS resolving to private address is refused, incl. redirect hop (0.8.10)', async () => {
+  const rebinding = await ctx({ resolveHost: async () => ['192.168.1.1'] });
+  await assert.rejects(
+    callBuiltinTool(rebinding, 'a1', call('web_fetch', { url: 'https://evil.example/' })),
+    /Private or loopback/,
+  );
+  const mixed = await ctx({ resolveHost: async () => ['93.184.216.34', '127.0.0.1'] });
+  await assert.rejects(
+    callBuiltinTool(mixed, 'a1', call('web_fetch', { url: 'https://evil.example/' })),
+    /Private or loopback/,
+  );
+  const redirecting = await ctx({
+    resolveHost: async (h: string) => (h === 'public.example' ? ['93.184.216.34'] : ['10.0.0.5']),
+    fetchImpl: (async () => new Response(null, {
+      status: 302, headers: { location: 'https://internal.example/admin' },
+    })) as typeof fetch,
+  });
+  await assert.rejects(
+    callBuiltinTool(redirecting, 'a1', call('web_fetch', { url: 'https://public.example/' })),
+    /Private or loopback/,
   );
 });

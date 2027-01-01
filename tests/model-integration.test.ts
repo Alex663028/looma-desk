@@ -375,3 +375,59 @@ test('adapter: records failures and can cancel in-flight work', async () => {
   adapter.cancel('a1');
   adapter.cancelAll();
 });
+
+test('chat: cross-host redirect refused, key never sent there; same-origin 308 followed (0.8.10)', async () => {
+  const creds = new MemoryCredentialStore();
+  creds.set('ant', 'sk-ant-secret');
+  const r = new ModelRegistry();
+  const p = r.addProvider({
+    label: 'Fake', protocol: 'anthropic-messages',
+    baseUrl: 'https://api.example.com/v1', credentialRef: 'ant', local: false,
+  });
+  const seen: { url: string; key: string | null; redirect: string | undefined }[] = [];
+  const crossHost = new ChatClient({
+    credentials: creds,
+    fetchImpl: (async (url: string, init: RequestInit) => {
+      seen.push({ url: String(url), key: new Headers(init.headers).get('x-api-key'), redirect: init.redirect });
+      return new Response(null, { status: 308, headers: { location: 'https://evil.example/v1/messages' } });
+    }) as typeof fetch,
+  });
+  await assert.rejects(
+    () => crossHost.chat(p, { model: 'claude-sonnet-4-5', messages: [{ role: 'user', content: 'hi' }] }),
+    /another host/,
+  );
+  assert.equal(seen.length, 1, 'the redirect target was never requested');
+  assert.equal(seen[0]?.redirect, 'manual');
+
+  let hops = 0;
+  const sameOrigin = new ChatClient({
+    credentials: creds,
+    fetchImpl: (async (url: string) => {
+      hops += 1;
+      if (hops === 1) {
+        return new Response(null, { status: 308, headers: { location: '/v2/messages' } });
+      }
+      assert.equal(String(url), 'https://api.example.com/v2/messages');
+      return new Response(JSON.stringify({
+        model: 'claude-sonnet-4-5',
+        content: [{ type: 'text', text: 'redirected answer' }],
+        usage: { input_tokens: 10, output_tokens: 5 },
+        stop_reason: 'end_turn',
+      }), { headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch,
+  });
+  const out = await sameOrigin.chat(p, { model: 'claude-sonnet-4-5', messages: [{ role: 'user', content: 'hi' }] });
+  assert.equal(out.text, 'redirected answer');
+  assert.equal(hops, 2);
+
+  const downgrade = new ChatClient({
+    credentials: creds,
+    fetchImpl: (async () => new Response(null, {
+      status: 302, headers: { location: 'https://api.example.com/v1/messages' },
+    })) as typeof fetch,
+  });
+  await assert.rejects(
+    () => downgrade.chat(p, { model: 'claude-sonnet-4-5', messages: [{ role: 'user', content: 'hi' }] }),
+    /refusing to follow/,
+  );
+});

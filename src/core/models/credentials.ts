@@ -63,6 +63,7 @@ export class PersistentCredentialStore implements CredentialStore {
   read: () => Record<string, string>;
   write: PersistWrite;
   cache: Record<string, string> | null = null;
+  private readError: Error | null = null;
   /** Probe for whether the backend can work right now; absent means always. */
   private available: () => boolean;
 
@@ -87,11 +88,25 @@ export class PersistentCredentialStore implements CredentialStore {
     if (this.cache === null) {
       try {
         this.cache = this.read() ?? {};
-      } catch {
+      } catch (e) {
+        // A read failure is NOT an empty store. Reads report absent (no
+        // startup crash), but readError makes every write refuse rather
+        // than persist this emptiness over the sealed entries on disk.
+        this.readError = e instanceof Error ? e : new Error(String(e));
         this.cache = {};
       }
     }
     return this.cache;
+  }
+
+  private assertWritable(): void {
+    this.load();
+    if (this.readError) {
+      throw new CredentialError(
+        'credential store could not be read (' + this.readError.message + '); refusing to write'
+        + ' so existing sealed entries are not destroyed — fix or move the credential file, then restart',
+      );
+    }
   }
 
   get(ref: string): string | null {
@@ -99,6 +114,7 @@ export class PersistentCredentialStore implements CredentialStore {
   }
 
   set(ref: string, secret: string): void {
+    this.assertWritable();
     const key = cleanRef(ref);
     const all = { ...this.load(), [key]: cleanSecret(secret) };
     this.cache = all;
@@ -106,6 +122,7 @@ export class PersistentCredentialStore implements CredentialStore {
   }
 
   remove(ref: string): void {
+    this.assertWritable();
     const all = { ...this.load() };
     delete all[ref];
     this.cache = all;
@@ -180,11 +197,12 @@ export function credentialsFileStore(
     (all, removed) => {
       const previous = read().entries ?? {};
       const canSeal = available();
-      // When sealing works, `all` came from a complete read, so anything it omits is
-      // genuinely gone. When it does not, the cache is incomplete and the file must
-      // keep every entry it already had; otherwise a session without a keystore
-      // would wipe keys that a working keystore had sealed.
-      const entries: Record<string, string> = canSeal ? {} : { ...previous };
+      // Start from previous and only replace/remove what this write touches.
+      // Entries the codec cannot open right now (keystore down, rotated key)
+      // are absent from `all` through no deletion intent; rebuilding from
+      // `all` alone would silently destroy them on the next unrelated set().
+      // Only refs named in `removed` are ever dropped.
+      const entries: Record<string, string> = { ...previous };
       for (const [ref, plain] of Object.entries(all)) {
         if (removed?.includes(ref)) continue;
         if (!canSeal) continue;

@@ -40,16 +40,36 @@ interface PendingApproval {
 /** How long a destructive call waits for the person before refusing itself. */
 export const TOOL_APPROVAL_TIMEOUT_MS = 120_000;
 
-function argsPreview(args: unknown): { text: string; truncated: boolean } {
+const PREVIEW_LIMIT = 1_000;
+/** Full arguments are carried for expansion, but not unboundedly. */
+const FULL_LIMIT = 100_000;
+
+function argsPreview(args: unknown): { text: string; truncated: boolean; full?: string } {
   let text: string;
   try {
     text = JSON.stringify(args ?? {}, null, 2) ?? '{}';
   } catch {
     text = '{}';
   }
-  return text.length > 1_000
-    ? { text: `${text.slice(0, 1_000)}…`, truncated: true }
-    : { text, truncated: false };
+  if (text.length <= PREVIEW_LIMIT) return { text, truncated: false };
+  return {
+    text: `${text.slice(0, PREVIEW_LIMIT)}…`,
+    truncated: true,
+    ...(text.length <= FULL_LIMIT ? { full: text } : {}),
+  };
+}
+
+/**
+ * Whether "approve for this session" may be offered at all. Builtin
+ * shell_exec/file_write are never session-approved: one click must not
+ * become arbitrary future commands/writes. Truncated arguments are not
+ * either — the person has not seen the whole call they would be
+ * blanket-approving.
+ */
+export function sessionApprovalAllowed(serverId: string, tool: string, argsTruncated: boolean): boolean {
+  if (argsTruncated) return false;
+  if (serverId === 'builtin' && (tool === 'shell_exec' || tool === 'file_write')) return false;
+  return true;
 }
 
 export class ToolApprovalQueue {
@@ -83,13 +103,16 @@ export class ToolApprovalQueue {
     if (signal?.aborted) return Promise.resolve(false);
     const id = newId('approval');
     const at = this.clock();
+    const preview = argsPreview(input.args);
     const view: ToolApprovalView = {
       id,
       agentId: input.agentId,
       serverId: input.serverId,
       tool: input.tool,
-      argsPreview: argsPreview(input.args).text,
-      argsTruncated: argsPreview(input.args).truncated,
+      argsPreview: preview.text,
+      argsTruncated: preview.truncated,
+      ...(preview.full !== undefined ? { argsFull: preview.full } : {}),
+      sessionAllowed: sessionApprovalAllowed(input.serverId, input.tool, preview.truncated),
       destructive: input.destructive,
       openWorld: input.openWorld,
       requestedAt: at,
@@ -121,9 +144,11 @@ export class ToolApprovalQueue {
   decide(id: string, decision: ToolApprovalDecision): boolean {
     const entry = this.pending.get(id);
     if (!entry) return false;
-    if (decision === 'session') {
+    if (decision === 'session' && entry.view.sessionAllowed) {
       this.sessionApproved.add(this.key(entry.view.agentId, entry.view.serverId, entry.view.tool));
     }
+    // A 'session' decision on a non-eligible call settles as approve-once:
+    // the UI hides the button, and a stale/hostile client cannot widen it.
     entry.settle(decision !== 'deny');
     return true;
   }

@@ -427,3 +427,33 @@ test('credentials: previous keys open old blobs and a rotation re-seals them und
   cleanup();
 });
 
+
+test('credentials: unopenable entries survive an unrelated write (0.8.10)', () => {
+  let writable: CredentialsFile = { version: 1, entries: { good: 'keep', bad: 'unreadable' } };
+  const store = credentialsFileStore(
+    () => writable,
+    (data) => { writable = data; },
+    {
+      seal: (plain) => plain,
+      open: (sealed) => (sealed === 'unreadable' ? null : sealed),
+    } satisfies SecretsCodec,
+  );
+  store.set('new', 'sk-new');
+  assert.equal(writable.entries['bad'], 'unreadable', 'not silently destroyed');
+  assert.equal(writable.entries['good'], 'keep');
+  store.remove('bad');
+  assert.equal(writable.entries['bad'], undefined, 'explicit removal still deletes');
+});
+
+test('credentials: read failure refuses writes instead of overwriting (0.8.10)', () => {
+  let writes = 0;
+  const store = credentialsFileStore(
+    () => { throw new Error('corrupt JSON'); },
+    () => { writes += 1; },
+    plaintextCodec,
+  );
+  assert.equal(store.get('default'), null, 'reads report absent, no crash');
+  assert.throws(() => store.set('default', 'sk-x'), /refusing to write/);
+  assert.throws(() => store.remove('default'), /refusing to write/);
+  assert.equal(writes, 0, 'nothing was persisted over the unreadable file');
+});

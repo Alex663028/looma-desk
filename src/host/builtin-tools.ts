@@ -15,7 +15,9 @@
 // and private/loopback hosts so a prompt injection cannot turn it into an SSRF
 // probe of the LAN or the host's own local API.
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { lookup } from 'node:dns/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isIP } from 'node:net';
 import type { ChatToolCall, ChatToolDefinition } from '../core/models/types.ts';
@@ -29,6 +31,8 @@ export interface BuiltinToolContext {
   /** Absolute workspace root for this agent; created on first use. */
   workspaceFor: (agentId: string) => string;
   denied: readonly string[];
+  /** DNS resolver for SSRF checks; injectable for tests. Defaults to dns.lookup(all). */
+  resolveHost?: (hostname: string) => Promise<string[]>;
   auditToolCall?: (input: {
     actor: string; serverId: string; tool: string;
     outcome: 'ok' | 'error' | 'denied' | 'cancelled' | 'approval-denied';
@@ -115,24 +119,79 @@ function clip(text: string, max = MAX_TEXT): string {
   return text.length > max ? `${text.slice(0, max)}\n…[truncated ${text.length - max} chars]` : text;
 }
 
-/** True for loopback/private/link-local literal IPs and obvious local names. */
+function isPrivateIPv4(a: number, b: number, c: number): boolean {
+  return a === 0 || a === 10 || a === 127
+    || (a === 100 && b >= 64 && b <= 127)
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 0 && (c === 0 || c === 2))
+    || (a === 192 && b === 88 && c === 99)
+    || (a === 192 && b === 168)
+    || (a === 198 && (b === 18 || b === 19))
+    || (a === 198 && b === 51 && c === 100)
+    || (a === 203 && b === 0 && c === 113)
+    || a >= 224; // multicast, reserved, broadcast
+}
+
+/** Expand an IPv6 literal to eight 16-bit groups, or null if unparseable. */
+function ipv6Groups(host: string): number[] | null {
+  let h = host;
+  const v4 = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h);
+  if (v4) {
+    const o = v4.slice(1).map(Number);
+    if (o.some((n) => n > 255)) return null;
+    h = `${h.slice(0, v4.index)}${(((o[0] ?? 0) << 8) | (o[1] ?? 0)).toString(16)}:${(((o[2] ?? 0) << 8) | (o[3] ?? 0)).toString(16)}`;
+  }
+  const halves = h.split('::');
+  if (halves.length > 2) return null;
+  const parse = (part: string): number[] | null => {
+    if (!part) return [];
+    const groups = part.split(':').map((g) => (/^[0-9a-f]{1,4}$/.test(g) ? parseInt(g, 16) : NaN));
+    return groups.some(Number.isNaN) ? null : groups;
+  };
+  const head = parse(halves[0] ?? '');
+  const tail = halves.length === 2 ? parse(halves[1] ?? '') : [];
+  if (!head || !tail) return null;
+  if (halves.length === 1) return head.length === 8 ? head : null;
+  if (head.length + tail.length > 7) return null;
+  return [...head, ...Array(8 - head.length - tail.length).fill(0), ...tail];
+}
+
+function embeddedIPv4Private(g: number[]): boolean {
+  return isPrivateIPv4((g[6] ?? 0) >> 8, (g[6] ?? 0) & 0xff, (g[7] ?? 0) >> 8);
+}
+
+/** True for loopback/private/link-local/reserved literal IPs and obvious local names. */
 export function isPrivateHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return true;
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (host === 'localhost' || host.endsWith('.localhost')
+    || host.endsWith('.local') || host.endsWith('.internal')) return true;
   const kind = isIP(host);
   if (kind === 4) {
-    const [a = 0, b = 0] = host.split('.').map(Number);
-    return a === 10 || a === 127 || a === 0
-      || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168)
-      || (a === 169 && b === 254)
-      || (a === 100 && b >= 64 && b <= 127);
+    const [a = 0, b = 0, c = 0] = host.split('.').map(Number);
+    return isPrivateIPv4(a, b, c);
   }
   if (kind === 6) {
-    return host === '::1' || host === '::'
-      || host.startsWith('fe8') || host.startsWith('fe9')
-      || host.startsWith('fea') || host.startsWith('feb')
-      || host.startsWith('fc') || host.startsWith('fd');
+    const g = ipv6Groups(host);
+    if (!g) return true; // unparseable literal: fail closed
+    const [g0 = 0, g1 = 0] = g;
+    if (g.every((n) => n === 0)) return true; // ::
+    if (g.slice(0, 7).every((n) => n === 0) && g[7] === 1) return true; // ::1
+    if ((g0 & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
+    if ((g0 & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    if ((g0 & 0xff00) === 0xff00) return true; // multicast
+    if (g0 === 0x0100 && g1 === 0 && g[2] === 0 && g[3] === 0) return true; // 100::/64 discard
+    if (g0 === 0x2001 && g1 === 0x0db8) return true; // documentation
+    if (g0 === 0x2001 && g1 === 0x0002) return true; // benchmarking
+    // IPv4-mapped ::ffff:a.b.c.d and IPv4-compatible ::a.b.c.d
+    if (g.slice(0, 5).every((n) => n === 0) && (g[5] === 0xffff || g[5] === 0)) {
+      return embeddedIPv4Private(g);
+    }
+    // NAT64 64:ff9b::/96 and 64:ff9b:1::/48 embed an IPv4 in the last 32 bits.
+    if (g0 === 0x0064 && g1 === 0xff9b) return embeddedIPv4Private(g);
+    // 6to4 2002::/16 embeds IPv4 in groups 1-2.
+    if (g0 === 0x2002) return isPrivateIPv4(g1 >> 8, g1 & 0xff, (g[2] ?? 0) >> 8);
+    return false;
   }
   return false;
 }
@@ -148,18 +207,45 @@ function publicHttpUrl(raw: string): URL {
   return url;
 }
 
+/**
+ * Resolve the hostname and refuse if any answer is private/reserved — a
+ * public name pointing at the LAN (rebinding / attacker DNS) is still SSRF.
+ * Residual TOCTOU: the fetch re-resolves, so a TTL-0 flip between check and
+ * connect is not fully excluded; pinning the checked IP would break SNI/Host
+ * for virtual-hosted sites, so this is the documented trade-off.
+ */
+async function assertPublicResolution(
+  url: URL,
+  resolveHost?: (hostname: string) => Promise<string[]>,
+): Promise<void> {
+  const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (isIP(host)) return; // literal already checked
+  const resolve = resolveHost ?? (async (h: string) =>
+    (await lookup(h, { all: true, verbatim: true })).map((r) => r.address));
+  let addresses: string[];
+  try {
+    addresses = await resolve(host);
+  } catch {
+    throw new HostError(`Cannot resolve ${host}`);
+  }
+  if (addresses.length === 0 || addresses.some((a) => isPrivateHost(a))) {
+    throw new HostError('Private or loopback addresses are refused');
+  }
+}
+
 async function fetchText(
   fetchImpl: typeof fetch, url: URL, signal?: AbortSignal,
-  opts: { headers?: Record<string, string>; timeoutMs?: number } = {},
+  opts: { headers?: Record<string, string>; timeoutMs?: number; resolveHost?: BuiltinToolContext['resolveHost'] } = {},
 ): Promise<{ text: string; contentType: string; finalUrl: string; status: number }> {
   let current = url;
   for (let hop = 0; hop <= 5; hop += 1) {
+    await assertPublicResolution(current, opts.resolveHost);
     const timeout = AbortSignal.timeout(opts.timeoutMs ?? FETCH_TIMEOUT_MS);
     const res = await fetchImpl(current, {
       redirect: 'manual',
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: {
-        'user-agent': 'LoomaDesk/0.8.7 (+agent web_fetch)',
+        'user-agent': 'LoomaDesk/0.8.10 (+agent web_fetch)',
         accept: 'text/html,text/plain,application/json,*/*',
         ...opts.headers,
       },
@@ -317,6 +403,7 @@ async function webSearch(ctx: BuiltinToolContext, query: string, signal?: AbortS
       const { text, status } = await fetchText(ctx.fetchImpl, new URL(engine.url(query)), signal, {
         headers: { 'user-agent': SEARCH_UA, 'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8' },
         timeoutMs: 12_000,
+        resolveHost: ctx.resolveHost,
       });
       const rows = engine.parse(text);
       if (rows.length > 0) {
@@ -337,7 +424,7 @@ async function webSearch(ctx: BuiltinToolContext, query: string, signal?: AbortS
   );
 }
 
-/** Resolve a workspace-relative path, refusing escapes and symlink escapes. */
+/** Resolve a workspace-relative path, refusing escapes and any symlink component. */
 export async function confinedPath(root: string, rel: string): Promise<string> {
   if (!rel || rel.includes('\0')) throw new HostError('A relative path is required');
   if (isAbsolute(rel)) throw new HostError('Only workspace-relative paths are allowed');
@@ -348,21 +435,23 @@ export async function confinedPath(root: string, rel: string): Promise<string> {
   if (relToRoot.startsWith(`..${sep}`) || relToRoot === '..' || isAbsolute(relToRoot)) {
     throw new HostError('Path escapes the workspace');
   }
-  // If any existing prefix is a symlink out of the root, refuse.
-  let probe = target;
-  for (;;) {
-    try {
-      const real = await realpath(probe);
-      const relReal = relative(realRoot, real);
-      if (relReal.startsWith(`..${sep}`) || relReal === '..' || isAbsolute(relReal)) {
+  // Walk every existing component below the root with lstat: any symlink —
+  // including a dangling one whose target does not exist yet, which realpath
+  // cannot see — is refused, so a write can never follow a link out of the
+  // workspace while the approval preview shows an in-workspace path.
+  if (relToRoot && relToRoot !== '.') {
+    let probe = realRoot;
+    for (const part of relToRoot.split(sep)) {
+      probe = join(probe, part);
+      let st;
+      try {
+        st = await lstat(probe);
+      } catch {
+        break; // does not exist yet; deeper components cannot exist either
+      }
+      if (st.isSymbolicLink()) {
         throw new HostError('Path escapes the workspace through a symlink');
       }
-      break;
-    } catch (e) {
-      if (e instanceof HostError) throw e;
-      const parent = dirname(probe);
-      if (parent === probe) break;
-      probe = parent;
     }
   }
   return target;
@@ -457,7 +546,7 @@ export async function callBuiltinTool(
     switch (tool.name) {
       case 'web_search': text = await webSearch(ctx, stringArg(args, 'query'), signal); break;
       case 'web_fetch': {
-        const fetched = await fetchText(ctx.fetchImpl, publicHttpUrl(stringArg(args, 'url')), signal);
+        const fetched = await fetchText(ctx.fetchImpl, publicHttpUrl(stringArg(args, 'url')), signal, { resolveHost: ctx.resolveHost });
         const body = fetched.contentType.includes('html') || /<html[\s>]/i.test(fetched.text)
           ? htmlToText(fetched.text) : fetched.text;
         text = clip(`${fetched.finalUrl}\n\n${body}`);
@@ -470,10 +559,17 @@ export async function callBuiltinTool(
         break;
       }
       case 'file_write': {
-        const path = await confinedPath(root, stringArg(args, 'path'));
+        let path = await confinedPath(root, stringArg(args, 'path'));
         const content = typeof args.content === 'string' ? args.content : '';
         await mkdir(dirname(path), { recursive: true });
-        await writeFile(path, content, 'utf8');
+        path = await confinedPath(root, stringArg(args, 'path'));
+        const nofollow = fsConstants.O_NOFOLLOW ?? 0;
+        const handle = await open(
+          path,
+          fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | nofollow,
+          0o644,
+        );
+        try { await handle.writeFile(content, 'utf8'); } finally { await handle.close(); }
         text = `Wrote ${Buffer.byteLength(content)} bytes to ${args.path}`;
         break;
       }

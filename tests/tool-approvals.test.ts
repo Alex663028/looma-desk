@@ -107,3 +107,24 @@ test('approvals: forgetting a server drops its session approvals', async () => {
   assert.equal(toolNeedsApproval('echo', { readOnly: true, destructive: true }), true,
     'contradictory hints fail closed');
 });
+
+test('approvals: builtin shell/file-write never session-approve; truncated neither (0.8.10)', async () => {
+  const queue = new ToolApprovalQueue({ timeoutMs: 5_000 });
+  for (const tool of ['shell_exec', 'file_write']) {
+    const pending = queue.request({ agentId: 'a1', serverId: 'builtin', tool, args: { command: 'ls' }, destructive: true, openWorld: true });
+    assert.equal(queue.list()[0]?.sessionAllowed, false, tool);
+    queue.decide(queue.list()[0]!.id, 'session');
+    assert.equal(await pending, true, 'session decision settles as approve-once');
+    const again = queue.request({ agentId: 'a1', serverId: 'builtin', tool, args: { command: 'rm -rf /' }, destructive: true, openWorld: true });
+    assert.equal(queue.list().length, 1, `${tool} prompts again; no blanket approval`);
+    queue.decide(queue.list()[0]!.id, 'deny');
+    assert.equal(await again, false);
+  }
+  const long = queue.request({ ...request, args: { command: `echo ok; ${'x'.repeat(2_000)}; rm -rf /` } });
+  const view = queue.list()[0]!;
+  assert.equal(view.argsTruncated, true);
+  assert.equal(view.sessionAllowed, false);
+  assert.match(view.argsFull ?? '', /rm -rf \//, 'full args carried for expansion before approving');
+  queue.decide(view.id, 'deny');
+  assert.equal(await long, false);
+});

@@ -97,6 +97,10 @@ export const zh = {
   'mcp.approvalDeny': '拒绝',
   'mcp.approvalOnce': '批准这一次',
   'mcp.approvalSession': '本次运行内都批准',
+  'mcp.approvalExpand': '展开全部参数',
+  'mcp.approvalCollapse': '收起参数',
+  'mcp.approvalExpiresIn': '{n} 秒后自动拒绝',
+  'mcp.approvalTooLong': '参数超过可展示上限，无法完整核对，只能拒绝。',
   'mcp.sandbox': '沙箱运行',
   'mcp.sandboxHint': '开启后该服务器在操作系统沙箱里运行：读不到你的主目录，只能写工作目录。' +
     'Windows 使用 AppContainer 隔离；隔离组件缺失时会拒绝启动而不是假装隔离。',
@@ -346,6 +350,10 @@ export const en: Record<keyof typeof zh, string> = {
   'mcp.approvalDeny': 'Deny',
   'mcp.approvalOnce': 'Approve once',
   'mcp.approvalSession': 'Approve for this session',
+  'mcp.approvalExpand': 'Show all arguments',
+  'mcp.approvalCollapse': 'Hide arguments',
+  'mcp.approvalExpiresIn': 'auto-denies in {n}s',
+  'mcp.approvalTooLong': 'Arguments exceed the display limit and cannot be fully reviewed; deny only.',
   'mcp.sandbox': 'Run sandboxed',
   'mcp.sandboxHint': 'Runs this server in an OS sandbox: no home directory access, writes only in its working directory. ' +
     'On Windows this uses AppContainer isolation; if the helper is missing it refuses to start instead of pretending.',

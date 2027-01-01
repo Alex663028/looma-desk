@@ -409,13 +409,53 @@ export class ChatClient {
       if (controller.signal.aborted) throw new ModelErrorClass('cancelled', 'request cancelled', false);
       let res: Response;
       try {
-        res = await this.fetchImpl(this.endpoint(provider), {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(this.body(provider, request, onDelta !== undefined)),
-          signal: controller.signal,
-        });
+        // Manual redirects, same rule as discovery: fetch's automatic
+        // following strips Authorization cross-origin but NOT x-api-key or
+        // provider custom headers, and 307/308 would re-POST the whole
+        // conversation to the new host. Only same-origin 307/308 (method
+        // and body preserved) are followed, at most twice; anything else
+        // is refused before a key or the conversation can leave the origin
+        // the person configured.
+        const payload = JSON.stringify(this.body(provider, request, onDelta !== undefined));
+        let target = this.endpoint(provider);
+        for (let hop = 0; ; hop += 1) {
+          res = await this.fetchImpl(target, {
+            method: 'POST',
+            headers,
+            body: payload,
+            signal: controller.signal,
+            redirect: 'manual',
+          });
+          if (res.status < 300 || res.status >= 400) break;
+          const location = res.headers.get('location');
+          if (!location) {
+            throw new ModelErrorClass('bad-response', 'The provider redirected without a destination.', false);
+          }
+          if (res.status !== 307 && res.status !== 308) {
+            throw new ModelErrorClass(
+              'bad-response',
+              `The provider answered a chat POST with HTTP ${res.status}; refusing to follow it with credentials attached.`,
+              false,
+            );
+          }
+          if (hop >= 2) {
+            throw new ModelErrorClass('bad-response', 'The provider redirected too many times.', false);
+          }
+          let next: URL;
+          try { next = new URL(location, target); } catch {
+            throw new ModelErrorClass('bad-response', 'The provider redirected to an invalid URL.', false);
+          }
+          if (next.origin !== new URL(target).origin) {
+            throw new ModelErrorClass(
+              'bad-response',
+              'The provider redirected to another host; enter that host as the provider URL.',
+              false,
+            );
+          }
+          target = next.toString();
+        }
       } catch (e) {
+        if (e instanceof ModelErrorClass) throw e;
         throw classifyRequestError(e, provider, signal, timedOut)
           ?? new ModelErrorClass('network', `cannot reach ${provider.label}: ${describeError(e)}`, true);
       }

@@ -1,11 +1,14 @@
 // Reading and writing the sealed credential file.
 //
 // Split from AppHost so the write-then-rename and permission rules live in one place.
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { dirname } from 'node:path';
 import type { CredentialsFile } from '../core/models/credentials.ts';
 
-/** A missing or unreadable file is an empty store, never a startup failure. */
+/** A missing file is an empty store. An unreadable/corrupt one throws:
+ * treating it as empty would let the next write overwrite every sealed
+ * entry. Callers that must not fail startup should catch at that layer. */
 export function readCredentialsFile(
   file: string,
   log: (step: string, detail?: string) => void,
@@ -21,7 +24,7 @@ export function readCredentialsFile(
     return { version: 1, entries: clean };
   } catch (e) {
     log('credentials read failed', e instanceof Error ? e.message : String(e));
-    return { version: 1, entries: {} };
+    throw e;
   }
 }
 
@@ -34,8 +37,16 @@ export function readCredentialsFile(
  */
 export function writeCredentialsFile(file: string, data: CredentialsFile): void {
   mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
+  // Unique tmp name + O_EXCL: a pre-planted symlink at a predictable tmp path
+  // must not redirect the sealed entries elsewhere.
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  const fd = openSync(tmp, 'wx', 0o600);
+  try {
+    writeSync(fd, JSON.stringify(data, null, 2), null, 'utf8');
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
   // Write-then-rename: a crash mid-write cannot leave a half-parsed key file that
   // would report every credential as absent on the next launch.
   renameSync(tmp, file);
