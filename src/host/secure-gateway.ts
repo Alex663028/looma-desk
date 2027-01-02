@@ -40,14 +40,26 @@ function isApiPath(url: string): boolean {
   return API_PATH_ROOTS.some((root) => url === root || url.startsWith(`${root}/`));
 }
 
-// Which capability a channel requires when reached remotely.
+/**
+ * Which capability a channel requires when reached remotely.
+ *
+ * Only channels a phone can actually be granted access to belong here. An entry
+ * naming a capability the desktop refuses to hand out (`approval.resolve`,
+ * `screen.view`, `input.control`) would be unreachable in production and implies
+ * an authority path that does not exist. Every entry's capability is kept inside
+ * `DEFAULT_GRANTS` or the desktop's grantable set (`GRANTABLE`) by test.
+ *
+ * Persistent memory is deliberately local-only — reading it exposes the facts
+ * just as surely as writing it changes them — so no `memory*` channel appears here.
+ * Device revocation and spending caps are computer-owner actions and stay local
+ * as well (`remoteRevoke`, `groupUpdateBudget`).
+ */
 export const CHANNEL_CAPABILITY: Partial<Record<IpcChannel, RemoteCapability>> = {
   [IPC_CHANNELS.appInfo]: 'roster.read',
   [IPC_CHANNELS.agentList]: 'roster.read',
   [IPC_CHANNELS.groupList]: 'group.read',
   [IPC_CHANNELS.groupHistory]: 'group.read',
   [IPC_CHANNELS.skillList]: 'artifact.read',
-  [IPC_CHANNELS.memoryList]: 'roster.read',
   [IPC_CHANNELS.usageSummary]: 'artifact.read',
   [IPC_CHANNELS.remoteStatus]: 'roster.read',
   [IPC_CHANNELS.remoteAudit]: 'roster.read',
@@ -57,12 +69,6 @@ export const CHANNEL_CAPABILITY: Partial<Record<IpcChannel, RemoteCapability>> =
   [IPC_CHANNELS.groupSubmit]: 'group.send',
   [IPC_CHANNELS.groupRunRound]: 'group.send',
   [IPC_CHANNELS.groupStop]: 'group.send',
-  // Raising a cap changes what the computer owner is willing to spend. Talking
-  // permission alone must never grant that authority.
-  [IPC_CHANNELS.groupUpdateBudget]: 'approval.resolve',
-  // Persistent memory is deliberately local-only. A time-limited permission to
-  // send messages must not silently become permission to rewrite long-term facts.
-  [IPC_CHANNELS.remoteRevoke]: 'approval.resolve',
 };
 
 interface AuditContext {

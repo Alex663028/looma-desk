@@ -154,7 +154,7 @@
         },
         {
           "file": "tests/secure-gateway.test.ts",
-          "pattern": "gateway: budget updates require approval.resolve, not merely group.send"
+          "pattern": "gateway: budget updates and device revocation are local-only, not remotely grantable"
         }
       ]
     },

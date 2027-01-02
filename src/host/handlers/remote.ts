@@ -13,7 +13,7 @@ import type { HandlerTable } from './registry.ts';
  * to ask for. Anything else (budget approval, input control) stays unreachable
  * until a separate, deliberate surface exists for it.
  */
-const GRANTABLE: ReadonlySet<RemoteCapability> = new Set<RemoteCapability>(['group.send']);
+export const GRANTABLE: ReadonlySet<RemoteCapability> = new Set<RemoteCapability>(['group.send']);
 
 export const remoteHandlers: HandlerTable = {
   [IPC_CHANNELS.remoteStatus]: (host) => {

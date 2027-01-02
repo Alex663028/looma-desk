@@ -17,6 +17,8 @@ import {
 } from '../src/host/channel-policy.ts';
 import { AppHost } from '../src/host/app-host.ts';
 import { CHANNEL_CAPABILITY } from '../src/host/secure-gateway.ts';
+import { DEFAULT_GRANTS } from '../src/core/remote/device-registry.ts';
+import { GRANTABLE } from '../src/host/handlers/remote.ts';
 
 const allChannels = Object.values(IPC_CHANNELS);
 
@@ -84,23 +86,40 @@ test('dispatch: a malformed payload envelope is refused before a handler can thr
   }
 });
 
-test('channels: the remote surface maps known channels only and keeps memory mutation local', () => {
+test('channels: the remote surface maps known channels only and keeps memory local', () => {
   const known = new Set<string>(allChannels);
   for (const channel of Object.keys(CHANNEL_CAPABILITY)) {
     assert.ok(known.has(channel), `${channel} is a contract channel`);
   }
-  // Persistent memory is local-only by design; a send grant must never rewrite it.
+  // Persistent memory is local-only by design: neither reading nor writing it may
+  // be reached remotely, regardless of a roster.read or group.send grant.
   for (const channel of [
+    IPC_CHANNELS.memoryList,
     IPC_CHANNELS.memoryWrite,
     IPC_CHANNELS.memoryEdit,
     IPC_CHANNELS.memoryForget,
     IPC_CHANNELS.memoryClear,
     IPC_CHANNELS.memoryExport,
+    IPC_CHANNELS.memoryInjections,
   ]) {
     assert.equal(CHANNEL_CAPABILITY[channel], undefined, `${channel} stays off the remote surface`);
   }
-  // Changing a spending cap needs its own authority, not merely permission to talk.
-  assert.equal(CHANNEL_CAPABILITY[IPC_CHANNELS.groupUpdateBudget], 'approval.resolve');
+  // Budget caps and device revocation are owner-local actions, never phone-grantable.
+  for (const channel of [IPC_CHANNELS.groupUpdateBudget, IPC_CHANNELS.remoteRevoke]) {
+    assert.equal(CHANNEL_CAPABILITY[channel], undefined, `${channel} stays off the remote surface`);
+  }
+});
+
+test('channels: every remote-mapped capability is grantable or part of the pairing baseline', () => {
+  // Guards against dead mappings: a channel requiring a capability nobody can
+  // grant looks exposed in the table but always fails the permission gate.
+  const reachable = new Set<string>([...DEFAULT_GRANTS, ...GRANTABLE]);
+  for (const [channel, capability] of Object.entries(CHANNEL_CAPABILITY)) {
+    assert.ok(
+      capability && reachable.has(capability),
+      `${channel} requires ${String(capability)}, which neither pairing nor remote.grant can grant`,
+    );
+  }
 });
 
 test('dispatch: payload validation runs on every surface because it lives in AppHost.handle', async () => {

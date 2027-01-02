@@ -29,6 +29,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isIP } from 'node:net';
 import type { ChatToolCall, ChatToolDefinition } from '../core/models/types.ts';
 import { childEnvironment } from '../core/child-env.ts';
+import { killProcessTree, processGroupSpawnOptions } from '../core/process-tree.ts';
 import { HostError } from './host-error.ts';
 
 export const BUILTIN_SERVER_ID = 'builtin';
@@ -663,23 +664,92 @@ async function writeConfinedFile(path: string, content: string): Promise<void> {
   } finally { await handle.close(); }
 }
 
-function shellExec(root: string, command: string, signal?: AbortSignal): Promise<string> {
+/**
+ * Runs a shell command and guarantees its process tree stops when the turn is
+ * aborted or the timeout expires.
+ *
+ * Passing `signal`/`timeout` straight to `spawn` only kills the direct shell
+ * (`cmd.exe` or `/bin/sh`): anything that shell started keeps running, holding
+ * ports and file handles after the person pressed stop. POSIX children are
+ * spawned detached so they lead their own process group; stop always goes
+ * through `killProcessTree` (group SIGKILL on POSIX, `taskkill /T /F` on Windows).
+ */
+export function shellExec(
+  root: string,
+  command: string,
+  signal?: AbortSignal,
+  options: { timeoutMs?: number } = {},
+): Promise<string> {
   return new Promise((resolvePromise, reject) => {
+    const abortError = () => Object.assign(new HostError('The command was cancelled'), { name: 'AbortError' });
+    if (signal?.aborted) {
+      reject(abortError());
+      return;
+    }
+    const timeoutMs = options.timeoutMs ?? SHELL_TIMEOUT_MS;
     const child = spawn(command, {
       cwd: root,
       shell: true,
       env: childEnvironment(process.env),
-      signal,
-      timeout: SHELL_TIMEOUT_MS,
+      ...processGroupSpawnOptions(),
       windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';
+    let settled = false;
+    let stopping = false;
     const append = (chunk: Buffer): void => { if (out.length < MAX_TEXT * 2) out += chunk.toString('utf8'); };
     child.stdout?.on('data', append);
     child.stderr?.on('data', append);
-    child.on('error', reject);
-    child.on('close', (code, sig) => {
-      resolvePromise(clip(`exit ${code ?? `signal ${sig}`}\n${out}`.trim()));
+
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      if (exitTimer) clearTimeout(exitTimer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const stopTree = (isTimeout: boolean): void => {
+      if (settled || stopping) return;
+      stopping = true;
+      killProcessTree(child);
+      // Release our pipe handles right away: even a survivor that ignored the
+      // signal cannot keep this Promise pending on an open stdout/stderr pipe.
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      settled = true;
+      cleanup();
+      if (isTimeout) {
+        const seconds = Math.round((timeoutMs / 1000) * 10) / 10;
+        resolvePromise(clip(`exit timed out after ${seconds}s (process tree stopped)\n${out}`.trim()));
+      } else {
+        reject(abortError());
+      }
+    };
+    const onAbort = (): void => stopTree(false);
+    const timer = setTimeout(() => stopTree(true), timeoutMs);
+    let exitTimer: ReturnType<typeof setTimeout> | undefined;
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    child.on('error', (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    });
+    child.on('exit', (code, sig) => {
+      if (settled || stopping) return;
+      // 'exit' fires while stdio may still hold a few buffered chunks; give them a
+      // brief moment to arrive, then settle without waiting on 'close' — a command
+      // that backgrounded a helper leaves its stdout pipe open until that helper
+      // exits, which would otherwise stall the turn until the 60s timeout.
+      exitTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        resolvePromise(clip(`exit ${code ?? `signal ${sig}`}\n${out}`.trim()));
+      }, 120);
     });
   });
 }

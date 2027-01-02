@@ -564,19 +564,27 @@ test('gateway: persistent memory is not part of the remote surface', async () =>
     await phone.pair('PAIR1234', 'Pixel');
     await phone.openSession();
     assert.equal(h.host.remote.grant(phone.pairedDeviceId!, 'group.send', 60_000).allowed, true);
-    await assert.rejects(
-      () => phone.invoke(IPC_CHANNELS.memoryWrite, { text: 'must not persist', scope: 'long-term' }),
-      (e: unknown) => {
-        assert.ok(e instanceof PhoneClientError);
-        assert.equal(e.status, 400);
-        assert.match(e.message, /not remotely exposed/);
-        return true;
-      },
-    );
-    assert.equal(h.host.memory.list().length, 0);
-    assert.ok(h.host.remote.auditRecords().some((r) => (
-      r.target === IPC_CHANNELS.memoryWrite && r.outcome === 'denied'
-    )));
+    await h.host.handle(IPC_CHANNELS.memoryWrite, { text: 'private fact', scope: 'long-term' });
+    // Reading memory is local-only too: a phone with baseline grants plus group.send
+    // cannot exfiltrate the computer's long-term memory.
+    for (const channel of [IPC_CHANNELS.memoryList, IPC_CHANNELS.memoryWrite]) {
+      assert.equal(CHANNEL_CAPABILITY[channel], undefined, `${channel} is off the remote table`);
+      await assert.rejects(
+        () => phone.invoke(channel, channel === IPC_CHANNELS.memoryWrite
+          ? { text: 'must not persist', scope: 'long-term' }
+          : undefined),
+        (e: unknown) => {
+          assert.ok(e instanceof PhoneClientError);
+          assert.equal(e.status, 400);
+          assert.match(e.message, /not remotely exposed/);
+          return true;
+        },
+      );
+    }
+    assert.deepEqual(h.host.memory.list().map((r) => r.text), ['private fact']);
+    for (const target of [IPC_CHANNELS.memoryList, IPC_CHANNELS.memoryWrite]) {
+      assert.ok(h.host.remote.auditRecords().some((r) => r.target === target && r.outcome === 'denied'));
+    }
   } finally {
     await h.done();
   }
@@ -788,55 +796,43 @@ test('gateway: rejects oversized bodies with 413 and closes the connection', asy
   }
 });
 
-test('gateway: budget updates require approval.resolve, not merely group.send', async () => {
-  assert.equal(CHANNEL_CAPABILITY[IPC_CHANNELS.groupUpdateBudget], 'approval.resolve');
+test('gateway: budget updates and device revocation are local-only, not remotely grantable', async () => {
+  // These channels used to map to approval.resolve on the gateway — a capability
+  // remote.grant refuses to hand out, making the table entry unreachable in real
+  // use while implying a remote budget API existed. They are now absent from the
+  // table and answered 400 ("channel not remotely exposed") for every caller.
+  assert.equal(CHANNEL_CAPABILITY[IPC_CHANNELS.groupUpdateBudget], undefined);
+  assert.equal(CHANNEL_CAPABILITY[IPC_CHANNELS.remoteRevoke], undefined);
   const h = await startSecure();
   try {
     const phone = h.phone();
     const paired = await phone.pair('PAIR1234', 'Pixel');
     await phone.openSession();
+    assert.equal(h.host.remote.grant(paired.deviceId, 'group.send', 60_000).allowed, true);
 
     const a = h.host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'A', persona: '' });
     const b = h.host.dispatch(IPC_CHANNELS.agentCreate, { displayName: 'B', persona: '' });
     const [agentA, agentB] = await Promise.all([a, b]) as [{ id: string }, { id: string }];
     const group = h.host.engine.createGroup({ title: 'Remote budget', agentIds: [agentA.id, agentB.id] });
-    const payload = { groupId: group.id, maxTokens: 1000 };
 
-    // Exposed, but denied under the read-only baseline pairing grant.
-    await assert.rejects(
-      () => phone.invoke(IPC_CHANNELS.groupUpdateBudget, payload),
-      (e: unknown) => {
-        assert.ok(e instanceof PhoneClientError);
-        assert.equal(e.status, 403);
-        assert.match(e.message, /capability not granted/);
-        return true;
-      },
-    );
-    assert.equal(h.host.engine.require(group.id).budget.maxTokens, null, 'a denial changes nothing');
-
-    // Permission to send messages is deliberately insufficient to raise a cap.
-    assert.equal(h.host.remote.grant(paired.deviceId, 'group.send', 60_000).allowed, true);
-    await assert.rejects(
-      () => phone.invoke(IPC_CHANNELS.groupUpdateBudget, payload),
-      (e: unknown) => {
-        assert.ok(e instanceof PhoneClientError);
-        assert.equal(e.status, 403);
-        return true;
-      },
-    );
-    assert.equal(h.host.engine.require(group.id).budget.maxTokens, null, 'group.send cannot change the budget');
-
-    // The explicit approval authority can still manage caps through the signed,
-    // audited path.
-    assert.equal(h.host.remote.grant(paired.deviceId, 'approval.resolve', 60_000).allowed, true);
-    const response = await phone.invoke(IPC_CHANNELS.groupUpdateBudget, payload);
-    assert.deepEqual(response.result, {
-      groupId: group.id, maxTokens: 1000, maxCost: null, maxTurns: null, timeoutMs: null, blocked: false,
-    });
-    assert.equal(h.host.engine.require(group.id).budget.maxTokens, 1000);
-    assert.ok(h.host.remote.auditRecords().some((r) => (
-      r.target === IPC_CHANNELS.groupUpdateBudget && r.capability === 'approval.resolve' && r.outcome === 'allowed'
-    )), 'the accepted budget change is audited');
+    const calls: [string, unknown][] = [
+      [IPC_CHANNELS.groupUpdateBudget, { groupId: group.id, maxTokens: 1000 }],
+      [IPC_CHANNELS.remoteRevoke, { deviceId: paired.deviceId }],
+    ];
+    for (const [channel, payload] of calls) {
+      await assert.rejects(
+        () => phone.invoke(channel, payload),
+        (e: unknown) => {
+          assert.ok(e instanceof PhoneClientError);
+          assert.equal(e.status, 400);
+          assert.match(e.message, /not remotely exposed/);
+          return true;
+        },
+      );
+      assert.ok(h.host.remote.auditRecords().some((r) => r.target === channel && r.outcome === 'denied'));
+    }
+    assert.equal(h.host.engine.require(group.id).budget.maxTokens, null, 'a denied call never changes the budget');
+    assert.equal(h.host.remote.trustedDevices().length, 1, 'the paired device was not revoked');
   } finally {
     await h.done();
   }

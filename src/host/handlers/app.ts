@@ -91,7 +91,9 @@ function rosterDocument(raw: string): Agent[] {
       tools,
       skills: Array.isArray(a.skills) ? a.skills.filter((x): x is string => typeof x === 'string') : [],
       memoryScope: typeof a.memoryScope === 'string' && a.memoryScope.trim() ? a.memoryScope : 'default',
-      budgetLimit: typeof a.budgetLimit === 'number' && Number.isFinite(a.budgetLimit) ? a.budgetLimit : null,
+      budgetLimit: typeof a.budgetLimit === 'number' && Number.isFinite(a.budgetLimit) && a.budgetLimit >= 0
+        ? a.budgetLimit
+        : null,
       state: a.state as AgentState,
       createdAt: now,
       updatedAt: typeof a.updatedAt === 'number' ? a.updatedAt : now,
@@ -175,16 +177,31 @@ export const appHandlers: HandlerTable = {
     if (replace && (h.engine.groups.size > 0 || h.tasks.list().length > 0 || h.worktrees.list().length > 0)) {
       throw new ChannelPayloadError('Cannot replace the roster while conversations, tasks or worktrees exist');
     }
-    if (replace) h.roster.import([], true);
+    // Validate the whole batch before touching the roster. Mutating row by row used
+    // to leave earlier agents applied when a later row hit a duplicate name, and a
+    // reused id silently overwrote an existing agent's persona, tools and budget
+    // even with replace:false.
+    const existingById = new Map(h.roster.list(true).map((agent) => [agent.id, agent]));
+    const nextAgents: Map<string, Agent> = new Map(h.roster.agents);
+    if (replace) nextAgents.clear();
+    const seenIds = new Set<string>();
     for (const agent of agents) {
-      const conflict = h.roster.list(true).find((existing) =>
+      if (seenIds.has(agent.id)) {
+        throw new ChannelPayloadError(`Duplicate agent id in import document: ${agent.id}`);
+      }
+      seenIds.add(agent.id);
+      if (!replace && existingById.has(agent.id)) {
+        throw new ChannelPayloadError(`Agent id already exists: ${agent.id}; pass replace to overwrite the roster`);
+      }
+      const conflict = [...nextAgents.values()].find((existing) =>
         existing.id !== agent.id
         && existing.state !== 'archived'
         && agent.state !== 'archived'
         && existing.displayName.toLowerCase() === agent.displayName.toLowerCase());
       if (conflict) throw new ChannelPayloadError(`Duplicate agent display name: ${agent.displayName}`);
-      h.roster.agents.set(agent.id, agent);
+      nextAgents.set(agent.id, agent);
     }
+    h.roster.import([...nextAgents.values()], true);
     return { imported: agents.length };
   },
 

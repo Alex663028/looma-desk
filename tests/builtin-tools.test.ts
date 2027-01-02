@@ -3,14 +3,30 @@
 // URLs are confined (workspace escape, symlink escape, SSRF to private hosts).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   builtinToolsForAgent, callBuiltinTool, isPrivateHost, parseBaiduResults,
-  parseBingResults, parseDdgLiteResults, parseSearchResults,
+  parseBingResults, parseDdgLiteResults, parseSearchResults, shellExec,
   type BuiltinToolContext,
 } from '../src/host/builtin-tools.ts';
+
+// Symlink cases can only run where the OS lets this process create links;
+// on Windows that needs Developer Mode or elevation (same probe as
+// tests/looma-node.test.ts). Without it the kernel refuses with EPERM and the
+// case would report a product failure that never reached product code.
+const SYMLINKS_ALLOWED = await (async () => {
+  const probe = await mkdtemp(join(tmpdir(), 'looma-symlink-probe-'));
+  try {
+    await symlink(join(probe, 'target.txt'), join(probe, 'link.txt'));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await rm(probe, { recursive: true, force: true });
+  }
+})();
 
 async function ctx(overrides: Partial<BuiltinToolContext> = {}): Promise<BuiltinToolContext & { root: string }> {
   const root = await mkdtemp(join(tmpdir(), 'looma-builtin-'));
@@ -61,7 +77,9 @@ test('builtin: shell runs in workspace after approval', async () => {
   assert.match(r.text, /looma-ok/);
 });
 
-test('builtin: path escape and symlink escape refused', async () => {
+test('builtin: path escape and symlink escape refused', {
+  skip: SYMLINKS_ALLOWED ? false : 'the OS refuses to create symlinks (Windows without Developer Mode or elevation)',
+}, async () => {
   const c = await ctx();
   await assert.rejects(callBuiltinTool(c, 'a1', call('file_read', { path: '../secret' })), /escapes/);
   await assert.rejects(callBuiltinTool(c, 'a1', call('file_read', { path: '/etc/passwd' })), /relative/);
@@ -158,7 +176,9 @@ test('builtin: denied tool cannot be called even when named directly', async () 
   );
 });
 
-test('builtin: dangling symlink cannot be written through (0.8.10)', async () => {
+test('builtin: dangling symlink cannot be written through (0.8.10)', {
+  skip: SYMLINKS_ALLOWED ? false : 'the OS refuses to create symlinks (Windows without Developer Mode or elevation)',
+}, async () => {
   const c = await ctx({ resolveHost: async () => ['93.184.216.34'] });
   const outside = await mkdtemp(join(tmpdir(), 'looma-outside-'));
   // Target does not exist yet: realpath-based checks cannot see this link.
@@ -287,4 +307,117 @@ test('builtin: pinnedHttpGet connects to the checked IP with original Host (0.8.
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+
+/**
+ * Writes a fixture script that spawns a grandchild and both stay alive. The
+ * grandchild rewrites a heartbeat file every 50ms. Using heartbeat progress
+ * instead of `process.kill(pid, 0)` avoids Windows handle retention and POSIX
+ * zombie states: once it stops touching the file it is really not executing.
+ */
+async function writeTreeFixture(root: string): Promise<{ command: string; heartbeat: string; dir: string }> {
+  const dir = await mkdtemp(join(root, 'tree-'));
+  const heartbeat = join(dir, 'heartbeat.txt');
+  const script = join(dir, 'fixture.cjs');
+  const source = [
+    `const { spawn } = require('node:child_process');`,
+    `const fs = require('node:fs');`,
+    `const path = require('node:path');`,
+    `const dir = process.argv[2];`,
+    `const heartbeat = path.join(dir, 'heartbeat.txt');`,
+    `const gc = [
+      "const fs = require('node:fs');",
+      "const f = process.argv[1];",
+      "setInterval(() => { try { fs.writeFileSync(f, String(Date.now())); } catch {} }, 50);",
+    ].join(';');`,
+    `const g = spawn(process.execPath, ['-e', gc, heartbeat], { stdio: 'ignore' });`,
+    `g.unref();`,
+    `fs.writeFileSync(heartbeat, '0');`,
+    `fs.writeFileSync(path.join(dir, 'ready.txt'), String(g.pid));`,
+    `setInterval(() => {}, 1000);`,
+  ].join('\n');
+  await writeFile(script, source, 'utf8');
+  const nodeBin = `"${process.execPath}"`;
+  const command = `${nodeBin} "${script}" "${dir}"`;
+  return { command, heartbeat, dir };
+}
+
+async function assertHeartbeatStops(heartbeat: string): Promise<void> {
+  const deadline = Date.now() + 6_000;
+  let last = '';
+  let changedAt = Date.now();
+  // First wait until it is observed beating at least once.
+  while (Date.now() < deadline) {
+    try {
+      const v = await readFile(heartbeat, 'utf8');
+      if (v && v !== last) { last = v; break; }
+    } catch { /* not written yet */ }
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  last = await readFile(heartbeat, 'utf8').catch(() => '');
+  changedAt = Date.now();
+  while (Date.now() < deadline) {
+    let current = '';
+    try { current = await readFile(heartbeat, 'utf8'); } catch { /* mid-write */ }
+    const now = Date.now();
+    if (current !== '' && current !== last) {
+      last = current;
+      changedAt = now;
+    } else if (now - changedAt >= 500) {
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error('grandchild heartbeat kept advancing after shellExec settled');
+}
+
+test('builtin: shell_exec abort stops the whole process tree, including grandchildren', async () => {
+  const { root } = await ctx();
+  const { command, heartbeat } = await writeTreeFixture(root);
+  const controller = new AbortController();
+  const running = shellExec(root, command, controller.signal);
+  // Wait until the fixture's grandchild has started, then cancel the turn.
+  const readyFile = join(dirname(heartbeat), 'ready.txt');
+  const deadline = Date.now() + 8_000;
+  let readyOk = false;
+  while (Date.now() < deadline) {
+    try {
+      if ((await readFile(readyFile, 'utf8')).trim().length > 0) { readyOk = true; break; }
+    } catch { /* not ready yet */ }
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  assert.equal(readyOk, true, 'grandchild fixture became ready before abort');
+  controller.abort();
+  await assert.rejects(running, (e: unknown) => e instanceof Error && e.name === 'AbortError');
+  await assertHeartbeatStops(heartbeat);
+});
+
+test('builtin: shell_exec timeout stops the whole process tree, including grandchildren', async () => {
+  const { root } = await ctx();
+  const { command, heartbeat } = await writeTreeFixture(root);
+  const text = await shellExec(root, command, undefined, { timeoutMs: 1_500 });
+  assert.match(text, /timed out/i);
+  await assertHeartbeatStops(heartbeat);
+});
+
+test('builtin: shell_exec settles promptly when a grandchild keeps stdout open', async () => {
+  const { root } = await ctx();
+  const gc = "setTimeout(() => {}, 15000)";
+  // Node double-escaping is awkward through cmd.exe, so run a tiny -e script via
+  // a temp file and keep its grandchild holding stdio open for 15 seconds.
+  const dir = await mkdtemp(join(root, 'pipe-'));
+  const script = join(dir, 'bg.cjs');
+  await writeFile(script, [
+    `const { spawn } = require('node:child_process');`,
+    `spawn(process.execPath, ['-e', ${JSON.stringify(gc)}], { stdio: ['ignore', 'inherit', 'inherit'] });`,
+    "process.stdout.write('parent-output\\n');",
+    `process.exit(0);`,
+  ].join('\n'), 'utf8');
+  const started = Date.now();
+  const text = await shellExec(root, `"${process.execPath}" "${script}"`);
+  const elapsed = Date.now() - started;
+  assert.match(text, /exit 0/);
+  assert.match(text, /parent-output/);
+  assert.ok(elapsed < 4_000, `must not wait for the grandchild's 15s lifetime (took ${elapsed}ms)`);
 });
