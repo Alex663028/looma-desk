@@ -28,13 +28,19 @@ export const UPDATE_CHECKSUM_SIGNATURE_ASSET = 'SHA256SUMS.txt.sig';
 /**
  * The pinned Ed25519 public key (SPKI PEM) for checksum signatures.
  *
- * Null until the maintainer generates a key pair and pins the public half
- * here — see docs/SIGNING.md. While it is null, a release that publishes a
- * signature is refused rather than trusted unverified, so pin the key in a
- * release BEFORE the first signed release ships. Never put a private key in
- * this file or anywhere else in the repository.
+ * The public half of the offline signing key whose private half never enters
+ * this repository or CI (see docs/SIGNING.md, "Signing `SHA256SUMS.txt`").
+ * A release that publishes `SHA256SUMS.txt.sig` is verified against this key
+ * before any installer byte downloads; a bad signature — or one this build
+ * cannot check because no key is pinned — refuses the update. Never put a
+ * private key in this file or anywhere else in the repository.
  */
-export const UPDATE_CHECKSUM_PUBLIC_KEY_PEM: string | null = null;
+export const UPDATE_CHECKSUM_PUBLIC_KEY_PEM: string | null = [
+  '-----BEGIN PUBLIC KEY-----',
+  'MCowBQYDK2VwAyEAvcMvbnL+4MVDvJ7FiJ+yJAGk7/lwRIZ2VPYqOzaV1PY=',
+  '-----END PUBLIC KEY-----',
+  '',
+].join('\n');
 
 /** How the checksum file behind an update was authenticated. */
 export type ChecksumTrust = 'signed' | 'unsigned';

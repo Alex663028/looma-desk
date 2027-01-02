@@ -45,7 +45,10 @@ single-agent inference to interchangeable adapters.
 > host, gateways and renderer view-models. The 2026-12-17 pass adds MCP tool servers,
 > a task board and expanded memory management.
 
-> **Unreleased hardening pass** (source audit of 0.8.11): the remote gateway no
+> **Unreleased hardening pass** (source audit of 0.8.11): the checksum-signing
+> public key is now pinned in `src/host/update-signature.ts` (the offline
+> private key stays outside the repository) so an in-client update verifies
+> `SHA256SUMS.txt.sig` against it once a release is signed; the remote gateway no
 > longer maps persistent memory reads to a pairing-baseline grant (memory stays
 > local-only for both read and write) and drops unreachable `approval.resolve`
 > mappings for budget/revocation — checked by a test that every mapped capability

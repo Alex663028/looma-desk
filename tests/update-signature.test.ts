@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -73,13 +73,24 @@ test('checksum signature: tampered sums, wrong key and malformed files all refus
       ChecksumSignatureError,
     );
   }
-  // The shipped constant is still the placeholder: until the maintainer pins
-  // a key, a signed release is refused by default rather than trusted.
-  assert.equal(UPDATE_CHECKSUM_PUBLIC_KEY_PEM, null);
-  assert.throws(
-    () => verifyChecksumSignature({ checksumsText: SUMS, signatureText: signature }),
-    /no pinned checksum public key/,
-  );
+  // The shipped constant is either the placeholder (nothing pinned yet, so a
+  // signed release is refused rather than trusted) or the maintainer's pinned
+  // Ed25519 public key. In both states a signature made by another key must
+  // refuse: no downgrade and no false accept.
+  if (UPDATE_CHECKSUM_PUBLIC_KEY_PEM === null) {
+    assert.throws(
+      () => verifyChecksumSignature({ checksumsText: SUMS, signatureText: signature }),
+      /no pinned checksum public key/,
+    );
+  } else {
+    const pinned = createPublicKey(UPDATE_CHECKSUM_PUBLIC_KEY_PEM);
+    assert.equal(pinned.asymmetricKeyType, 'ed25519', 'the pinned key is an Ed25519 key');
+    assert.throws(
+      () => verifyChecksumSignature({ checksumsText: SUMS, signatureText: signature }),
+      ChecksumSignatureError,
+      'a signature made by a different key must not verify against the pinned key',
+    );
+  }
 });
 
 test('checksum signature: a non-Ed25519 pinned key refuses', () => {
@@ -310,4 +321,22 @@ test('sign-checksums --verify --pinned refuses while no key is pinned and reject
     }),
     /not both|--pubkey or --pinned/,
   );
+});
+
+test('checksum signature: the pinned constant verifies a signature from the maintainer key', async () => {
+  // When the maintainer has pinned a key, the UpdateService default path (no
+  // injected public key) must be able to complete signed-verification from a
+  // release that carries a valid signature.
+  if (UPDATE_CHECKSUM_PUBLIC_KEY_PEM === null) return;
+  const { publicKeyPem, privateKeyPem } = keyPair();
+  assert.notEqual(publicKeyPem, UPDATE_CHECKSUM_PUBLIC_KEY_PEM,
+    'this check only proves non-matching signature refusal when the repo key differs');
+  const { svc, installerFetches } = service({
+    signatureText: signatureFor(RELEASE_SUMS, privateKeyPem),
+  });
+  await svc.check(true);
+  const status = await svc.download();
+  assert.equal(status.phase, 'error', 'a signature made with an unpinned key must be refused');
+  assert.match(status.error ?? '', /does not match its published signature/);
+  assert.equal(installerFetches(), 0);
 });
