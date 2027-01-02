@@ -114,6 +114,17 @@ test('registry: models inherit prices and can be overridden', () => {
   assert.equal(custom.inputPricePerMTok, 1);
   assert.match(r.describe(m), /OpenAI/);
   assert.throws(() => r.getModel(p.id, 'nope'), /Unknown model/);
+  // A negative or non-finite override would silently poison budget accounting.
+  for (const bad of [
+    { input: -1, output: 1 },
+    { input: 1, output: -0.5 },
+    { input: Number.NaN, output: 1 },
+    { input: 1, output: Number.POSITIVE_INFINITY },
+  ]) {
+    assert.throws(() => r.addModel({
+      providerId: p.id, model: `bad-${String(bad.input)}`, overridePrice: bad,
+    }), /overridePrice must have non-negative finite/);
+  }
 });
 
 test('client: sends a real openai-chat request and parses usage', async () => {

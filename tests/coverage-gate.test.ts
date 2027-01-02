@@ -34,7 +34,10 @@ test('coverage gate: thresholds stay declared in the wrapper args', () => {
   assert.ok(COVERAGE_ARGS.includes('--test-coverage-branches=75'));
   assert.ok(COVERAGE_ARGS.includes('--test-coverage-functions=80'));
   assert.ok(COVERAGE_ARGS.includes('--test-coverage-include=src/**'));
-  assert.ok(COVERAGE_ARGS.includes('--test-coverage-exclude=src/renderer/**'));
+  assert.ok(COVERAGE_ARGS.includes('--test-coverage-exclude=src/renderer/**/*.tsx'),
+    'only the React components leave the denominator; renderer logic stays measured');
+  assert.equal(COVERAGE_ARGS.some((arg) => arg === '--test-coverage-exclude=src/renderer/**'), false,
+    'the whole renderer must not be excluded');
 });
 
 test('coverage gate: summary parses from a Windows transcript', () => {

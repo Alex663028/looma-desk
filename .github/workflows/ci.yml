@@ -114,8 +114,13 @@ jobs:
       - name: Sandbox helper compiles
         run: pnpm run build:sandbox-helper
 
-      - name: Behaviour tests
-        run: pnpm run test
+      - name: Behaviour tests (coverage thresholds enforced)
+        # Same suite and 85/75/80 thresholds as `pnpm run verify` / `test:coverage`,
+        # through scripts/run-coverage.mjs. `test` alone enforced nothing on push.
+        run: pnpm run test:coverage
+
+      - name: looma-node packaging dry run
+        run: node scripts/verify-looma-node.mjs
 
       - name: Golden journey
         run: pnpm run verify:golden

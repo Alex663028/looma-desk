@@ -1,5 +1,9 @@
 // Behaviour suite with coverage thresholds, run as one pass.
 //
+// Coverage denominator: all of src/ except the React .tsx components (and the
+// browser entry main.tsx), which need a DOM runtime the test stack does not carry.
+// Renderer view-model, state and mobile logic are measured like any other code.
+//
 // Why a wrapper instead of the flags inline in package.json: Node's test
 // runner collects coverage by setting NODE_V8_COVERAGE for each test-file
 // child, and every grandchild those tests spawn (MCP servers, plugins,
@@ -27,7 +31,13 @@ export const COVERAGE_ARGS = [
   '--test',
   '--experimental-test-coverage',
   '--test-coverage-include=src/**',
-  '--test-coverage-exclude=src/renderer/**',
+  // The React components (.tsx) need a DOM renderer that is not a dependency of this
+  // repository's test runtime (no jsdom/happy-dom; adding one would change the
+  // dependency inventory the compliance gate pins). Everything else under
+  // src/renderer — the view-model, state slices, mobile client logic — has real
+  // behaviour tests and stays in the denominator.
+  '--test-coverage-exclude=src/renderer/**/*.tsx',
+  '--test-coverage-exclude=src/renderer/main.tsx',
   '--test-coverage-lines=85',
   '--test-coverage-branches=75',
   '--test-coverage-functions=80',

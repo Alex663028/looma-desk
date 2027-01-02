@@ -45,6 +45,27 @@ single-agent inference to interchangeable adapters.
 > host, gateways and renderer view-models. The 2026-12-17 pass adds MCP tool servers,
 > a task board and expanded memory management.
 
+> **Unreleased hardening pass** (source audit of 0.8.11): the remote gateway no
+> longer maps persistent memory reads to a pairing-baseline grant (memory stays
+> local-only for both read and write) and drops unreachable `approval.resolve`
+> mappings for budget/revocation — checked by a test that every mapped capability
+> is actually grantable; `agent.import` rejects a document that reuses an existing
+> agent id unless `replace` is set and validates the whole batch before touching
+> the roster; the desktop shell now takes the same data-directory instance lock as
+> the headless server, and a lock naming a recycled pid is reclaimed using the
+> process start time; `shell_exec` stops the whole process tree on abort/timeout
+> (process group on POSIX, `taskkill /T` on Windows) instead of only the shell;
+> the release workflow now runs `verify-release.mjs --provenance` against the
+> pushed commit, verifies an offline `SHA256SUMS.txt.sig` against the pinned key
+> before publishing, and removes a stale `.sig` left by an earlier run of a tag;
+> CI enforces the coverage thresholds on every push and the denominator keeps
+> renderer view-model/state logic (only the React `.tsx` components are excluded);
+> the phone surface fixes eight undefined CSS variables, ships its own smaller
+> stylesheet, applies the stored theme, and loads group histories in parallel;
+> `agentBindings`/history refresh failures keep the rest of the snapshot; the
+> same error returning after a successful refresh toasts again. Covered by new
+> behaviour tests for every item.
+>
 > **0.8.11** closes the follow-up audit (WorkBuddy + DSH re-review of 0.8.10):
 > manual MCP console calls now pass the same destructive-call approval gate
 > (and need `confirm` over the local API), session approval binds to the exact

@@ -172,6 +172,12 @@ export class AgentInstaller {
     env['npm_config_ignore_scripts'] = 'true';
     env['PNPM_CONFIG_IGNORE_SCRIPTS'] = 'true';
     env['YARN_IGNORE_SCRIPTS'] = '1';
+    // An inherited registry override redirects every package resolved by this
+    // install — including its transitive dependencies — at an arbitrary mirror.
+    // Clearing it makes npm/pnpm/yarn fall back to their own default registry
+    // (or a committed project .npmrc) instead of the launching shell's value.
+    env['npm_config_registry'] = undefined;
+    env['NPM_CONFIG_REGISTRY'] = undefined;
     return env;
   }
 

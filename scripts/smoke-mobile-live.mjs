@@ -126,9 +126,7 @@ try {
 
   report.audit = host.remote.auditRecords().length;
 
-  // Save the QR so it can be inspected outside the test.
-  if (qr.svg) writeFileSync(join(workDir, 'pairing.svg'), qr.svg, 'utf8');
-  report.qrPath = join(workDir, 'pairing.svg');
+  report.qrRendered = Boolean(qr.svg);
 
   console.log(JSON.stringify(report, null, 2));
   console.log('\nMOBILE SMOKE: PASS');
@@ -140,4 +138,9 @@ try {
   if (gateway) await gateway.stop();
   await ui.stop();
   host.close();
+  // This run owns a throwaway directory (SQLite database, TLS certificate and
+  // the device identity private key). Leaving it in the OS temp directory would
+  // leak key material and accumulate across runs; the script never used any of
+  // it after exit, so remove the tree here.
+  rmSync(workDir, { recursive: true, force: true });
 }

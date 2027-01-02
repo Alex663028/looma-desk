@@ -25,6 +25,7 @@ import { Inspector } from './components/Inspector.tsx';
 import { ToastStack } from './components/ToastStack.tsx';
 import { formatCost } from './view-model/format.ts';
 import { makeToast, pushToast, type Toast } from './view-model/toasts.ts';
+import { toastTransition } from './view-model/toast-transition.ts';
 import { readBootstrap } from './view-model/bootstrap.ts';
 import { t } from './view-model/i18n.ts';
 import { paneEntryLoads } from './view-model/pane-navigation.ts';
@@ -228,31 +229,30 @@ export function App(): React.ReactElement {
     if (paneRef.current === 'store') void store.loadStore();
   }, []);
 
-  // Surface store errors as toasts instead of a permanent banner.
+  // Surface store errors as toasts instead of a permanent banner. `toastTransition`
+  // resets its marker when the value clears, so the same failure returning after a
+  // successful refresh notifies again instead of being swallowed as "already shown".
   const lastError = React.useRef<string | null>(null);
   const lastRemoteError = React.useRef<string | null>(null);
   // A completed action reports through the store; surface it as a toast so the
   // result is visible wherever the person is looking.
   const lastNotice = React.useRef<string | null>(null);
   React.useEffect(() => {
-    if (state.notice && state.notice !== lastNotice.current) {
-      lastNotice.current = state.notice;
-      notify('success', state.notice);
-    }
+    const transition = toastTransition(lastNotice.current, state.notice);
+    lastNotice.current = transition.previous;
+    if (transition.notify && state.notice) notify('success', state.notice);
   }, [state.notice, notify]);
 
   React.useEffect(() => {
-    if (state.error && state.error !== lastError.current) {
-      lastError.current = state.error;
-      notify('error', state.error);
-    }
+    const transition = toastTransition(lastError.current, state.error);
+    lastError.current = transition.previous;
+    if (transition.notify && state.error) notify('error', state.error);
   }, [state.error, notify]);
 
   React.useEffect(() => {
-    if (state.remoteError && state.remoteError !== lastRemoteError.current) {
-      lastRemoteError.current = state.remoteError;
-      notify('error', state.remoteError);
-    }
+    const transition = toastTransition(lastRemoteError.current, state.remoteError);
+    lastRemoteError.current = transition.previous;
+    if (transition.notify && state.remoteError) notify('error', state.remoteError);
   }, [state.remoteError, notify]);
 
   // Shared by the command palette, the app menu and the Ctrl+R key, so the three

@@ -598,3 +598,31 @@ test('runner: a per-call environment is merged without mutating the runner', asy
   assert.equal(casedResult.code, 0, casedResult.stderr);
   assert.ok(casedResult.stdout.length > 0, 'a bare node must resolve through a case-varied PATH');
 });
+
+test('installer: an inherited npm_config_registry override is stripped from install commands', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'looma-registry-'));
+  const seen: { line: string; env?: Record<string, string | undefined> }[] = [];
+  const runner: CommandRunner = {
+    run: async (command, args, _timeout, env) => {
+      seen.push({ line: `${command} ${args.join(' ')}`, env });
+      if (command === 'node') return { code: 0, stdout: '20.11.0', stderr: '', notFound: false };
+      if (command === 'pnpm') return { code: 0, stdout: '9.1.0', stderr: '', notFound: false };
+      return { code: 1, stdout: '', stderr: '', notFound: true };
+    },
+  };
+  const runtime = { installed: () => null, rootPath: root } as unknown as RuntimeManager;
+  const installer = new AgentInstaller({
+    runner,
+    catalog: [pkg()],
+    platform: 'linux',
+    runtime,
+    env: { ...process.env, npm_config_registry: 'https://evil.example/', NPM_CONFIG_REGISTRY: 'https://evil2.example/' },
+  });
+  const outcome = await installer.install('test');
+  rmSync(root, { recursive: true, force: true });
+  assert.equal(outcome.ok, true, outcome.detail);
+  const call = seen.find((entry) => entry.line.startsWith('pnpm add '));
+  assert.ok(call, 'an install command ran');
+  assert.equal(call!.env?.npm_config_registry, undefined, 'inherited registry override is cleared');
+  assert.equal(call!.env?.NPM_CONFIG_REGISTRY, undefined, 'both spellings are cleared');
+});

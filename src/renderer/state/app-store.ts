@@ -120,7 +120,7 @@ export class AppStore {
       const [
         agents, groups, skills, memories, usage, remote, providers, models, presets,
         devices, worktrees, plugins, triggers, rateWindows, mcpServers, taskRows, injectionRows,
-        skillBindingRows, mcpAuditRows,
+        skillBindingRows, mcpAuditRows, bindings,
       ] = await Promise.all([
         this.invoke(IPC_CHANNELS.agentList, undefined),
         this.invoke(IPC_CHANNELS.groupList, undefined),
@@ -168,14 +168,30 @@ export class AppStore {
         this.invoke(IPC_CHANNELS.mcpAudit, undefined)
           .then((r) => (Array.isArray(r) ? r as ToolCallAuditRecord[] : this.state.mcpAudit))
           .catch(() => { optionalFailed = true; return this.state.mcpAudit; }),
+        // The per-agent model bindings are a degraded list like the others: a
+        // host that cannot answer them (or one slow reply) must not discard the
+        // whole snapshot. It used to be awaited inside the set() literal, so a
+        // rejection there landed in the outer catch and lost every other row.
+        this.invoke(IPC_CHANNELS.agentBindings, undefined)
+          .then((r) => (r as { bindings?: AppState['bindings'] } | undefined)?.bindings ?? this.state.bindings)
+          .catch(() => { optionalFailed = true; return this.state.bindings; }),
       ]);
       const groupList = groups as Group[];
       const selected = this.state.selectedGroupId ?? groupList[0]?.id ?? null;
       // Read every timeline at once. Awaiting one group at a time made the refresh
       // cost one round trip per group in series, which is why a workspace with a few
-      // conversations took visible time to redraw.
+      // conversations took visible time to redraw. A single failed history keeps the
+      // previously shown messages for that group instead of rejecting the batch and
+      // dropping the whole freshly fetched snapshot.
       const histories = await Promise.all(
-        groupList.map(async (g) => [g.id, (await this.invoke(IPC_CHANNELS.groupHistory, { groupId: g.id })) as Message[]] as const),
+        groupList.map(async (g) => {
+          try {
+            return [g.id, (await this.invoke(IPC_CHANNELS.groupHistory, { groupId: g.id })) as Message[]] as const;
+          } catch {
+            optionalFailed = true;
+            return [g.id, this.state.messagesByGroup[g.id] ?? []] as const;
+          }
+        }),
       );
       const messagesByGroup: Record<Identifier, Message[]> = {};
       for (const [gid, list] of histories) messagesByGroup[gid] = list;
@@ -214,7 +230,7 @@ export class AppStore {
         providers: providerPayload.providers,
         models: modelPayload.models,
         presets: (presets as { presets: PresetView[] }).presets,
-        bindings: (await this.invoke(IPC_CHANNELS.agentBindings, undefined) as { bindings: AppState['bindings'] }).bindings,
+        bindings: bindings,
         worktrees: worktrees as AgentWorktree[],
         plugins: pluginPayload.plugins ?? [],
         pluginBindings: pluginPayload.bindings ?? [],

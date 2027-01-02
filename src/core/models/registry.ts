@@ -144,6 +144,11 @@ export class ModelRegistry {
     const model = typeof input.model === 'string' ? input.model.trim() : '';
     if (!model) throw new RegistryError('Model id is required');
     const price = input.overridePrice ?? null;
+    if (price) {
+      const valid = Number.isFinite(price.input) && Number.isFinite(price.output)
+        && price.input >= 0 && price.output >= 0;
+      if (!valid) throw new RegistryError('overridePrice must have non-negative finite input and output rates');
+    }
     const info: ModelInfo = {
       providerId: input.providerId,
       model,

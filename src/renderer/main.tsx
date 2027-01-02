@@ -2,8 +2,17 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { initializeLocale } from './view-model/use-locale.ts';
 import { browserStorage } from './view-model/browser-storage.ts';
+import { applyTheme, readStoredPreference } from './view-model/theme.ts';
 
 initializeLocale(browserStorage());
+// Apply the stored theme before either surface mounts so the phone gets the same
+// light/dark behaviour as the desktop window (the desktop shell re-applies it in
+// its own effect; the mobile surface has no theme control of its own).
+applyTheme(
+  document,
+  readStoredPreference(browserStorage()),
+  typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches,
+);
 
 const container = document.getElementById('root');
 if (!container) throw new Error('Root container missing');

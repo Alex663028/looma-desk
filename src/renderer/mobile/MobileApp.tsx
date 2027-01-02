@@ -1,5 +1,8 @@
 import React from 'react';
-import '../styles.css';
+// The phone surface ships its own shared-component stylesheet (tokens + the
+// primitives it uses) instead of the full desktop styles.css, so a phone does not
+// download ~48 kB of desktop panel CSS.
+import './mobile-ui.css';
 import './mobile.css';
 import type { Agent, Group, Message, Identifier, AuditRecord } from '../../contracts/domain.ts';
 import { getLocale, t } from '../view-model/i18n.ts';
@@ -242,7 +245,9 @@ export function MobileApp(): React.ReactElement {
     if (u) setUsage(u as typeof usage);
     if (Array.isArray(auditRows)) setAudit(auditRows as AuditRecord[]);
     const hist: Record<Identifier, Message[]> = {};
-    for (const grp of groupList) {
+    // Read every group's history at once: the previous sequential await made a
+    // refresh cost one round trip per conversation in series.
+    await Promise.all(groupList.map(async (grp) => {
       try {
         hist[grp.id] = (await invoke(
           'looma:group.history',
@@ -253,7 +258,7 @@ export function MobileApp(): React.ReactElement {
         failed.push(e);
         hist[grp.id] = messages[grp.id] ?? [];
       }
-    }
+    }));
     setMessages(hist);
 
     const failure = classifyMobileRefreshFailure(failed, 4 + groupList.length);
