@@ -14,6 +14,7 @@ import { createRemoteController } from './remote-controller.ts';
 import { attachWindowShortcutsTo, createDesktopController } from './window-controller.ts';
 import { trayFor, trayIconPath } from './tray.ts';
 import { prepareStartup, reportFatal, alreadyRunningMessage } from './bootstrap-main.ts';
+import { acquireDesktopDataLock, type InstanceLock } from './instance-guard.ts';
 import { appendSmokeTraceLine } from './smoke-trace.ts';
 import { generateLocalToken, TOKEN_FRAGMENT_KEY } from '../host/local-auth.ts';
 import type { StartupLog } from './startup-log.ts';
@@ -45,6 +46,16 @@ interface AppContext {
 }
 
 let ctx: AppContext | null = null;
+let desktopInstanceLock: InstanceLock | null = null;
+
+function releaseDesktopInstanceLock(): void {
+  try {
+    desktopInstanceLock?.release();
+  } catch {
+    // Releasing is best effort; the lock also names a pid that is about to exit.
+  }
+  desktopInstanceLock = null;
+}
 
 // Must run before the app is ready, and before any window exists.
 //
@@ -466,21 +477,41 @@ export async function bootstrap(): Promise<void> {
   note('renderer sandbox', `enabled=${sandboxPolicy.enabled} source=${sandboxPolicy.source}`
     + (sandboxPolicy.reason ? ` reason=${sandboxPolicy.reason}` : ''));
 
-  // One instance only: two processes writing the same SQLite file is a data hazard.
-  // A lock failure must never be fatal: refusing to start is worse than a second
-  // window, and on some machines the lock cannot be created at all.
+  // Two processes writing the same SQLite file is a data hazard, and Electron's
+  // single-instance lock only covers Electron instances sharing `userData`. The
+  // file lock in the resolved data directory is shared with `serve.ts` and holds
+  // even when Electron's own lock call throws.
+  note('requesting data directory lock');
+  try {
+    desktopInstanceLock = acquireDesktopDataLock(process.env['LOOMA_DATA_DIR'], userData);
+    process.on('exit', releaseDesktopInstanceLock);
+  } catch (e) {
+    note('data lock refused', e instanceof Error ? e.message : String(e));
+    if (!smoke) {
+      try { dialog.showErrorBox('Looma Desk', alreadyRunningMessage()); } catch { /* no display */ }
+    } else {
+      console.error('SMOKE FAIL: data directory is locked by another instance');
+      app.exit(1);
+    }
+    return;
+  }
+
+  // Electron's own lock still provides `second-instance` window focusing. A throw
+  // here is logged, not treated as a reason to skip locking: the data directory
+  // file lock above is already held and remains the authoritative guard on writes.
   note('requesting instance lock');
   let haveLock = true;
   try {
     haveLock = app.requestSingleInstanceLock();
   } catch (e) {
-    note('instance-lock threw', e instanceof Error ? e.message : String(e));
+    note('electron instance-lock threw', e instanceof Error ? e.message : String(e));
     haveLock = true;
   }
   if (!smoke && !hiddenWindow && !haveLock) {
     // Another copy owns the app. Previously this quit silently, which reads as
     // "the shortcut does nothing".
     note('single-instance lock refused');
+    releaseDesktopInstanceLock();
     try { dialog.showErrorBox('Looma Desk', alreadyRunningMessage()); } catch { /* no display */ }
     app.quit();
     return;
@@ -508,6 +539,7 @@ export async function bootstrap(): Promise<void> {
       app.exit(1);
       return;
     }
+    releaseDesktopInstanceLock();
     reportFatal(hostAdapter(), startup.log, e);
     app.quit();
     return;
@@ -546,6 +578,7 @@ export async function bootstrap(): Promise<void> {
     try { ctx.host.save(); } catch { /* durability is per-mutation anyway */ }
     await ctx.server.stop();
     ctx.host.close();
+    releaseDesktopInstanceLock();
     app.exit(0);
     return;
   }
@@ -618,6 +651,7 @@ export async function bootstrap(): Promise<void> {
     void ctx?.gateway?.stop();
     void ctx?.server.stop();
     ctx?.host.close();
+    releaseDesktopInstanceLock();
   });
 }
 
