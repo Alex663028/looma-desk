@@ -9,13 +9,20 @@
 // person's approval through the same queue destructive MCP calls use; no
 // approval channel means refusal. MCP tools keep their stricter default-deny.
 //
-// Files and shell are confined to the agent workspace (its latest worktree, or
-// a per-agent folder under the app data directory): paths escaping the root —
-// including through symlinks — are refused. web_fetch refuses non-http(s) URLs
-// and private/loopback hosts so a prompt injection cannot turn it into an SSRF
-// probe of the LAN or the host's own local API.
+// Files are confined to the agent workspace (its latest worktree, or a
+// per-agent folder under the app data directory): paths escaping the root —
+// including through symlinks and hard links — are refused. Shell is NOT
+// confined: an approved command runs with the person's full user privileges
+// (cwd is the workspace, nothing more), which the tool description and the
+// approval prompt state plainly. web_fetch refuses non-http(s) URLs and
+// private/loopback hosts and pins the connection to a DNS answer it checked,
+// so a prompt injection cannot turn it into an SSRF probe of the LAN or the
+// host's own local API.
 import { spawn } from 'node:child_process';
-import { lstat, mkdir, open, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
+import { lstat, mkdir, open, readdir, realpath, stat } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import { lookup } from 'node:dns/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -88,7 +95,9 @@ export const BUILTIN_TOOLS: BuiltinTool[] = [
   },
   {
     name: 'shell_exec',
-    description: 'Run a shell command in your workspace and return stdout/stderr and the exit code. Requires the person\'s approval. Timeout 60s.',
+    description: 'Run a shell command with the user\'s full privileges (NOT sandboxed; cwd is your workspace '
+      + 'but the command can read/write anywhere the user can and use the network). '
+      + 'Returns stdout/stderr and the exit code. Requires the person\'s approval for every command. Timeout 60s.',
     inputSchema: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
     mutating: true,
   },
@@ -210,16 +219,17 @@ function publicHttpUrl(raw: string): URL {
 /**
  * Resolve the hostname and refuse if any answer is private/reserved — a
  * public name pointing at the LAN (rebinding / attacker DNS) is still SSRF.
- * Residual TOCTOU: the fetch re-resolves, so a TTL-0 flip between check and
- * connect is not fully excluded; pinning the checked IP would break SNI/Host
- * for virtual-hosted sites, so this is the documented trade-off.
+ * Returns the checked addresses so the connection can be pinned to one of
+ * them: checking DNS and then letting fetch re-resolve leaves a TTL-0
+ * rebinding window between the two answers. Null means a literal IP, which
+ * was already checked and needs no pinning.
  */
 async function assertPublicResolution(
   url: URL,
   resolveHost?: (hostname: string) => Promise<string[]>,
-): Promise<void> {
+): Promise<string[] | null> {
   const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '');
-  if (isIP(host)) return; // literal already checked
+  if (isIP(host)) return null; // literal already checked
   const resolve = resolveHost ?? (async (h: string) =>
     (await lookup(h, { all: true, verbatim: true })).map((r) => r.address));
   let addresses: string[];
@@ -231,6 +241,102 @@ async function assertPublicResolution(
   if (addresses.length === 0 || addresses.some((a) => isPrivateHost(a))) {
     throw new HostError('Private or loopback addresses are refused');
   }
+  return addresses;
+}
+
+const MAX_FETCH_BYTES = 2_000_000;
+
+interface RawResponse {
+  status: number;
+  header: (name: string) => string | null;
+  text: string;
+}
+
+/**
+ * One HTTP(S) GET to a pinned, already-checked IP, preserving the original
+ * Host header and TLS SNI/certificate name. This is what closes the DNS
+ * rebinding window: the socket goes to the address that passed the private
+ * check, not to whatever a second resolution would return. The body is
+ * decompressed and counted as it streams; over the cap the socket is
+ * destroyed instead of buffering first and measuring later.
+ */
+export function pinnedHttpGet(
+  url: URL,
+  address: string,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+): Promise<RawResponse> {
+  return new Promise((resolvePromise, reject) => {
+    const secure = url.protocol === 'https:';
+    const hostname = url.hostname.replace(/^\[|\]$/g, '');
+    const req = (secure ? httpsRequest : httpRequest)({
+      host: address,
+      family: isIP(address) === 6 ? 6 : 4,
+      port: url.port ? Number(url.port) : (secure ? 443 : 80),
+      path: `${url.pathname}${url.search}`,
+      method: 'GET',
+      headers: { ...headers, host: url.host, 'accept-encoding': 'gzip, deflate, br' },
+      ...(secure && !isIP(hostname) ? { servername: hostname } : {}),
+      signal,
+    }, (res) => {
+      const encoding = (res.headers['content-encoding'] ?? '').toLowerCase();
+      const decoder = encoding.includes('br') ? createBrotliDecompress()
+        : encoding.includes('gzip') ? createGunzip()
+          : encoding.includes('deflate') ? createInflate() : null;
+      const stream = decoder ? res.pipe(decoder) : res;
+      const chunks: Buffer[] = [];
+      let total = 0;
+      stream.on('data', (chunk: Buffer) => {
+        total += chunk.length;
+        if (total > MAX_FETCH_BYTES) {
+          req.destroy();
+          reject(new HostError('Response too large (>2MB)'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      stream.on('end', () => resolvePromise({
+        status: res.statusCode ?? 0,
+        header: (name) => {
+          const v = res.headers[name.toLowerCase()];
+          return Array.isArray(v) ? v.join(', ') : (v ?? null);
+        },
+        text: Buffer.concat(chunks).toString('utf8'),
+      }));
+      stream.on('error', reject);
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/** Read a fetch Response body with the cap enforced while streaming. */
+async function readBodyCapped(res: Response): Promise<string> {
+  const declared = Number(res.headers.get('content-length') ?? 'NaN');
+  if (Number.isFinite(declared) && declared > MAX_FETCH_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new HostError('Response too large (>2MB)');
+  }
+  if (!res.body) {
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength > MAX_FETCH_BYTES) throw new HostError('Response too large (>2MB)');
+    return new TextDecoder('utf-8', { fatal: false }).decode(buf);
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_FETCH_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new HostError('Response too large (>2MB)');
+    }
+    chunks.push(value);
+  }
+  return new TextDecoder('utf-8', { fatal: false }).decode(Buffer.concat(chunks));
 }
 
 async function fetchText(
@@ -239,31 +345,56 @@ async function fetchText(
 ): Promise<{ text: string; contentType: string; finalUrl: string; status: number }> {
   let current = url;
   for (let hop = 0; hop <= 5; hop += 1) {
-    await assertPublicResolution(current, opts.resolveHost);
+    const addresses = await assertPublicResolution(current, opts.resolveHost);
     const timeout = AbortSignal.timeout(opts.timeoutMs ?? FETCH_TIMEOUT_MS);
-    const res = await fetchImpl(current, {
-      redirect: 'manual',
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      headers: {
-        'user-agent': 'LoomaDesk/0.8.10 (+agent web_fetch)',
-        accept: 'text/html,text/plain,application/json,*/*',
-        ...opts.headers,
-      },
-    });
-    if (res.status >= 300 && res.status < 400) {
-      const location = res.headers.get('location');
-      if (!location) throw new HostError(`Redirect without location (HTTP ${res.status})`);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const headers = {
+      'user-agent': 'LoomaDesk/0.8.11 (+agent web_fetch)',
+      accept: 'text/html,text/plain,application/json,*/*',
+      ...opts.headers,
+    };
+    let raw: RawResponse;
+    if (addresses && fetchImpl === fetch) {
+      // Production path: pin to a checked address. An injected fetchImpl
+      // (tests, alternate transports) keeps the plain fetch path below,
+      // still behind the same DNS check and streaming cap.
+      let lastError: unknown = null;
+      raw = null as unknown as RawResponse;
+      for (const address of addresses) {
+        try {
+          raw = await pinnedHttpGet(current, address, headers, combined);
+          lastError = null;
+          break;
+        } catch (e) {
+          if (e instanceof HostError || combined.aborted) throw e;
+          lastError = e;
+        }
+      }
+      if (lastError) throw lastError;
+    } else {
+      const res = await fetchImpl(current, { redirect: 'manual', signal: combined, headers });
+      const isRedirect = res.status >= 300 && res.status < 400;
+      raw = {
+        status: res.status,
+        header: (name) => res.headers.get(name),
+        text: isRedirect || !res.ok ? '' : await readBodyCapped(res),
+      };
+      if (isRedirect || !res.ok) await res.body?.cancel().catch(() => undefined);
+    }
+    if (raw.status >= 300 && raw.status < 400) {
+      const location = raw.header('location');
+      if (!location) throw new HostError(`Redirect without location (HTTP ${raw.status})`);
       current = publicHttpUrl(new URL(location, current).toString());
       continue;
     }
-    if (!res.ok) throw new HostError(`Fetch failed: HTTP ${res.status} for ${current}`);
-    const buf = await res.arrayBuffer();
-    if (buf.byteLength > 2_000_000) throw new HostError('Response too large (>2MB)');
+    if (raw.status < 200 || raw.status >= 300) {
+      throw new HostError(`Fetch failed: HTTP ${raw.status} for ${current}`);
+    }
     return {
-      text: new TextDecoder('utf-8', { fatal: false }).decode(buf),
-      contentType: res.headers.get('content-type') ?? '',
+      text: raw.text,
+      contentType: raw.header('content-type') ?? '',
       finalUrl: current.toString(),
-      status: res.status,
+      status: raw.status,
     };
   }
   throw new HostError('Too many redirects');
@@ -472,6 +603,66 @@ async function fileList(root: string, rel: string): Promise<string> {
   return lines.join('\n');
 }
 
+/**
+ * Open an existing workspace file and prove the handle is the file lstat saw.
+ *
+ * Windows Node has no O_NOFOLLOW, so path checks alone leave a swap window
+ * between lstat and open. Comparing dev/ino (and birthtime where ino is
+ * unavailable) between the lstat and the opened handle's fstat closes it:
+ * a junction/symlink swapped in after the check opens a different file and
+ * is refused before any byte moves. Hard links are refused outright — a
+ * hard-linked name inside the workspace can be the same inode as a file
+ * outside it, which no path check can see.
+ */
+async function openVerifiedExisting(path: string, flags: number) {
+  const before = await lstat(path);
+  if (before.isSymbolicLink()) throw new HostError('Path escapes the workspace through a symlink');
+  if (!before.isFile()) throw new HostError('Not a regular file');
+  if (before.nlink > 1) throw new HostError('Refusing a hard-linked file: it may also live outside the workspace');
+  const nofollow = fsConstants.O_NOFOLLOW ?? 0;
+  const handle = await open(path, flags | nofollow);
+  try {
+    const after = await handle.stat();
+    const sameInode = before.ino !== 0 && after.ino !== 0
+      ? before.dev === after.dev && before.ino === after.ino
+      : before.dev === after.dev && before.birthtimeMs === after.birthtimeMs && before.size === after.size;
+    if (!after.isFile() || after.nlink > 1 || !sameInode) {
+      throw new HostError('File changed while opening; refusing');
+    }
+    return handle;
+  } catch (e) {
+    await handle.close().catch(() => undefined);
+    throw e;
+  }
+}
+
+async function readConfinedFile(path: string): Promise<string> {
+  const handle = await openVerifiedExisting(path, fsConstants.O_RDONLY);
+  try { return await handle.readFile('utf8'); } finally { await handle.close(); }
+}
+
+async function writeConfinedFile(path: string, content: string): Promise<void> {
+  let exists = true;
+  try { await lstat(path); } catch { exists = false; }
+  if (!exists) {
+    // Atomic create: O_EXCL means a link planted after the path check makes
+    // this fail instead of being followed out of the workspace.
+    const nofollow = fsConstants.O_NOFOLLOW ?? 0;
+    const handle = await open(
+      path,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | nofollow,
+      0o644,
+    );
+    try { await handle.writeFile(content, 'utf8'); } finally { await handle.close(); }
+    return;
+  }
+  const handle = await openVerifiedExisting(path, fsConstants.O_WRONLY);
+  try {
+    await handle.truncate(0);
+    await handle.writeFile(content, 'utf8');
+  } finally { await handle.close(); }
+}
+
 function shellExec(root: string, command: string, signal?: AbortSignal): Promise<string> {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(command, {
@@ -555,7 +746,7 @@ export async function callBuiltinTool(
       case 'file_list': text = await fileList(root, typeof args.path === 'string' ? args.path : '.'); break;
       case 'file_read': {
         const path = await confinedPath(root, stringArg(args, 'path'));
-        text = clip(await readFile(path, 'utf8'));
+        text = clip(await readConfinedFile(path));
         break;
       }
       case 'file_write': {
@@ -563,13 +754,7 @@ export async function callBuiltinTool(
         const content = typeof args.content === 'string' ? args.content : '';
         await mkdir(dirname(path), { recursive: true });
         path = await confinedPath(root, stringArg(args, 'path'));
-        const nofollow = fsConstants.O_NOFOLLOW ?? 0;
-        const handle = await open(
-          path,
-          fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | nofollow,
-          0o644,
-        );
-        try { await handle.writeFile(content, 'utf8'); } finally { await handle.close(); }
+        await writeConfinedFile(path, content);
         text = `Wrote ${Buffer.byteLength(content)} bytes to ${args.path}`;
         break;
       }

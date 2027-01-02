@@ -379,8 +379,18 @@ that fact, each verified by the mapped tests:
 - **Destructive calls wait for the person.** A tool declared destructive, or
   not declared read-only (the MCP annotation defaults), prompts with the exact
   arguments before running. Deny, timeout and turn cancellation refuse;
-  "approve for this session" is memory-only and is dropped when the server is
-  removed, disabled or reinstalled. Annotations are the server's declaration
+  "approve for this session" is memory-only, binds to a fingerprint of the
+  exact arguments approved (different arguments prompt again, repeats are
+  capped), and is dropped when the server is removed, disabled or
+  reinstalled. Manual console calls (`mcp.call`) pass the same gate and need
+  `{confirm:true}` over the local HTTP API; the approval queue is capped and
+  every queued request is individually decidable. Builtin `shell_exec` is
+  not sandboxed — an approved command runs with the person's full user
+  privileges — and the prompt says so (`openWorld`) instead of implying
+  workspace confinement; builtin file read/write verify the opened handle
+  against the path check and refuse hard links. `web_fetch` pins each
+  connection to a DNS answer it checked for private/reserved ranges
+  (preserving Host/SNI) and enforces its size cap while streaming. Annotations are the server's declaration
   about itself, not a fact the client verified, so local policy outranks them:
   a write-named tool (`delete_file`, `send_email`, `files.write`) prompts even
   when it claims `readOnlyHint`, because that claim is exactly what a lying or
@@ -441,6 +451,7 @@ that fact, each verified by the mapped tests:
 | The optional agent runtime is not supervised or shipped | `src/shell/lifecycle.ts` is a pure state machine, not a process supervisor. `BUNDLED_RUNTIME` deliberately rejects its placeholder version/checksum. A real artifact, build-time checksum, and start/readiness/stop probes are required before claiming runtime readiness |
 | No final packaged-window, installer, portable or physical-phone verification for the repair tree | The existing artifacts predate the source repairs. Smoke mode exits before creating a BrowserWindow and does not start or probe an agent process |
 | Audit archive is not signed | Live rows rotate on a 5 000-row cap and a 90-day age limit into bounded JSONL files beside the database (`audit-archive.jsonl`, 1 MiB × 5). The archive is unkeyed and local: someone with disk access can edit or delete it, and a failed archive write is only recorded in host errors. A hash-chained or externally shipped sink is still open |
+| Updater install spawn is by path | The installer is hashed through an open handle held across the spawn, but Node's stdlib cannot set a Windows deny-write share mode or spawn from a handle, so a same-user process racing the final spawn could still swap the path. Closing that window needs a native helper; the app-data ACL still excludes other users and sandboxed children |
 | A remote plain-http provider is refused by design | Only loopback endpoints may use `http://`; a LAN or internet provider must present TLS. That is deliberate, not a missing feature |
 
 ## Verifying

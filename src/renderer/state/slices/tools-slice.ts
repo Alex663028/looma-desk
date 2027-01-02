@@ -208,7 +208,7 @@ export const toolsActions = {
   ): Promise<void> {
     this.set({ mcpBusy: true, mcpError: null, mcpCallResult: null });
     try {
-      const result = await this.invoke(IPC_CHANNELS.mcpCall, { serverId, tool, args }) as McpCallResult | undefined;
+      const result = await this.invoke(IPC_CHANNELS.mcpCall, { serverId, tool, args, confirm: true }) as McpCallResult | undefined;
       this.set({
         mcpCallResult: {
           serverId,

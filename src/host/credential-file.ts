@@ -1,7 +1,7 @@
 // Reading and writing the sealed credential file.
 //
 // Split from AppHost so the write-then-rename and permission rules live in one place.
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname } from 'node:path';
 import type { CredentialsFile } from '../core/models/credentials.ts';
@@ -40,15 +40,21 @@ export function writeCredentialsFile(file: string, data: CredentialsFile): void 
   // Unique tmp name + O_EXCL: a pre-planted symlink at a predictable tmp path
   // must not redirect the sealed entries elsewhere.
   const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-  const fd = openSync(tmp, 'wx', 0o600);
   try {
-    writeSync(fd, JSON.stringify(data, null, 2), null, 'utf8');
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
+    const fd = openSync(tmp, 'wx', 0o600);
+    try {
+      writeSync(fd, JSON.stringify(data, null, 2), null, 'utf8');
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    // Write-then-rename: a crash mid-write cannot leave a half-parsed key file that
+    // would report every credential as absent on the next launch.
+    renameSync(tmp, file);
+  } catch (e) {
+    // A failed write/rename must not strand a sealed-entries temp file.
+    rmSync(tmp, { force: true });
+    throw e;
   }
-  // Write-then-rename: a crash mid-write cannot leave a half-parsed key file that
-  // would report every credential as absent on the next launch.
-  renameSync(tmp, file);
   try { chmodSync(file, 0o600); } catch { /* Windows ignores POSIX modes */ }
 }

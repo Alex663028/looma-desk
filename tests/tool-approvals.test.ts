@@ -128,3 +128,40 @@ test('approvals: builtin shell/file-write never session-approve; truncated neith
   queue.decide(view.id, 'deny');
   assert.equal(await long, false);
 });
+
+test('approvals: session approval binds exact arguments and caps repeats (0.8.11)', async () => {
+  const queue = new ToolApprovalQueue({ timeoutMs: 5_000 });
+  const first = queue.request(request);
+  queue.decide(queue.list()[0]!.id, 'session');
+  assert.equal(await first, true);
+  // Same arguments (any key order) pass without prompting…
+  assert.equal(await queue.request({ ...request, args: { path: '/tmp/x' } }), true);
+  assert.equal(queue.list().length, 0);
+  // …different arguments prompt again: no blanket tool pass.
+  const retargeted = queue.request({ ...request, args: { path: '/etc/passwd' } });
+  assert.equal(queue.list().length, 1, 'different arguments must prompt');
+  queue.decide(queue.list()[0]!.id, 'deny');
+  assert.equal(await retargeted, false);
+  // Repeats are capped: after the allowance the same call prompts again.
+  const capped = new ToolApprovalQueue({ timeoutMs: 5_000 });
+  const seed = capped.request(request);
+  capped.decide(capped.list()[0]!.id, 'session');
+  await seed;
+  for (let i = 0; i < 10; i += 1) assert.equal(await capped.request(request), true);
+  const eleventh = capped.request(request);
+  assert.equal(capped.list().length, 1, 'session allowance exhausted');
+  capped.decide(capped.list()[0]!.id, 'deny');
+  assert.equal(await eleventh, false);
+});
+
+test('approvals: queue cap refuses instead of flooding (0.8.11)', async () => {
+  const queue = new ToolApprovalQueue({ timeoutMs: 5_000 });
+  const pending = Array.from({ length: 32 }, (_, i) =>
+    queue.request({ ...request, args: { path: `/tmp/${i}` } }));
+  assert.equal(queue.list().length, 32);
+  assert.equal(await queue.request({ ...request, args: { path: '/tmp/overflow' } }), false,
+    'beyond the cap the call refuses outright');
+  assert.equal(queue.list().length, 32);
+  queue.close();
+  assert.deepEqual(await Promise.all(pending), Array(32).fill(false));
+});

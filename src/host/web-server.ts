@@ -277,6 +277,8 @@ export const LOCAL_API_CONFIRM_CHANNELS: ReadonlySet<string> = new Set<string>([
   IPC_CHANNELS.pluginInstall,
   IPC_CHANNELS.mcpInstall,
   IPC_CHANNELS.mcpApprovalDecide,
+  // Invoking a tool by hand can execute a destructive call; deliberate only.
+  IPC_CHANNELS.mcpCall,
   IPC_CHANNELS.agentCatalogInstall,
   IPC_CHANNELS.agentCatalogUpdate,
   IPC_CHANNELS.agentCatalogRemove,

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -12,6 +12,8 @@ import {
   credentialKeysFromEnv, loadOrCreateKeyFile, parseCredentialKey, rotateCredentialsFile,
 } from '../src/host/credentials-key.ts';
 import { AppHost } from '../src/host/app-host.ts';
+import { writeCredentialsFile } from '../src/host/credential-file.ts';
+import { readdirSync } from 'node:fs';
 import { IPC_CHANNELS } from '../src/contracts/ipc.ts';
 
 function tempDir(): { dir: string; cleanup: () => void } {
@@ -456,4 +458,35 @@ test('credentials: read failure refuses writes instead of overwriting (0.8.10)',
   assert.throws(() => store.set('default', 'sk-x'), /refusing to write/);
   assert.throws(() => store.remove('default'), /refusing to write/);
   assert.equal(writes, 0, 'nothing was persisted over the unreadable file');
+});
+
+test('credentials: failed write does not commit the memory cache (0.8.11)', () => {
+  let failWrites = false;
+  let disk: CredentialsFile = { version: 1, entries: { keep: 'sk-keep' } };
+  const store = credentialsFileStore(
+    () => disk,
+    (data) => { if (failWrites) throw new Error('disk full'); disk = data; },
+    plaintextCodec,
+  );
+  assert.equal(store.get('keep'), 'sk-keep');
+  failWrites = true;
+  assert.throws(() => store.set('new', 'sk-new'), /disk full/);
+  assert.equal(store.get('new'), null, 'unwritten key is not live in this session');
+  assert.throws(() => store.remove('keep'), /disk full/);
+  assert.equal(store.get('keep'), 'sk-keep', 'failed removal does not resurrect-or-vanish');
+  failWrites = false;
+  store.remove('keep');
+  assert.equal(store.get('keep'), null);
+  assert.equal(disk.entries['keep'], undefined);
+});
+
+test('credentials: failed file write leaves no sealed temp behind (0.8.11)', () => {
+  const { dir, cleanup } = tempDir();
+  // A directory where the file should land makes rename fail after the tmp
+  // was written; the tmp must be cleaned, not stranded with sealed entries.
+  const target = join(dir, 'credentials.json');
+  mkdirSync(target);
+  assert.throws(() => writeCredentialsFile(target, { version: 1, entries: { a: 'sealed' } }));
+  assert.deepEqual(readdirSync(dir).filter((n) => n.endsWith('.tmp')), []);
+  cleanup();
 });

@@ -7,6 +7,7 @@ import { IPC_CHANNELS } from '../../contracts/ipc.ts';
 import type { Identifier } from '../../contracts/domain.ts';
 import { McpError, mcpServerView } from '../../core/mcp/registry.ts';
 import { probeMcpEndpoint } from '../../core/mcp/probe.ts';
+import { toolNameLooksWrite, toolNeedsApproval } from '../../core/mcp/tool-approvals.ts';
 import type { HandlerTable } from './registry.ts';
 
 function requireServerId(value: unknown): Identifier {
@@ -109,6 +110,33 @@ export const mcpHandlers: HandlerTable = {
       ? undefined
       : rawArgs as Record<string, unknown>;
     const started = Date.now();
+    // Manual console calls go through the same approval gate as agent calls.
+    // This channel is reachable by anything holding the local token (the
+    // renderer included), so a destructive tool must not execute merely
+    // because the call arrived through the panel instead of a model turn.
+    // Annotations come from a fresh tools/list; an unlisted tool is refused
+    // here rather than spawned to be told the same thing.
+    const listed = h.mcp.cachedTools(serverId) ?? await h.mcp.tools(serverId);
+    const info = listed.find((entry) => entry.name === tool);
+    if (!info) throw new McpError('unknown-tool', `unknown tool "${tool}" on MCP server "${serverId}"`);
+    const trusted = (h.mcp.get(serverId)?.trustedReadOnlyTools ?? []).includes(tool);
+    if (toolNeedsApproval(tool, info.annotations, trusted)) {
+      const approved = await h.toolApprovals.request({
+        agentId: 'local',
+        serverId,
+        tool,
+        args: args ?? {},
+        destructive: info.annotations?.destructive !== false || toolNameLooksWrite(tool),
+        openWorld: info.annotations?.openWorld === true,
+      });
+      if (!approved) {
+        h.toolAudit.record({
+          actor: 'local', serverId, tool, outcome: 'approval-denied',
+          durationMs: Date.now() - started, args: args ?? {},
+        });
+        throw new McpError('configuration', 'The person did not approve this destructive tool call');
+      }
+    }
     try {
       const result = await h.mcp.call(serverId, tool, args);
       h.toolAudit.record({

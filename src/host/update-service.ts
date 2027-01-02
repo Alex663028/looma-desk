@@ -15,9 +15,10 @@
 import { spawn } from 'node:child_process';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import {
-  chmodSync, createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync,
+  chmodSync, createWriteStream, existsSync, lstatSync, mkdirSync,
   readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
+import { open as openFile, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { UpdateErrorKind, UpdatePhase, UpdateStatusView } from '../contracts/ipc.ts';
 import {
@@ -175,10 +176,10 @@ function ensurePrivateDir(dir: string): void {
   try { chmodSync(dir, 0o700); } catch { /* Windows ACLs come from the app data directory */ }
 }
 
-/** Streams a file through SHA-256; the installer can be hundreds of MB. */
-async function hashFile(path: string): Promise<string> {
+/** Streams an open handle through SHA-256; the installer can be hundreds of MB. */
+async function hashHandle(handle: FileHandle): Promise<string> {
   const hash = createHash('sha256');
-  for await (const chunk of createReadStream(path)) {
+  for await (const chunk of handle.createReadStream({ autoClose: false })) {
     hash.update(chunk as Buffer);
   }
   return hash.digest('hex');
@@ -480,13 +481,24 @@ export class UpdateService {
     // file so a retry starts from a fresh download, never from the tampered
     // bytes.
     const installerPath = this.downloadedPath;
+    // Hash through an open handle and keep that handle open across the
+    // spawn, so the bytes hashed are the bytes of the file object we hold,
+    // not a path re-read. Residual, documented in docs/SECURITY.md: Node's
+    // stdlib cannot set a Windows deny-write share mode or spawn from a
+    // handle, so a same-user process racing the spawn itself could still
+    // swap the path in that final window; closing it needs a native helper.
+    let handle: FileHandle | null = null;
     let actual: string | null = null;
     try {
-      actual = await hashFile(installerPath);
+      handle = await openFile(installerPath, 'r');
+      const info = await handle.stat();
+      if (!info.isFile()) throw new Error('not a file');
+      actual = await hashHandle(handle);
     } catch {
       actual = null;
     }
     if (actual === null || !digestsEqual(actual, this.downloadedDigest)) {
+      await handle?.close().catch(() => undefined);
       rmSync(installerPath, { force: true });
       this.downloadedPath = null;
       this.downloadedDigest = null;
@@ -503,6 +515,8 @@ export class UpdateService {
     } catch (e) {
       this.fail(`could not start the installer: ${messageOf(e)}`);
       return { ...this.status(), ok: false };
+    } finally {
+      await handle?.close().catch(() => undefined);
     }
   }
 

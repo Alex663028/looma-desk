@@ -11,11 +11,15 @@
 // the window, a cancelled turn, or an explicit deny all settle as "no", and
 // the model is told the call was refused rather than left hanging.
 //
-// "Allow for this session" remembers one agent+server+tool combination until
-// the host restarts, so a workflow the person has reviewed is not a prompt
-// per call. It is deliberately not persisted: a standing approval should be a
-// fresh decision each launch, not a forgotten checkbox.
+// "Allow for this session" remembers one agent+server+tool+arguments
+// combination (a SHA-256 fingerprint of the canonicalised arguments) for a
+// bounded number of repeats until the host restarts. Approving one call must
+// never become a blanket pass for the same tool with different arguments —
+// a benign first call followed by a destructive retargeting is exactly the
+// prompt-injection shape. It is deliberately not persisted: a standing
+// approval should be a fresh decision each launch, not a forgotten checkbox.
 import type { ToolApprovalView } from '../../contracts/domain.ts';
+import { createHash } from 'node:crypto';
 import { newId, now } from '../util.ts';
 
 export type ToolApprovalDecision = 'once' | 'session' | 'deny';
@@ -31,6 +35,7 @@ export interface ToolApprovalRequest {
 
 interface PendingApproval {
   view: ToolApprovalView;
+  args: unknown;
   settle: (approved: boolean) => void;
   timer: ReturnType<typeof setTimeout>;
   onAbort: () => void;
@@ -41,6 +46,26 @@ interface PendingApproval {
 export const TOOL_APPROVAL_TIMEOUT_MS = 120_000;
 
 const PREVIEW_LIMIT = 1_000;
+
+/** Repeats one session approval covers before the person is asked again. */
+export const SESSION_APPROVAL_MAX_USES = 10;
+/** Pending prompts ceiling; beyond it new destructive calls refuse outright. */
+export const MAX_PENDING_APPROVALS = 32;
+
+/** Canonical JSON: object keys sorted at every depth, so key order is not identity. */
+export function canonicalArgsJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) return `[${value.map(canonicalArgsJson).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalArgsJson(v)}`).join(',')}}`;
+}
+
+/** Fingerprint binding a session approval to the exact arguments reviewed. */
+export function argsFingerprint(args: unknown): string {
+  return createHash('sha256').update(canonicalArgsJson(args ?? {}), 'utf8').digest('hex');
+}
 /** Full arguments are carried for expansion, but not unboundedly. */
 const FULL_LIMIT = 100_000;
 
@@ -74,7 +99,7 @@ export function sessionApprovalAllowed(serverId: string, tool: string, argsTrunc
 
 export class ToolApprovalQueue {
   private pending = new Map<string, PendingApproval>();
-  private sessionApproved = new Set<string>();
+  private sessionApproved = new Map<string, number>(); // key -> uses left
   private readonly clock: () => number;
   private readonly timeoutMs: number;
 
@@ -83,13 +108,13 @@ export class ToolApprovalQueue {
     this.timeoutMs = config.timeoutMs ?? TOOL_APPROVAL_TIMEOUT_MS;
   }
 
-  private key(agentId: string, serverId: string, tool: string): string {
-    return `${agentId}\0${serverId}\0${tool}`;
+  private key(agentId: string, serverId: string, tool: string, args: unknown): string {
+    return `${agentId}\0${serverId}\0${tool}\0${argsFingerprint(args)}`;
   }
 
-  /** Whether this combination was already approved for the session. */
-  isSessionApproved(agentId: string, serverId: string, tool: string): boolean {
-    return this.sessionApproved.has(this.key(agentId, serverId, tool));
+  /** Whether this exact call was already approved for the session. */
+  isSessionApproved(agentId: string, serverId: string, tool: string, args: unknown): boolean {
+    return (this.sessionApproved.get(this.key(agentId, serverId, tool, args)) ?? 0) > 0;
   }
 
   /**
@@ -97,10 +122,17 @@ export class ToolApprovalQueue {
    * and turn cancellation all resolve false.
    */
   request(input: ToolApprovalRequest, signal?: AbortSignal): Promise<boolean> {
-    if (this.isSessionApproved(input.agentId, input.serverId, input.tool)) {
+    const sessionKey = this.key(input.agentId, input.serverId, input.tool, input.args);
+    const usesLeft = this.sessionApproved.get(sessionKey) ?? 0;
+    if (usesLeft > 0) {
+      if (usesLeft === 1) this.sessionApproved.delete(sessionKey);
+      else this.sessionApproved.set(sessionKey, usesLeft - 1);
       return Promise.resolve(true);
     }
     if (signal?.aborted) return Promise.resolve(false);
+    // Approval-flood guard: an unbounded queue of prompts (each with a timer)
+    // is itself the attack on the person's attention. Refuse, do not queue.
+    if (this.pending.size >= MAX_PENDING_APPROVALS) return Promise.resolve(false);
     const id = newId('approval');
     const at = this.clock();
     const preview = argsPreview(input.args);
@@ -131,7 +163,7 @@ export class ToolApprovalQueue {
       timer.unref?.();
       const onAbort = (): void => settle(false);
       signal?.addEventListener('abort', onAbort, { once: true });
-      this.pending.set(id, { view, settle, timer, onAbort, ...(signal ? { signal } : {}) });
+      this.pending.set(id, { view, args: input.args, settle, timer, onAbort, ...(signal ? { signal } : {}) });
     });
   }
 
@@ -145,7 +177,10 @@ export class ToolApprovalQueue {
     const entry = this.pending.get(id);
     if (!entry) return false;
     if (decision === 'session' && entry.view.sessionAllowed) {
-      this.sessionApproved.add(this.key(entry.view.agentId, entry.view.serverId, entry.view.tool));
+      this.sessionApproved.set(
+        this.key(entry.view.agentId, entry.view.serverId, entry.view.tool, entry.args),
+        SESSION_APPROVAL_MAX_USES,
+      );
     }
     // A 'session' decision on a non-eligible call settles as approve-once:
     // the UI hides the button, and a stale/hostile client cannot widen it.
@@ -159,7 +194,7 @@ export class ToolApprovalQueue {
    * binary, so an approval given to the old one must not carry over.
    */
   forgetServer(serverId: string): void {
-    for (const key of [...this.sessionApproved]) {
+    for (const key of [...this.sessionApproved.keys()]) {
       if (key.split('\0')[1] === serverId) this.sessionApproved.delete(key);
     }
     for (const entry of [...this.pending.values()]) {

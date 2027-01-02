@@ -214,3 +214,77 @@ test('builtin: DNS resolving to private address is refused, incl. redirect hop (
     /Private or loopback/,
   );
 });
+
+test('builtin: hard-linked file cannot be read or written through (0.8.11)', async () => {
+  const c = await ctx();
+  const outside = await mkdtemp(join(tmpdir(), 'looma-outside-'));
+  await writeFile(join(outside, 's.txt'), 'secret');
+  const { link, readFile: read } = await import('node:fs/promises');
+  await link(join(outside, 's.txt'), join(c.root, 'hard.txt'));
+  await assert.rejects(callBuiltinTool(c, 'a1', call('file_read', { path: 'hard.txt' })), /hard-linked/);
+  await assert.rejects(
+    callBuiltinTool(c, 'a1', call('file_write', { path: 'hard.txt', content: 'pwned' })),
+    /hard-linked/,
+  );
+  assert.equal(await read(join(outside, 's.txt'), 'utf8'), 'secret', 'outside file untouched');
+  // Overwriting an ordinary workspace file still works (handle-verified path).
+  await callBuiltinTool(c, 'a1', call('file_write', { path: 'a.txt', content: 'one' }));
+  await callBuiltinTool(c, 'a1', call('file_write', { path: 'a.txt', content: 'two' }));
+  assert.equal((await callBuiltinTool(c, 'a1', call('file_read', { path: 'a.txt' }))).text, 'two');
+});
+
+test('builtin: shell_exec description discloses full privileges (0.8.11)', () => {
+  const shell = builtinToolsForAgent([]).find((t) => t.name === 'shell_exec')!;
+  assert.match(shell.description, /full privileges/);
+  assert.match(shell.description, /NOT sandboxed/);
+});
+
+test('builtin: web_fetch caps the body while streaming, not after (0.8.11)', async () => {
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) { controller.enqueue(new Uint8Array(1_000_000).fill(97)); },
+    cancel() { cancelled = true; },
+  });
+  const c = await ctx({
+    fetchImpl: (async () => new Response(body, {
+      headers: { 'content-type': 'text/plain' },
+    })) as typeof fetch,
+  });
+  await assert.rejects(callBuiltinTool(c, 'a1', call('web_fetch', { url: 'https://example.com/big' })), /too large/);
+  assert.equal(cancelled, true, 'reader cancelled at the cap instead of buffering forever');
+  const declared = await ctx({
+    fetchImpl: (async () => new Response('x', {
+      headers: { 'content-type': 'text/plain', 'content-length': '99999999' },
+    })) as typeof fetch,
+  });
+  await assert.rejects(
+    callBuiltinTool(declared, 'a1', call('web_fetch', { url: 'https://example.com/big' })),
+    /too large/,
+  );
+});
+
+test('builtin: pinnedHttpGet connects to the checked IP with original Host (0.8.11)', async () => {
+  const { createServer } = await import('node:http');
+  const { pinnedHttpGet } = await import('../src/host/builtin-tools.ts');
+  let seenHost = '';
+  const server = createServer((req, res) => {
+    seenHost = req.headers.host ?? '';
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.end('pinned-ok');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = (server.address() as { port: number }).port;
+    const raw = await pinnedHttpGet(
+      new URL(`http://pinned.example:${port}/path?q=1`),
+      '127.0.0.1',
+      { 'user-agent': 'test' },
+      AbortSignal.timeout(5_000),
+    );
+    assert.equal(raw.status, 200);
+    assert.equal(raw.text, 'pinned-ok');
+    assert.equal(seenHost, `pinned.example:${port}`, 'virtual-host routing preserved');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

@@ -465,7 +465,7 @@ test('mcp: host channels install, enable, list tools, call, persist across resta
     assert.deepEqual(tools.map((tool) => tool.name), ['echo', 'fail', 'env']);
 
     const called = await host.dispatch(IPC_CHANNELS.mcpCall, {
-      serverId: 'stub', tool: 'echo', args: { text: 'from host' },
+      serverId: 'stub', tool: 'echo', args: { text: 'from host' }, confirm: true,
     }) as { text: string; isError: boolean };
     assert.equal(called.text, 'echo:from host');
     assert.equal(called.isError, false);
@@ -565,7 +565,7 @@ test('mcp: env values are sealed into the credential store, not the database', a
     reopened.restore();
     await reopened.dispatch(IPC_CHANNELS.mcpEnable, { serverId: 'stub', enabled: true });
     const result = await reopened.dispatch(IPC_CHANNELS.mcpCall, {
-      serverId: 'stub', tool: 'env', args: {},
+      serverId: 'stub', tool: 'env', args: {}, confirm: true,
     }) as { text: string };
     const seen = JSON.parse(result.text) as { secret: string | null };
     assert.equal(seen.secret, 'sealed-on-purpose', 'the server still receives its env after a restart');
@@ -595,4 +595,42 @@ test('mcp: the inherited environment drops private, cookie and database names', 
     ORDINARY: 'kept',
   });
   assert.deepEqual(Object.keys(env), ['ORDINARY']);
+});
+
+test('mcp: manual console call passes the destructive approval gate (0.8.11)', async () => {
+  const host = new AppHost({ dbPath: ':memory:' });
+  try {
+    await host.dispatch(IPC_CHANNELS.mcpInstall, {
+      document: JSON.stringify(stubManifest('normal')), confirm: true,
+    });
+    await host.dispatch(IPC_CHANNELS.mcpEnable, { serverId: 'stub', enabled: true });
+    // `fail` is destructiveHint: the manual call must wait for approval, and
+    // denying it must refuse execution (previously it ran straight through).
+    const denied = host.dispatch(IPC_CHANNELS.mcpCall, {
+      serverId: 'stub', tool: 'fail', args: {}, confirm: true,
+    }) as Promise<unknown>;
+    const denial = assert.rejects(denied, /did not approve/);
+    for (let i = 0; i < 100 && host.toolApprovals.list().length === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const pending = host.toolApprovals.list();
+    assert.equal(pending.length, 1, 'manual destructive call prompts');
+    assert.equal(pending[0]?.agentId, 'local');
+    assert.equal(pending[0]?.tool, 'fail');
+    host.toolApprovals.decide(pending[0]!.id, 'deny');
+    await denial;
+    const audit = await host.dispatch(IPC_CHANNELS.mcpAudit, undefined) as { outcome: string }[];
+    assert.equal(audit[0]?.outcome, 'approval-denied');
+    // Read-only manual calls still run without a prompt.
+    const ok = await host.dispatch(IPC_CHANNELS.mcpCall, {
+      serverId: 'stub', tool: 'echo', args: { text: 'hi' }, confirm: true,
+    }) as { text: string };
+    assert.equal(ok.text, 'echo:hi');
+    assert.equal(host.toolApprovals.list().length, 0);
+    // An unlisted tool is refused before any session executes it.
+    await assert.rejects(
+      host.dispatch(IPC_CHANNELS.mcpCall, { serverId: 'stub', tool: 'nope', args: {}, confirm: true }),
+      /unknown tool/,
+    );
+  } finally { host.close(); }
 });

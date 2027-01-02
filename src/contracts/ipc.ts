@@ -624,7 +624,7 @@ export interface IpcRequestMap {
   'looma:mcp.set-sandbox': { serverId: Identifier; sandboxed: boolean };
   'looma:mcp.remove': { serverId: Identifier };
   'looma:mcp.tools': { serverId: Identifier };
-  'looma:mcp.call': { serverId: Identifier; tool: string; args?: Record<string, unknown> };
+  'looma:mcp.call': { serverId: Identifier; tool: string; args?: Record<string, unknown>; confirm: true };
   'looma:mcp.probe': { document: string };
   'looma:catalog.list': undefined;
   'looma:catalog.install': { id: string; confirm: true };

@@ -35,7 +35,7 @@ and control what they remember — with hard cost caps, local storage, and a ful
 audit trail. The application owns orchestration, storage and UI; it delegates only
 single-agent inference to interchangeable adapters.
 
-> **Status: M7 + hardening (0.8.10).** A real desktop application with a phone companion.
+> **Status: M7 + hardening (0.8.11).** A real desktop application with a phone companion.
 > `pnpm run dist:release` produces an assisted NSIS installer (with an
 > install-directory page) plus zip and portable
 > Windows x64 artifacts, each self-contained with the Electron runtime; the renderer,
@@ -45,6 +45,17 @@ single-agent inference to interchangeable adapters.
 > host, gateways and renderer view-models. The 2026-12-17 pass adds MCP tool servers,
 > a task board and expanded memory management.
 
+> **0.8.11** closes the follow-up audit (WorkBuddy + DSH re-review of 0.8.10):
+> manual MCP console calls now pass the same destructive-call approval gate
+> (and need `confirm` over the local API), session approval binds to the exact
+> arguments approved (fingerprint, max 10 repeats), draft provider test/discover
+> can no longer pair a saved key with a caller-chosen URL, `shell_exec` is
+> disclosed as full user privileges (not sandboxed) in its description and the
+> approval prompt, `web_fetch` streams under its 2 MB cap and pins connections
+> to DNS answers it checked, credential writes commit memory only after disk,
+> every queued approval is individually decidable, and workspace file
+> read/write verify the opened handle (hard links refused).
+>
 > **0.8.10** is a security-fix release from an independent audit: builtin
 > `file_write` can no longer follow a dangling symlink out of the workspace,
 > `web_fetch` refuses private/reserved addresses in literal and DNS-resolved
@@ -157,11 +168,11 @@ trust. The Windows installer is still unsigned (SmartScreen guidance below).
 
 ## Try it in 30 seconds
 
-1. Download `Looma.Desk-0.8.10-x64.exe` from
+1. Download `Looma.Desk-0.8.11-x64.exe` from
    [Releases](https://github.com/Alex663028/looma-desk/releases) (Windows x64,
    per-user install, no admin needed; zip and portable builds are there too).
 2. The build is unsigned, so SmartScreen will warn. Verify first, then run:
-   `Get-FileHash ".\Looma.Desk-0.8.10-x64.exe" -Algorithm SHA256` and compare
+   `Get-FileHash ".\Looma.Desk-0.8.11-x64.exe" -Algorithm SHA256` and compare
    with `SHA256SUMS.txt` from the same Release; if it matches, choose
    **More info → Run anyway**.
 3. First launch seeds a **Hermes** agent so the roster is not empty. Open
@@ -178,8 +189,8 @@ No Node.js, pnpm or other runtime is needed: the Windows x64 installer bundles t
 Electron runtime (Chromium + Node 24), the host, the renderer and the built-in SQLite
 engine.
 
-1. Download `Looma Desk-0.8.10-x64.exe` (the NSIS installer) from the GitHub Release
-   for the version you want, or use `Looma Desk-0.8.10-x64.zip` / the
+1. Download `Looma Desk-0.8.11-x64.exe` (the NSIS installer) from the GitHub Release
+   for the version you want, or use `Looma Desk-0.8.11-x64.zip` / the
    `-portable.exe` when you prefer no installation.
 2. Double-click the installer. Since 0.8.1 it is an assisted wizard with an
    install-directory page, so you can choose which drive it lives on; it still
@@ -189,10 +200,10 @@ engine.
 3. The build is unsigned, so Windows SmartScreen may show "Windows protected your PC";
    check the SHA-256 against `SHA256SUMS.txt` from the same Release, then choose
    **More info → Run anyway**. GitHub replaces spaces in release attachment names
-   with dots, so the downloaded installer is named `Looma.Desk-0.8.10-x64.exe` while
-   `SHA256SUMS.txt` lists the same bytes as `Looma Desk-0.8.10-x64.exe`; hash the file
+   with dots, so the downloaded installer is named `Looma.Desk-0.8.11-x64.exe` while
+   `SHA256SUMS.txt` lists the same bytes as `Looma Desk-0.8.11-x64.exe`; hash the file
    you actually downloaded:
-   `Get-FileHash ".\Looma.Desk-0.8.10-x64.exe" -Algorithm SHA256`.
+   `Get-FileHash ".\Looma.Desk-0.8.11-x64.exe" -Algorithm SHA256`.
 4. On first launch a default **Hermes** agent is seeded (unbound — offline
    mock until you bind a model). Open **Models** to add an API provider/key;
    the app itself starts offline and stores its data in
@@ -551,7 +562,7 @@ Two GitHub Actions workflows do this automatically:
 To cut a release:
 
 ```bash
-git tag v0.8.10 && git push origin v0.8.10
+git tag v0.8.11 && git push origin v0.8.11
 ```
 
 Both release and packaging jobs run on `windows-latest`, not Linux: the test suite

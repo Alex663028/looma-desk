@@ -40,6 +40,22 @@ function bindingTarget(p: Record<string, unknown>): { providerId: Identifier | n
   return { providerId, model };
 }
 
+/**
+ * The only credential a draft test/discover may resolve by reference: a
+ * pending draft ref (`provider-draft:…`) that no saved provider owns yet —
+ * the key the person just typed into the add form and saved under a fresh
+ * ref. A ref attached to a saved provider must never be paired with a
+ * caller-chosen baseUrl: that turns the host into an oracle that decrypts a
+ * stored key and sends it to an arbitrary endpoint. Saved providers are
+ * tested/discovered by providerId, against their own stored URL only.
+ */
+function draftCredentialKey(host: AppHost, credentialRef: string | null): string | undefined {
+  if (!credentialRef) return undefined;
+  const attached = host.registry.listProviders().some((p) => p.credentialRef === credentialRef);
+  if (attached || !credentialRef.startsWith('provider-draft:')) return undefined;
+  return host.credentials.get(credentialRef) ?? undefined;
+}
+
 /** The agent a binding belongs to; an unknown id would be a row nobody can see. */
 function requireAgent(host: AppHost, p: Record<string, unknown>): Identifier {
   const agentId = requireText(p, 'agentId');
@@ -138,7 +154,7 @@ export const modelHandlers: HandlerTable = {
     const local = isLoopback(baseUrl);
     const credentialRef = optionalNullableString(p, 'credentialRef') ?? null;
     let apiKey = (optionalString(p, 'apiKey') ?? '').trim() || undefined;
-    if (!apiKey && credentialRef) apiKey = h.credentials.get(credentialRef) ?? undefined;
+    if (!apiKey) apiKey = draftCredentialKey(h, credentialRef);
     if (!apiKey && !local) {
       return { ok: false, detail: 'no-credential: A key is required to test this provider.', latencyMs: 0, priceKnown: false };
     }
@@ -238,10 +254,20 @@ export const modelHandlers: HandlerTable = {
     // Discovering for an existing provider reuses its saved URL and key, so the
     // person can re-fetch a list later without retyping a secret we never show.
     const existing = providerId ? h.registry.getProvider(providerId) : null;
+    // A saved provider discovers against its own stored URL with its own key.
+    // A caller-supplied baseUrl/credentialRef alongside providerId would pair
+    // the stored key with an arbitrary endpoint, so both are refused rather
+    // than silently ignored — the caller should know its request was not run.
+    if (existing && (optionalString(p, 'baseUrl') || optionalNullableString(p, 'credentialRef'))) {
+      return {
+        ok: false, models: [], protocol: '',
+        detail: 'configuration: a saved provider discovers against its stored URL; baseUrl/credentialRef overrides are refused',
+      };
+    }
     let apiKey = optionalString(p, 'apiKey');
     if (!apiKey && existing?.credentialRef) apiKey = h.credentials.get(existing.credentialRef) ?? undefined;
     const credentialRef = optionalNullableString(p, 'credentialRef') ?? null;
-    if (!apiKey && credentialRef) apiKey = h.credentials.get(credentialRef) ?? undefined;
+    if (!apiKey && !existing) apiKey = draftCredentialKey(h, credentialRef);
     const protocolInput = optionalString(p, 'protocol');
     const protocol = protocolInput === 'openai-chat' || protocolInput === 'anthropic-messages'
       ? (protocolInput as DiscoveryProtocol)

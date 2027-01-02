@@ -125,7 +125,7 @@ test('store: enabling and loading MCP tools caches the list and calling keeps th
     if (channel === IPC_CHANNELS.mcpCall) {
       const p = payload as { serverId: string; tool: string; args: Record<string, unknown> };
       if (p.tool === 'fail') {
-        assert.deepEqual(p, { serverId: 'stub', tool: 'fail', args: { x: 1 } });
+        assert.deepEqual(p, { serverId: 'stub', tool: 'fail', args: { x: 1 }, confirm: true });
         return { text: 'tool failed on purpose', isError: true };
       }
       return { text: '', isError: false };

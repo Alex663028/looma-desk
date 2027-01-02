@@ -376,3 +376,47 @@ test('providerTest over the host: a draft never reaches a URL saving would refus
     assert.equal(calls, 0);
   } finally { await server.close(); host.close(); }
 });
+
+test('draft test/discover cannot pair a saved key with a caller URL (0.8.11)', async () => {
+  let calls = 0;
+  const server = await startServer((_req, res) => {
+    calls += 1;
+    sendJson(res, 200, { data: [{ id: 'm' }], choices: [{ message: { content: 'x' } }] });
+  });
+  const host = new AppHost({ dbPath: ':memory:' });
+  try {
+    await host.dispatch(IPC_CHANNELS.credentialSet, { ref: 'default', secret: 'sk-saved', confirm: true });
+    const added = await host.dispatch(IPC_CHANNELS.providerAdd, {
+      label: 'Saved', protocol: 'openai-chat', baseUrl: server.url, credentialRef: 'default', local: true,
+    }) as { providerId: string };
+    // Draft discover naming the saved ref + an attacker URL: key must not travel.
+    await host.dispatch(IPC_CHANNELS.modelDiscover, {
+      baseUrl: server.url, credentialRef: 'default', protocol: 'openai-chat',
+    });
+    assert.ok(server.seen.every((r) => r.authorization !== 'Bearer sk-saved'),
+      'the saved key never travelled to the caller-chosen URL');
+    // Draft test likewise.
+    await host.dispatch(IPC_CHANNELS.providerTest, {
+      baseUrl: server.url, credentialRef: 'default', protocol: 'openai-chat', model: 'm',
+    });
+    assert.ok(server.seen.every((r) => r.authorization !== 'Bearer sk-saved'));
+    // Saved provider + baseUrl override is refused outright.
+    const override = await host.dispatch(IPC_CHANNELS.modelDiscover, {
+      providerId: added.providerId, baseUrl: server.url,
+    }) as { ok: boolean; detail: string };
+    assert.equal(override.ok, false);
+    assert.match(override.detail, /refused/);
+    const callsBeforePending = calls;
+    // The legitimate pending-draft flow still works: a fresh provider-draft
+    // ref (key just typed into the form, unattached) may be resolved.
+    await host.dispatch(IPC_CHANNELS.credentialSet, {
+      ref: 'provider-draft:test-1', secret: 'sk-typed', confirm: true,
+    });
+    const pending = await host.dispatch(IPC_CHANNELS.modelDiscover, {
+      baseUrl: server.url, credentialRef: 'provider-draft:test-1', protocol: 'openai-chat',
+    }) as { ok: boolean; detail: string };
+    assert.equal(pending.ok, true, pending.detail);
+    assert.equal(server.seen.at(-1)?.authorization, 'Bearer sk-typed');
+    assert.ok(calls > callsBeforePending);
+  } finally { await server.close(); host.close(); }
+});

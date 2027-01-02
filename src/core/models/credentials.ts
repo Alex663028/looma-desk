@@ -117,19 +117,22 @@ export class PersistentCredentialStore implements CredentialStore {
     this.assertWritable();
     const key = cleanRef(ref);
     const all = { ...this.load(), [key]: cleanSecret(secret) };
-    this.cache = all;
+    // Commit the cache only after the write lands: a failed write must not
+    // leave this session using a key that is not on disk (or, for remove,
+    // not using one that still is and would resurrect on restart).
     this.write(all);
+    this.cache = all;
   }
 
   remove(ref: string): void {
     this.assertWritable();
     const all = { ...this.load() };
     delete all[ref];
-    this.cache = all;
     // A removal is always safe to persist, even while sealing is unavailable: it
     // only drops bytes, so passing the ref lets the backend delete the dead entry
     // instead of silently leaving a key on disk that nothing can reach.
     this.write(all, [ref]);
+    this.cache = all;
   }
 
   list(): string[] {
