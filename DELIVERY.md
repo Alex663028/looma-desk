@@ -119,9 +119,10 @@ What this is, how to run it, what has been verified, and what is honestly not do
   `SHA256SUMS.txt` and `sbom.cdx.json` attached. The earlier `v0.5.4` release was
   built from `5962bc0`; the local `release/` folder still holds that 0.5.4 rebuild from
   2026-12-21 until a local `pnpm run dist:release` replaces it. `dist:release` refuses a
-  dirty tree and records the commit/tree in `dist/build-info.json`; `verify:release`
-  compares that record with HEAD and proves the zip's build-info and `app.asar` are
-  byte-identical to the unpacked tree. The distributables are still **unsigned**. The
+  dirty tree and records the commit/tree in `dist/build-info.json`; the release workflow
+  runs `verify-release.mjs --provenance` right after building (and `verify:release`
+  runs it by default), comparing that record with HEAD and proving the zip's
+  build-info and `app.asar` are byte-identical to the unpacked tree. The distributables are still **unsigned**. The
   keyless `verify:live` suite passed again on 2026-12-22 and the real-provider
   `verify:live:real` check passed on the 2026-12-14 tree; a physical phone is still
   untested. The authoritative hashes for a published release are the `SHA256SUMS.txt`

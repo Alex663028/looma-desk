@@ -79,6 +79,17 @@ jobs:
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         run: pnpm run dist:release
 
+      - name: Verify release provenance
+        # Bind the packaged bytes to this commit: build-info.json inside the zip and
+        # the unpacked resources tree must name HEAD and its tree, and the zip's
+        # app.asar must be byte-identical to the unpacked one. Runs here — before
+        # checksums and signing exist — so the checkout is still clean and the
+        # check cannot be skipped by a later step's artifacts.
+        env:
+          LOOMA_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          LOOMA_RELEASE_SHA: ${{ github.sha }}
+        run: node scripts/verify-release.mjs --provenance
+
       - name: Hidden-renderer CDP check
         # The packaging build has just produced dist/renderer. Run the real Electron
         # navigation gate here as well; release previously called only `verify`,
@@ -178,6 +189,28 @@ jobs:
         # matches the bytes in release/.
         run: node scripts/verify-checksums.mjs --require-distributables
 
+      - name: Verify or clear the checksum signature
+        # An offline signature (docs/SIGNING.md) is honoured only when it verifies
+        # against the public key pinned in src/host/update-signature.ts: a .sig
+        # that is present but unverifiable makes every installed build refuse the
+        # update. Without a signature this release is unsigned, and any stale .sig
+        # left on an earlier run of the same tag is deleted before publishing so a
+        # fresh SHA256SUMS.txt is never paired with an old signature.
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if (Test-Path release/SHA256SUMS.txt.sig) {
+            node scripts/sign-checksums.mjs --verify --pinned
+            if ($LASTEXITCODE -ne 0) { throw 'SHA256SUMS.txt.sig does not verify against the pinned key' }
+          } else {
+            $tag = "v${{ steps.version.outputs.value }}"
+            $existing = gh release view $tag --json assets --jq '.assets[].name' 2>$null
+            if ($LASTEXITCODE -eq 0 -and ($existing -contains 'SHA256SUMS.txt.sig')) {
+              gh release delete-asset $tag 'SHA256SUMS.txt.sig' --yes
+            }
+          }
+
       - name: Generate SBOM
         # Built from pnpm-lock.yaml (with licences read from the installed tree) and
         # published beside the artifacts. It is deliberately left out of SHA256SUMS.txt,
@@ -227,4 +260,15 @@ jobs:
             release/Looma Desk-${{ steps.version.outputs.value }}-portable.exe
             release/SHA256SUMS.txt
             release/sbom.cdx.json
+          fail_on_unmatched_files: true
+
+      - name: Publish checksum signature
+        # Only present when the maintainer signed SHA256SUMS.txt offline (and the
+        # verification step above proved it matches the pinned key). Listed in the
+        # release notes table when uploaded.
+        if: (github.event_name == 'push' || inputs.dry_run == false) && hashFiles('release/SHA256SUMS.txt.sig') != ''
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
+        with:
+          tag_name: v${{ steps.version.outputs.value }}
+          files: release/SHA256SUMS.txt.sig
           fail_on_unmatched_files: true

@@ -281,3 +281,33 @@ test('sign-checksums script: signs, verifies, and refuses a key inside the repo'
     /outside the repository/,
   );
 });
+
+test('sign-checksums --verify --pinned refuses while no key is pinned and rejects mixed flags', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'looma-sign-pinned-'));
+  const sumsPath = join(dir, 'SHA256SUMS.txt');
+  writeFileSync(sumsPath, RELEASE_SUMS);
+  writeFileSync(`${sumsPath}.sig`, Buffer.alloc(64, 7).toString('base64'));
+  const script = join(import.meta.dirname, '..', 'scripts', 'sign-checksums.mjs');
+  let failed: { status: number | null; stderr: string } | null = null;
+  try {
+    execFileSync(process.execPath, [script, '--verify', '--sums', sumsPath, '--pinned'], {
+      encoding: 'utf8', stdio: 'pipe',
+    });
+  } catch (e) {
+    const err = e as { status?: number; stderr?: string };
+    failed = { status: err.status ?? null, stderr: String(err.stderr ?? '') };
+  }
+  // Either a key is pinned (then a random 64-byte signature must fail verification)
+  // or none is (then the failure names the empty pinned key). Both refuse.
+  assert.ok(failed, 'a garbage signature must never verify');
+  assert.match(failed!.stderr, /pinned|does not match its signature/);
+  if (UPDATE_CHECKSUM_PUBLIC_KEY_PEM === null) {
+    assert.match(failed!.stderr, /empty \(null\)/);
+  }
+  assert.throws(
+    () => execFileSync(process.execPath, [script, '--verify', '--sums', sumsPath, '--pinned', '--pubkey', sumsPath], {
+      encoding: 'utf8', stdio: 'pipe',
+    }),
+    /not both|--pubkey or --pinned/,
+  );
+});

@@ -246,6 +246,11 @@ every build after that enforces the signature.
 
 ### Per release: sign and publish
 
+The release workflow also runs `node scripts/verify-release.mjs --provenance`
+right after the build: the packaged `build-info.json` must name the pushed
+commit and tree, and the zip's `app.asar` must match the unpacked tree byte for
+byte before any signature or checksum is produced.
+
 After `SHA256SUMS.txt` is final (after any Authenticode signing, since that
 changes the installer bytes and therefore the sums):
 
@@ -253,13 +258,26 @@ changes the installer bytes and therefore the sums):
 node scripts/sign-checksums.mjs --key ~/looma-signing/looma-checksum-private.pem
 # or: LOOMA_CHECKSUM_PRIVATE_KEY=~/looma-signing/looma-checksum-private.pem node scripts/sign-checksums.mjs
 node scripts/sign-checksums.mjs --verify --pubkey ~/looma-signing/looma-checksum-public.pem
+# the gate the release workflow runs: the key pinned in the app must verify it too
+node scripts/sign-checksums.mjs --verify --pinned
 ```
 
-Upload `release/SHA256SUMS.txt.sig` as a release asset beside
-`SHA256SUMS.txt`. That is the whole release-process change; no workflow
-secret is involved because signing happens offline. If signing ever moves
-into CI, the private key becomes a repository secret and this section's
-threat model changes — decide that deliberately, not by convenience.
+Place the signature at `release/SHA256SUMS.txt.sig` next to the freshly
+generated `release/SHA256SUMS.txt`. The release workflow owns the rest:
+
+- Before publishing, it runs `sign-checksums.mjs --verify --pinned`. A `.sig`
+  that does not verify against `UPDATE_CHECKSUM_PUBLIC_KEY_PEM` — including
+  while that constant is still `null` — **fails the release** instead of
+  shipping a signature every installed build would refuse.
+- When no `.sig` is present, it deletes any stale `SHA256SUMS.txt.sig` left on
+  an earlier run of the same tag, so an old signature is never paired with a
+  new checksum file.
+- When the `.sig` exists and verifies, a final release step attaches it to the
+  release beside `SHA256SUMS.txt`.
+
+No workflow secret is involved because signing happens offline. If signing
+ever moves into CI, the private key becomes a repository secret and this
+section's threat model changes — decide that deliberately, not by convenience.
 
 ### Rotation and compromise
 

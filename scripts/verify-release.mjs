@@ -2,6 +2,14 @@
 // Release-only preflight. Source verification must not require build output, and a
 // release must not be allowed to skip the artifact gate. This script keeps those
 // two policies explicit and binds the published version to the pushed tag.
+//
+// Modes:
+//   (default)         source checks + artifact provenance + bundle/checksum gates
+//   --source-only     version/tag/clean-tree only (no build output needed)
+//   --provenance      source checks + build-info/zip/asar match HEAD, before
+//                     checksums and signing exist (used by release.yml right
+//                     after dist:release)
+//   --artifacts-only  skip git checks, verify the already-built artifacts
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -11,8 +19,9 @@ import { spawnSync } from 'node:child_process';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const sourceOnly = process.argv.includes('--source-only');
 const artifactsOnly = process.argv.includes('--artifacts-only');
-if (sourceOnly && artifactsOnly) {
-  console.error('--source-only and --artifacts-only are mutually exclusive');
+const provenanceOnly = process.argv.includes('--provenance');
+if ([sourceOnly, artifactsOnly, provenanceOnly].filter(Boolean).length > 1) {
+  console.error('--source-only, --artifacts-only and --provenance are mutually exclusive');
   process.exit(1);
 }
 
@@ -107,6 +116,14 @@ if (hash(zipAsar) !== hash(unpackedAsar)) {
   fail('zip app.asar bytes differ from the packaged tree');
 }
 pass('zip app.asar matches the packaged tree byte-for-byte');
+
+if (provenanceOnly) {
+  // Provenance is checked before checksums exist and before a signing step can
+  // leave untracked directories: it proves the packaged bytes name this commit
+  // and that the zip matches the unpacked tree byte for byte.
+  pass('release provenance verified (build-info, zip and app.asar match HEAD)');
+  process.exit(0);
+}
 
 // These checks must run after packaging, not as part of source verification.
 const checks = [

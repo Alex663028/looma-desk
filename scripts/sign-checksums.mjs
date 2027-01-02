@@ -13,7 +13,7 @@
 import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -33,17 +33,35 @@ const sums = readFileSync(sumsPath);
 
 if (args.includes('--verify')) {
   const pubkeyPath = option('--pubkey');
-  if (!pubkeyPath) fail('--verify needs --pubkey <public-key.pem>');
+  const pinned = args.includes('--pinned');
+  if (!pubkeyPath && !pinned) fail('--verify needs --pubkey <public-key.pem> or --pinned');
+  if (pubkeyPath && pinned) fail('use either --pubkey or --pinned, not both');
   if (!existsSync(sigPath)) fail(`${sigPath} does not exist`);
+  let publicKeyPem;
+  let label;
+  if (pinned) {
+    const { UPDATE_CHECKSUM_PUBLIC_KEY_PEM } = await import(
+      pathToFileURL(resolve(root, 'src', 'host', 'update-signature.ts')).href
+    );
+    if (!UPDATE_CHECKSUM_PUBLIC_KEY_PEM) {
+      fail('the pinned checksum public key in src/host/update-signature.ts is empty (null); '
+        + 'pin it before shipping a signed SHA256SUMS.txt, or do not publish a .sig');
+    }
+    publicKeyPem = UPDATE_CHECKSUM_PUBLIC_KEY_PEM;
+    label = 'the pinned key in src/host/update-signature.ts';
+  } else {
+    publicKeyPem = readFileSync(resolve(pubkeyPath), 'utf8');
+    label = pubkeyPath;
+  }
   const signature = Buffer.from(readFileSync(sigPath, 'utf8').replace(/\s+/g, ''), 'base64url');
   let ok = false;
   try {
-    ok = verify(null, sums, createPublicKey(readFileSync(resolve(pubkeyPath), 'utf8')), signature);
+    ok = verify(null, sums, createPublicKey(publicKeyPem), signature);
   } catch (error) {
     fail(`could not verify: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (!ok) fail('SHA256SUMS.txt does not match its signature');
-  console.log(`PASS  ${sigPath} verifies against ${pubkeyPath}`);
+  console.log(`PASS  ${sigPath} verifies against ${label}`);
 } else {
   const keyPath = option('--key') ?? process.env['LOOMA_CHECKSUM_PRIVATE_KEY'];
   if (!keyPath) {

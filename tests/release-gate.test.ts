@@ -47,6 +47,7 @@ function makeZip(path: string, entries: Record<string, string | Buffer>): void {
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
     local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(8, 8);
     local.writeUInt32LE(crc, 14);
     local.writeUInt32LE(compressed.length, 18);
     local.writeUInt32LE(data.length, 22);
@@ -58,6 +59,7 @@ function makeZip(path: string, entries: Record<string, string | Buffer>): void {
     central.writeUInt16LE(20, 4);
     central.writeUInt16LE(20, 6);
     central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(8, 10);
     central.writeUInt32LE(crc, 16);
     central.writeUInt32LE(compressed.length, 20);
     central.writeUInt32LE(data.length, 24);
@@ -110,6 +112,21 @@ test('release scripts: source verification never requires dist or release output
   assert.match(release, /pnpm run verify(?!:)/, 'release keeps the same source gate as CI');
   assert.match(release, /LOOMA_RELEASE_TAG:.*github\.ref_name/);
   assert.doesNotMatch(release, /release\/Looma Desk-\*/, 'publication must not upload stale versions');
+
+  // Provenance: the packaged commit/tree and zip-vs-unpacked bytes are verified
+  // in the workflow right after building, before checksums or a signing step can
+  // introduce untracked state.
+  const provenance = release.indexOf('node scripts/verify-release.mjs --provenance');
+  assert.ok(provenance > build, 'provenance check must run after the build');
+  assert.ok(provenance < release.indexOf('Generate checksums'),
+    'provenance must run before checksums, while the checkout is still clean');
+  assert.match(release, /LOOMA_RELEASE_SHA: \$\{\{ github\.sha \}\}/);
+  // Checksum signatures: a present .sig must verify against the pinned key; an
+  // absent one must clear any stale asset left by an earlier run of the tag.
+  assert.match(release, /sign-checksums\.mjs --verify --pinned/);
+  assert.match(release, /gh release delete-asset/);
+  assert.match(release, /name: Publish checksum signature/);
+  assert.match(release, /files: release\/SHA256SUMS\.txt\.sig/);
 });
 
 test('release scripts: preflight accepts a clean tagged checkout and rejects drift', () => {
@@ -305,6 +322,74 @@ test('release scripts: clean-release removes every runtime leftover and preserve
     const result = spawnSync(process.execPath, [join(dir, 'scripts', 'clean-release.mjs')], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(readdirSync(unpacked), ['Looma Desk.exe']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('release scripts: --provenance passes on matching HEAD/build-info/zip and fails on drift', () => {
+  const { dir, cleanup } = sandbox();
+  const run = (command: string, args: string[], env = process.env) => spawnSync(command, args, {
+    cwd: dir, encoding: 'utf8', env,
+  });
+  try {
+    copyScripts(dir, ['verify-release.mjs', 'zip-entries.mjs']);
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'looma-desk', version }));
+    // dist/ and release/ are build output: put them in .gitignore so the checkout
+    // stays clean as it is in the real repository.
+    writeFileSync(join(dir, '.gitignore'), 'dist/\nrelease/\n');
+    for (const args of [
+      ['init', '--quiet'],
+      ['config', 'user.email', 'release-test@example.invalid'],
+      ['config', 'user.name', 'Release test'],
+      ['add', '.'],
+      ['commit', '--quiet', '-m', 'fixture'],
+    ]) {
+      const init = run('git', args);
+      assert.equal(init.status, 0, init.stderr);
+    }
+    const head = run('git', ['rev-parse', 'HEAD']).stdout.trim();
+    const tree = run('git', ['rev-parse', 'HEAD^{tree}']).stdout.trim();
+    if (!head || !tree) return; // git unavailable in a stripped environment
+    const info = { schema: 1, product: 'looma-desk', version, commit: head, tree, dirty: false };
+    const unpacked = join(dir, 'release', 'win-unpacked', 'resources');
+    mkdirSync(unpacked, { recursive: true });
+    writeFileSync(join(unpacked, 'build-info.json'), JSON.stringify(info));
+    writeFileSync(join(unpacked, 'app.asar'), 'asar-bytes');
+    const zipEntries = {
+      'resources/build-info.json': JSON.stringify(info),
+      'resources/app.asar': 'asar-bytes',
+    };
+    makeZip(join(dir, 'release', `Looma Desk-${version}-x64.zip`), zipEntries);
+    writeFileSync(join(dir, 'release', `Looma Desk-${version}-x64.exe`), 'nsis');
+    writeFileSync(join(dir, 'release', `Looma Desk-${version}-portable.exe`), 'portable');
+    const script = join(dir, 'scripts', 'verify-release.mjs');
+    const env = { ...process.env, LOOMA_RELEASE_TAG: `v${version}`, LOOMA_RELEASE_SHA: head };
+
+    let result = run(process.execPath, [script, '--provenance'], env);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /release provenance verified/);
+
+    // A packed build-info naming another commit must fail.
+    const wrong = { ...info, commit: '0'.repeat(40) };
+    writeFileSync(join(unpacked, 'build-info.json'), JSON.stringify(wrong));
+    makeZip(join(dir, 'release', `Looma Desk-${version}-x64.zip`), {
+      ...zipEntries,
+      'resources/build-info.json': JSON.stringify(wrong),
+    });
+    result = run(process.execPath, [script, '--provenance'], env);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /artifact was built from/);
+
+    // A zip whose asar bytes differ from the unpacked tree must fail.
+    writeFileSync(join(unpacked, 'build-info.json'), JSON.stringify(info));
+    makeZip(join(dir, 'release', `Looma Desk-${version}-x64.zip`), {
+      ...zipEntries,
+      'resources/app.asar': 'tampered',
+    });
+    result = run(process.execPath, [script, '--provenance'], env);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /app\.asar bytes differ/);
   } finally {
     cleanup();
   }
